@@ -1,0 +1,3 @@
+rm -rf ~/.expo
+rm -rf ~/.config/eas-cli
+rm -rf .expo

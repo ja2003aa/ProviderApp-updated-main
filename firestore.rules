@@ -1,0 +1,155 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ============================================
+    // PUBLIC DATA (No authentication required)
+    // =============================================
+    
+    // Stylists are public - anyone can read them (like a business directory)
+    match /stylists/{stylistId} {
+      // Allow anyone to read stylists (public business listings)
+      allow read: if true;
+      // Only authenticated users can write (admin/development)
+      allow write: if request.auth != null;
+      
+      // Services subcollection - also public (part of stylist info)
+      match /services/{serviceId} {
+        allow read: if true;
+        allow write: if request.auth != null;
+      }
+      
+      // Reviews subcollection - public read, authenticated write
+      match /reviews/{reviewId} {
+        // Anyone can read reviews (public feedback)
+        allow read: if true;
+        // Only authenticated users can create reviews
+        allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
+        // Users can only update/delete their own reviews
+        allow update, delete: if request.auth != null && request.auth.uid == resource.data.userId;
+      }
+    }
+    
+    // Top-level `services` collection (must stay inside `match /databases/.../documents`).
+    // (Separate from `stylists/{id}/services/{id}`.)
+    match /services/{serviceId} {
+      // Anyone can read services (public listing)
+      allow read: if true;
+      // Authenticated users can create their own services
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      // Users can update/delete their own services
+      allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
+    }
+    
+    // ============================================
+    // USER DATA (Authentication required)
+    // ============================================
+    
+    // User profiles - users can only read/write their own data
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+    
+    function isAdminUser() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    /** Provider app: staff creating a booking for a client (userId = client uid) */
+    function isProviderStaffCreatingBooking() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeRole == 'admin' ||
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeRole == 'employee');
+    }
+
+    /** Provider app: same Firebase uid as booking.stylistId */
+    function isBookingStylist() {
+      return request.auth != null && request.auth.uid == resource.data.stylistId;
+    }
+
+    /** Provider app: users/{uid}.stylistId must equal orders.providerId (e.g. team_1770…) */
+    function isOrderSalonProvider() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        resource.data.providerId != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.stylistId == resource.data.providerId;
+    }
+
+    /** Assigned stylist (Auth uid on the order doc, same as bookings.stylistId) */
+    function isOrderAssignedStylist() {
+      return request.auth != null &&
+        resource.data.stylistId != null &&
+        request.auth.uid == resource.data.stylistId;
+    }
+
+    // Bookings - client, assigned stylist, or admin
+    match /bookings/{bookingId} {
+      allow read: if request.auth != null && (
+        request.auth.uid == resource.data.userId ||
+        isBookingStylist() ||
+        isAdminUser()
+      );
+      allow create: if request.auth != null && (
+        request.auth.uid == request.resource.data.userId ||
+        isProviderStaffCreatingBooking()
+      );
+      allow update, delete: if request.auth != null && (
+        request.auth.uid == resource.data.userId ||
+        isBookingStylist() ||
+        isAdminUser()
+      );
+    }
+
+    // Orders - client or salon (provider team) so stylist can read/update for booking→order sync
+    match /orders/{orderId} {
+      allow read: if request.auth != null && (
+        request.auth.uid == resource.data.userId ||
+        isOrderSalonProvider() ||
+        isOrderAssignedStylist() ||
+        isAdminUser()
+      );
+      allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
+      allow update: if request.auth != null && (
+        request.auth.uid == resource.data.userId ||
+        isOrderSalonProvider() ||
+        isOrderAssignedStylist() ||
+        isAdminUser()
+      );
+    }
+    
+    // ============================================
+    // ADMIN WALLET (Admin only)
+    // ============================================
+    
+    // Admin wallet - only admin can access their own wallet
+    match /admin_wallet/{adminId} {
+      // Admin can only read/write their own wallet
+      allow read, write: if request.auth != null && request.auth.uid == adminId;
+    }
+    
+    // Admin wallet transactions - only admin can access their own transactions
+    match /admin_wallet_transactions/{transactionId} {
+      // Admin can read their own transactions
+      allow read: if request.auth != null && request.auth.uid == resource.data.adminId;
+      // Admin can create transactions for themselves
+      allow create: if request.auth != null && request.auth.uid == request.resource.data.adminId;
+      // Transactions are immutable after creation (only system can update)
+      allow update: if false; // Prevent manual updates - only Cloud Functions should update
+    }
+    
+    // ============================================
+    // FALLBACK (Development only - remove in production)
+    // ============================================
+    // This catch-all allows reads for any other collections during development
+    // Remove this in production and add specific rules for each collection
+    match /{document=**} {
+      allow read: if true; // Allow public reads for development
+      allow write: if request.auth != null; // Only authenticated writes
+    }
+  }
+}
