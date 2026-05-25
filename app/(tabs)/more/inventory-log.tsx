@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { SafeAreaView, View, Text, FlatList, Pressable, StyleSheet, ActivityIndicator, Alert, TextInput, ScrollView, Modal } from "react-native";
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from "@expo-google-fonts/noto-naskh-arabic";
-import { inventoryApi } from "../../../lib/inventory/mock";
+import { inventoryApi } from "../../../lib/inventory/api";
 import type { InventoryAction, InventoryMovement, Product } from "../../../lib/inventory/types";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";

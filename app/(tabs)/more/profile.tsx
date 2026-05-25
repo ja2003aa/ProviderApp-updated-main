@@ -296,7 +296,7 @@ export default function ProfilePage() {
     // Validation: Freelancer must have at least 1 team member
     const isFreelancer = profile.isFreelancer === true;
     if (isFreelancer && teamMembers.length === 0) {
-      Alert.alert("تنبيه", "يجب إضافة عضو فريق واحد على الأقل (نفسك)");
+      Alert.alert("تنبيه", "يجب إضافة صاحبة الحساب أولاً من قسم أعضاء الفريق");
       return;
     }
 
@@ -648,7 +648,7 @@ export default function ProfilePage() {
             )}
             {!coords && (
               <Text style={styles.hint}>
-                اضغطي لتحديد موقعك على الخريطة باستخدام خرائط Google
+                اضغطي لتحديد موقع الاستديو على الخريطة (انقري لوضع الدبوس أو استخدمي موقعك الحالي)
               </Text>
             )}
           </View>
@@ -1244,29 +1244,31 @@ export default function ProfilePage() {
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>أعضاء الفريق</Text>
             <View style={styles.addMemberButtons}>
-              {!teamMembers.some(m => m.employeeRole === "admin") && (
+              {!teamMembers.some((m) => m.employeeRole === "admin") && (
                 <TouchableOpacity
                   style={[styles.addServiceBtn, styles.addSelfBtn]}
                   onPress={() => {
                     setEditingTeamMember(null);
-                    setShowTeamMemberModal(true);
                     setIsAddingSelf(true);
+                    setShowTeamMemberModal(true);
                   }}
                 >
-                  <Ionicons name="person-add" size={20} color={ACCENT} />
-                  <Text style={styles.addServiceBtnText}>إضافة نفسي</Text>
+                  <Ionicons name="person-circle-outline" size={20} color={ACCENT} />
+                  <Text style={styles.addServiceBtnText}>إضافة صاحبة الحساب</Text>
                 </TouchableOpacity>
               )}
               <TouchableOpacity
-                style={styles.addServiceBtn}
+                style={[styles.addServiceBtn, styles.addMemberDisabledBtn]}
                 onPress={() => {
-                  setEditingTeamMember(null);
-                  setShowTeamMemberModal(true);
-                  setIsAddingSelf(false);
+                  Alert.alert(
+                    "قريباً",
+                    "إضافة أعضاء الفريق ستكون متاحة بعد التفعيل. حالياً يمكنك إضافة صاحبة الحساب فقط."
+                  );
                 }}
+                activeOpacity={0.7}
               >
-                <Ionicons name="add-circle" size={20} color={ACCENT} />
-                <Text style={styles.addServiceBtnText}>إضافة عضو</Text>
+                <Ionicons name="lock-closed-outline" size={20} color="#999" />
+                <Text style={styles.addMemberDisabledText}>إضافة عضو (غير متاح)</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1276,9 +1278,9 @@ export default function ProfilePage() {
               <Ionicons name="people-outline" size={40} color="#ccc" />
               <Text style={styles.emptyServicesText}>لم يتم إضافة أعضاء فريق بعد</Text>
               <Text style={styles.emptyServicesHint}>
-                {profile?.isFreelancer === true 
-                  ? "يجب إضافة عضو فريق واحد على الأقل (نفسك)" 
-                  : "يمكنك إضافة أعضاء الفريق"}
+                {profile?.isFreelancer === true
+                  ? "أضيفي صاحبة الحساب أولاً من الزر أعلاه"
+                  : "أضيفي صاحبة الحساب من الزر أعلاه. إضافة باقي الفريق ستُفعَّل لاحقاً."}
               </Text>
             </View>
           ) : (
@@ -1288,8 +1290,18 @@ export default function ProfilePage() {
                   <View style={styles.teamCardMainRow}>
                     <View style={styles.teamProfileContainer}>
                       <View style={styles.teamTextContainer}>
-                        <Text style={styles.teamName}>{member.name}</Text>
+                        <View style={styles.teamNameRow}>
+                          <Text style={styles.teamName}>{member.name}</Text>
+                          {member.employeeRole === "admin" && (
+                            <View style={styles.teamOwnerBadge}>
+                              <Text style={styles.teamOwnerBadgeText}>صاحبة الحساب</Text>
+                            </View>
+                          )}
+                        </View>
                         <Text style={styles.teamRole}>{member.role}</Text>
+                        {member.employeeRole === "admin" && (
+                          <Text style={styles.teamIdHint}>معرف موحّد: {member.id}</Text>
+                        )}
                       </View>
                       {member.photo ? (
                         <Image source={{ uri: member.photo }} style={styles.teamMemberPhoto} />
@@ -1447,6 +1459,8 @@ export default function ProfilePage() {
         member={editingTeamMember}
         isAddingSelf={isAddingSelf}
         stylistId={profile?.id || ""}
+        accountOwnerDefaultName={profile?.name || name}
+        accountOwnerFirebaseUid={user?.id}
         availableServiceGroups={availableServiceGroups}
         onDelete={(memberId, memberName) => {
           const isFreelancer = profile?.isFreelancer === true;
@@ -1502,6 +1516,7 @@ export default function ProfilePage() {
         onCancel={() => {
           setShowTeamMemberModal(false);
           setEditingTeamMember(null);
+          setIsAddingSelf(false);
         }}
         onUploadPhoto={async (memberId, imageUri) => {
           try {
@@ -2196,6 +2211,8 @@ function TeamMemberModal({
   member,
   isAddingSelf = false,
   stylistId,
+  accountOwnerDefaultName = "",
+  accountOwnerFirebaseUid,
   onSave,
   onCancel,
   onUploadPhoto,
@@ -2223,6 +2240,8 @@ function TeamMemberModal({
     };
   } | null;
   stylistId: string;
+  accountOwnerDefaultName?: string;
+  accountOwnerFirebaseUid?: string;
   onSave: (member: {
     id: string;
     name: string;
@@ -2240,6 +2259,7 @@ function TeamMemberModal({
       password: string;
       inviteLink?: string;
     };
+    firebaseUid?: string;
   }) => void;
   onCancel: () => void;
   onUploadPhoto: (memberId: string, imageUri: string) => Promise<string>;
@@ -2340,10 +2360,26 @@ function TeamMemberModal({
         });
       }
       setEnabledDays(enabled);
+    } else if (isAddingSelf) {
+      setName(accountOwnerDefaultName || "");
+      setRole("صاحبة الحساب");
+      setEmployeeRole("admin");
+      setPhoto(null);
+      setScheduleTemplate({});
+      setServiceTags([]);
+      setOffPeriods([]);
+      setEnabledDays(new Set());
+      setApplyToAll(false);
+      setSingleOffDate(null);
+      setRangeStartDate(null);
+      setRangeEndDate(null);
+      setOffPeriodType("single");
+      setInviteCredentials(null);
+      setShowInviteCredentials(false);
     } else {
       setName("");
       setRole("");
-      setEmployeeRole(isAddingSelf ? "admin" : "employee");
+      setEmployeeRole("employee");
       setPhoto(null);
       setScheduleTemplate({});
       setServiceTags([]);
@@ -2357,7 +2393,7 @@ function TeamMemberModal({
       setInviteCredentials(null);
       setShowInviteCredentials(false);
     }
-  }, [member, visible]);
+  }, [member, visible, isAddingSelf, accountOwnerDefaultName]);
   
   const toggleDay = (dayKey: string) => {
     const newEnabled = new Set(enabledDays);
@@ -2495,19 +2531,45 @@ function TeamMemberModal({
       return;
     }
 
-    const memberId = member?.id || `team_${Date.now()}`;
-    const memberData = {
+    if (isAddingSelf && !stylistId?.trim()) {
+      Alert.alert("خطأ", "تعذّر تحديد معرف الصالون. أعيدي تسجيل الدخول ثم حاولي مرة أخرى.");
+      return;
+    }
+
+    // صاحبة الحساب = نفس معرف مستند الصالون في كل مكان (تقويم، حجز، ساعات عمل)
+    const memberId = isAddingSelf
+      ? stylistId.trim()
+      : member?.id || `team_${Date.now()}`;
+
+    const memberData: {
+      id: string;
+      name: string;
+      role: string;
+      employeeRole?: "admin" | "employee";
+      photo?: string | null;
+      scheduleTemplate?: { [day: string]: { start: string; end: string } };
+      serviceTags?: string[];
+      offPeriods?: Array<{ date: string } | { startDate: string; endDate: string }>;
+      inviteCredentials?: { username: string; password: string; inviteLink?: string };
+      firebaseUid?: string;
+    } = {
       id: memberId,
       name: name.trim(),
       role: role.trim(),
-      employeeRole: isAddingSelf ? "admin" : employeeRole, // Force admin when adding self
+      employeeRole: isAddingSelf ? "admin" : employeeRole,
       photo: photo || null,
-      scheduleTemplate: Object.keys(scheduleTemplate).length > 0 ? scheduleTemplate : undefined,
+      scheduleTemplate: member?.scheduleTemplate,
+      offPeriods: member?.offPeriods,
       serviceTags: serviceTags.length > 0 ? serviceTags : undefined,
-      offPeriods: offPeriods.length > 0 ? offPeriods : undefined,
-      inviteCredentials: isAddingSelf ? undefined : (inviteCredentials || undefined), // No invite credentials when adding self
+      inviteCredentials: isAddingSelf ? undefined : inviteCredentials || undefined,
     };
-    console.log("Saving team member with offPeriods:", JSON.stringify(memberData, null, 2));
+
+    if (isAddingSelf && accountOwnerFirebaseUid) {
+      memberData.firebaseUid = accountOwnerFirebaseUid;
+    } else if (member && (member as { firebaseUid?: string }).firebaseUid) {
+      memberData.firebaseUid = (member as { firebaseUid?: string }).firebaseUid;
+    }
+
     onSave(memberData);
   };
   
@@ -2749,9 +2811,13 @@ function TeamMemberModal({
         >
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>
-              {isAddingSelf 
-                ? (member ? "تعديل بياناتي" : "إضافة نفسي")
-                : (member ? "تعديل عضو الفريق" : "إضافة عضو فريق")}
+              {isAddingSelf
+                ? member
+                  ? "تعديل صاحبة الحساب"
+                  : "إضافة صاحبة الحساب"
+                : member
+                  ? "تعديل عضو الفريق"
+                  : "إضافة عضو فريق"}
             </Text>
             <TouchableOpacity onPress={onCancel}>
               <Ionicons name="close" size={24} color="#666" />
@@ -2809,7 +2875,18 @@ function TeamMemberModal({
             />
           </View>
 
-          {/* Employee Role (Admin/Employee) - Disabled when adding self */}
+          {isAddingSelf && !member && stylistId ? (
+            <View style={styles.ownerIdInfoBox}>
+              <Text style={styles.ownerIdInfoText}>
+                المعرف الموحّد لصاحبة الحساب: {stylistId}
+              </Text>
+              <Text style={styles.ownerIdInfoHint}>
+                نفس المعرف يُستخدم في التقويم وتطبيق العميلة وساعات العمل.
+              </Text>
+            </View>
+          ) : null}
+
+          {/* Employee Role (Admin/Employee) - Disabled when adding account owner */}
           <View style={styles.field}>
             <Text style={styles.label}>نوع الحساب *</Text>
             <View style={styles.inlineDropdown}>
@@ -2830,7 +2907,7 @@ function TeamMemberModal({
                   styles.dropdownValue,
                   isAddingSelf && styles.dropdownValueDisabled
                 ]}>
-                  {employeeRole === "admin" ? "مدير (Admin)" : "موظف (Employee)"}
+                  {isAddingSelf ? "صاحبة الحساب (Admin)" : employeeRole === "admin" ? "مدير (Admin)" : "موظف (Employee)"}
                 </Text>
                 {!isAddingSelf && <Ionicons name="chevron-down" size={18} color="#666" />}
               </TouchableOpacity>
@@ -3041,188 +3118,13 @@ function TeamMemberModal({
             )}
           </View>
 
-          {/* Schedule Template */}
           <View style={[styles.field, { marginTop: 24 }]}>
-            <Text style={styles.label}>ساعات العمل (اختياري)</Text>
-            <Text style={[styles.hint, { marginBottom: 16 }]}>حددي أيام العمل وساعات العمل لكل يوم</Text>
-            
-            {/* Apply to All Checkbox */}
-            {enabledDays.size > 0 && (
-              <View style={styles.applyToAllRow}>
-                <TouchableOpacity
-                  style={styles.checkboxContainer}
-                  onPress={() => {
-                    const newApplyToAll = !applyToAll;
-                    setApplyToAll(newApplyToAll);
-                    
-                    if (newApplyToAll) {
-                      // Get the first enabled day's times as default, or use defaults
-                      const firstEnabledDay = enabledDays.size > 0 
-                        ? Array.from(enabledDays)[0] 
-                        : "sunday";
-                      const firstStart = parseTime(scheduleTemplate[firstEnabledDay]?.start || "09:00");
-                      const firstEnd = parseTime(scheduleTemplate[firstEnabledDay]?.end || "18:00");
-                      setApplyToAllStartTime(firstStart);
-                      setApplyToAllEndTime(firstEnd);
-                      
-                      // Apply to ALL 7 days of the week, not just enabled ones
-                      const newSchedule = { ...scheduleTemplate };
-                      const startTimeStr = formatTime(firstStart.hour, firstStart.minute);
-                      const endTimeStr = formatTime(firstEnd.hour, firstEnd.minute);
-                      const allDays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-                      
-                      // Enable all days and set their times
-                      const allEnabledDays = new Set(allDays);
-                      setEnabledDays(allEnabledDays);
-                      
-                      allDays.forEach(day => {
-                        newSchedule[day] = {
-                          start: startTimeStr,
-                          end: endTimeStr,
-                        };
-                      });
-                      setScheduleTemplate(newSchedule);
-                    }
-                  }}
-                >
-                  <View style={[styles.checkbox, applyToAll && styles.checkboxChecked]}>
-                    {applyToAll && <Ionicons name="checkmark" size={16} color="#fff" />}
-                  </View>
-                  <Text style={styles.checkboxLabel}>تطبيق على جميع الأيام</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-            {days.map((day) => {
-              const isEnabled = enabledDays.has(day.key);
-              const startTime = parseTime(scheduleTemplate[day.key]?.start || "09:00");
-              const endTime = parseTime(scheduleTemplate[day.key]?.end || "18:00");
-              
-              return (
-                <View key={day.key} style={styles.scheduleDayRow}>
-                  <View style={styles.scheduleDayHeader}>
-                    <Text style={styles.scheduleDayLabel}>{day.label}</Text>
-                    <TouchableOpacity
-                      onPress={() => toggleDay(day.key)}
-                      style={styles.dayToggleContainer}
-                    >
-                      <View style={[styles.dayToggle, isEnabled && styles.dayToggleActive]}>
-                        <View style={[styles.dayToggleCircle, isEnabled && styles.dayToggleCircleActive]} />
-                      </View>
-                    </TouchableOpacity>
-                  </View>
-                  
-                  {isEnabled && (
-                    <View style={styles.scheduleTimeInputs}>
-                      {/* Start Time - First */}
-                      <View style={styles.scheduleTimeInput}>
-                        <Text style={styles.scheduleTimeLabel}>من</Text>
-                        <TouchableOpacity
-                          style={styles.timeButton}
-                          onPress={() => {
-                            const currentTime = applyToAll ? applyToAllStartTime : startTime;
-                            setTempHour(currentTime.hour);
-                            setTempMinute(currentTime.minute);
-                            setEditingTime({ day: day.key, field: "start" });
-                            setShowTimePickerModal(true);
-                          }}
-                        >
-                          <Text style={styles.timeButtonText}>
-                            {formatTime(
-                              applyToAll ? applyToAllStartTime.hour : startTime.hour,
-                              applyToAll ? applyToAllStartTime.minute : startTime.minute
-                            )}
-                          </Text>
-                          <Ionicons name="time-outline" size={20} color={ACCENT} />
-                        </TouchableOpacity>
-                      </View>
-                      
-                      {/* End Time - Second */}
-                      <View style={styles.scheduleTimeInput}>
-                        <Text style={styles.scheduleTimeLabel}>إلى</Text>
-                        <TouchableOpacity
-                          style={styles.timeButton}
-                          onPress={() => {
-                            const currentTime = applyToAll ? applyToAllEndTime : endTime;
-                            setTempHour(currentTime.hour);
-                            setTempMinute(currentTime.minute);
-                            setEditingTime({ day: day.key, field: "end" });
-                            setShowTimePickerModal(true);
-                          }}
-                        >
-                          <Text style={styles.timeButtonText}>
-                            {formatTime(
-                              applyToAll ? applyToAllEndTime.hour : endTime.hour,
-                              applyToAll ? applyToAllEndTime.minute : endTime.minute
-                            )}
-                          </Text>
-                          <Ionicons name="time-outline" size={20} color={ACCENT} />
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  )}
-                </View>
-              );
-            })}
+            <Text style={[styles.hint, { textAlign: 'right' }]}>
+              ساعات العمل والإجازات تُعدَّل من أيقونة الساعة في التقويم.
+            </Text>
           </View>
 
-          {/* Off Periods */}
-          <View style={[styles.field, { marginTop: 24 }]}>
-            <View style={styles.offPeriodsHeader}>
-              <Text style={styles.label}>إجازاتي</Text>
-              <TouchableOpacity
-                style={styles.addOffPeriodIconBtn}
-                onPress={openAddOffPeriodModal}
-              >
-                <Ionicons name="add-circle" size={24} color={ACCENT} />
-              </TouchableOpacity>
-            </View>
-            
-            {offPeriods.length === 0 ? (
-              <View style={styles.emptyOffPeriods}>
-                <Ionicons name="calendar-outline" size={40} color="#ccc" />
-                <Text style={styles.emptyOffPeriodsText}>لا توجد إجازات محددة</Text>
-                <Text style={styles.emptyOffPeriodsHint}>اضغطي على + لإضافة إجازة</Text>
-              </View>
-            ) : (
-              <View style={styles.offPeriodsList}>
-                {offPeriods.map((period, index) => (
-                  <TouchableOpacity 
-                    key={index} 
-                    style={styles.offPeriodItem}
-                    onPress={() => openEditOffPeriodModal(index)}
-                    activeOpacity={0.7}
-                  >
-                    <View style={styles.offPeriodItemRight}>
-                      <Ionicons name="calendar-outline" size={18} color={ACCENT} />
-                      <Text style={styles.offPeriodItemText}>
-                        {"date" in period ? (
-                          new Date(period.date + "T00:00:00").toLocaleDateString('en-US')
-                        ) : (
-                          `${new Date(period.startDate + "T00:00:00").toLocaleDateString('en-US')} - ${new Date(period.endDate + "T00:00:00").toLocaleDateString('en-US')}`
-                        )}
-                      </Text>
-                    </View>
-                    <View style={styles.offPeriodItemActions}>
-                      <TouchableOpacity
-                        style={styles.offPeriodEditBtn}
-                        onPress={() => openEditOffPeriodModal(index)}
-                      >
-                        <Ionicons name="create-outline" size={18} color={ACCENT} />
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.offPeriodRemoveBtn}
-                        onPress={() => removeOffPeriod(index)}
-                      >
-                        <Ionicons name="trash-outline" size={18} color="#e74c3c" />
-                      </TouchableOpacity>
-                    </View>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
-          </View>
-
-          {/* Off Period Modal */}
+          {/* Off Period Modal — legacy UI hidden; vacations managed in calendar */}
           <Modal
             visible={showOffPeriodModal}
             transparent={true}
@@ -3926,6 +3828,61 @@ const styles = StyleSheet.create({
   },
   addSelfBtn: {
     // Same style as addServiceBtn, no additional styling needed
+  },
+  addMemberDisabledBtn: {
+    opacity: 0.55,
+    borderColor: "#ddd",
+    backgroundColor: "#f5f5f5",
+  },
+  addMemberDisabledText: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    fontSize: 14,
+    color: "#999",
+  },
+  teamNameRow: {
+    flexDirection: "row-reverse",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  teamOwnerBadge: {
+    backgroundColor: "#f0ecff",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  teamOwnerBadgeText: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    fontSize: 11,
+    color: ACCENT,
+  },
+  teamIdHint: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 11,
+    color: "#888",
+    marginTop: 4,
+    textAlign: "right",
+  },
+  ownerIdInfoBox: {
+    backgroundColor: "#f0ecff",
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: "#e0d4ff",
+  },
+  ownerIdInfoText: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    fontSize: 13,
+    color: "#333",
+    textAlign: "right",
+  },
+  ownerIdInfoHint: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 12,
+    color: "#666",
+    textAlign: "right",
+    marginTop: 6,
   },
   emptyServices: {
     alignItems: "center",

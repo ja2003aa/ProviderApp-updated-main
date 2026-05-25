@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState, useCallback, useRef } from "react"
 import { SafeAreaView, View, Text, TextInput, Pressable, FlatList, Modal, StyleSheet, Platform, KeyboardAvoidingView, Alert, ScrollView } from "react-native";
 import { router } from "expo-router";
 import { Swipeable } from "react-native-gesture-handler";
-import { inventoryApi } from "../../../lib/inventory/mock";
+import { inventoryApi } from "../../../lib/inventory/api";
 import type { ID, Product } from "../../../lib/inventory/types";
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from '@expo-google-fonts/noto-naskh-arabic';
 import * as Print from "expo-print";

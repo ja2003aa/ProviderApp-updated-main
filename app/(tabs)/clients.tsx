@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -16,11 +16,10 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from "@expo-google-fonts/noto-naskh-arabic";
 import { Ionicons } from "@expo/vector-icons";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { Platform } from "react-native";
-import { clientsApi } from "../../lib/clients/mock";
 import { clientsFirebaseApi } from "../../lib/clients/firebase-clients-api";
 import { providerFirebaseApi } from "../../lib/provider/firebase-provider-api";
 import type { ClientProfile, ClientTag, ClientVisit, LifecycleStage, LoyaltyTag } from "../../lib/clients/types";
@@ -28,11 +27,49 @@ import { normalizeArabicDigits as normArDigits } from "../../lib/arabicDigits";
 import { useAuth } from "../../context/AuthContext";
 import { usePermissions } from "../../hooks/usePermissions";
 import { Card, Input, AppHeader } from "../../components/ui";
-import { collection, getDocs, query as firestoreQuery, where } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, query as firestoreQuery, where } from "firebase/firestore";
 import { db } from "../../lib/firebase";
 import { DesignSystem } from "../../utils/designSystem";
+import { subscribeToBookings } from "../../lib/calendar/firebase";
+import {
+  computeClientAppointmentSummary,
+  getEffectiveUpcomingAppointment,
+  parseBookingDateTime,
+  type RawBookingForClient,
+} from "../../lib/clients/clientAppointmentSummary";
+import { resolveBookingVisitAmount } from "../../lib/clients/bookingVisitAmount";
 
 const ACCENT = DesignSystem.colors.primary;
+
+/**
+ * Visit card row only: fixed physical positions (price left, text column right).
+ * Does not change app RTL — same pattern as CALENDAR_LTR_ROW in calendar.tsx.
+ * Arabic copy uses writingDirection on Text, not a second layout direction.
+ */
+const VISIT_CARD_LTR_ROW = { direction: "ltr" as const };
+
+/** Arabic block pinned to physical right; Text children keep writingDirection only. */
+const PHYSICAL_END_COLUMN = {
+  direction: "ltr" as const,
+  alignItems: "flex-end" as const,
+  width: "100%" as const,
+};
+
+function buildVisitHistoryFromPastBookings(pastBookings: RawBookingForClient[]) {
+  return [...pastBookings]
+    .sort((a, b) => {
+      const aStart = parseBookingDateTime(a.date, a.time);
+      const bStart = parseBookingDateTime(b.date, b.time);
+      return bStart.getTime() - aStart.getTime();
+    })
+    .map((b) => ({
+      id: b.id,
+      service: b.serviceName || "موعد",
+      staff: b.staffName || "",
+      date: parseBookingDateTime(b.date, b.time).toISOString(),
+      total: b.total ?? 0,
+    }));
+}
 
 export default function ClientsScreen() {
   const { user } = useAuth();
@@ -52,330 +89,168 @@ export default function ClientsScreen() {
   const [editClient, setEditClient] = useState<ClientProfile | null>(null);
   const [stylistId, setStylistId] = useState<string | null>(null);
 
-  // Helper: parse booking date/time into Date object
-  const parseBookingDateTime = (date: string, time?: string | null): Date => {
-    if (!date) {
-      return new Date();
-    }
-    if (!time) {
-      return new Date(`${date}T00:00:00`);
-    }
-    // Handle formats like "10:00 AM", "9 AM", "10:30 م"
-    const parts = time.split(" ");
-    const timePart = parts[0];
-    const period = (parts[1] || "").toLowerCase();
-    const [rawHour, rawMinute] = timePart.split(":");
-    let hour = parseInt(rawHour || "0", 10);
-    let minute = parseInt(rawMinute || "0", 10);
-
-    const isPM = period === "pm" || period === "م";
-    const isAM = period === "am" || period === "ص";
-
-    if (isPM && hour < 12) {
-      hour += 12;
-    } else if (isAM && hour === 12) {
-      hour = 0;
-    }
-
-    const hh = String(hour).padStart(2, "0");
-    const mm = String(minute).padStart(2, "0");
-    return new Date(`${date}T${hh}:${mm}:00`);
-  };
-
-  // Attach lastVisit & upcomingAppointment to clients based on bookings
   const attachAppointmentsToClients = useCallback(
-    async (clients: ClientProfile[], stylistId: string): Promise<ClientProfile[]> => {
+    async (clients: ClientProfile[], salonId: string): Promise<ClientProfile[]> => {
       try {
-        if (!stylistId) {
-          console.warn("⚠️ attachAppointmentsToClients(): missing stylistId, skipping");
-          return clients;
-        }
-        
-        // Collect userIds from clients (only for registered clients)
-        const userIds = new Set<string>();
-        clients.forEach((client) => {
-          const userId = (client as any).userId as string | undefined | null;
-          if (userId) {
-            userIds.add(userId);
-          }
-        });
+        if (!salonId) return clients;
 
-        console.log("📅 attachAppointmentsToClients():", {
-          totalClients: clients.length,
-          clientsWithUserId: userIds.size,
-          stylistId,
-          userIds: Array.from(userIds),
-        });
-
-        if (userIds.size === 0) {
-          console.log("⚠️ attachAppointmentsToClients(): no clients with userId found, returning original clients");
-          return clients;
-        }
-
-        console.log("📅 attachAppointmentsToClients(): loading bookings for stylistId (current salon):", stylistId);
         const bookingsRef = collection(db, "bookings");
-        // IMPORTANT: Filter by stylistId so we only see bookings for THIS salon,
-        // even إذا نفس العميلة حجزت في صالونات أخرى (stylistId مختلف).
-        const q = firestoreQuery(bookingsRef, where("stylistId", "==", stylistId));
-        const snapshot = await getDocs(q);
+        const snapshot = await getDocs(
+          firestoreQuery(bookingsRef, where("stylistId", "==", salonId))
+        );
 
         const now = new Date();
-
-        type BookingInfo = {
-          id: string;
+        const bookingsByUser = new Map<string, RawBookingForClient[]>();
+        const orderIds = new Set<string>();
+        const bookingRows: Array<{
+          docId: string;
+          data: Record<string, unknown>;
           userId: string;
-          date: string;
-          time?: string | null;
-          serviceName?: string | null;
-          staffName?: string | null;
-          total?: number | null;
-        };
-
-        // Group bookings by userId
-        const bookingsByUser = new Map<string, BookingInfo[]>();
+        }> = [];
 
         snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as any;
+          const data = docSnap.data() as Record<string, unknown>;
           const userId = data.userId as string | undefined;
-          if (!userId || !userIds.has(userId)) {
-            return;
-          }
-          const info: BookingInfo = {
-            id: docSnap.id,
+          if (!userId?.trim()) return;
+
+          const orderId = String(data.orderId || "").trim();
+          if (orderId) orderIds.add(orderId);
+
+          bookingRows.push({ docId: docSnap.id, data, userId });
+        });
+
+        const ordersById = new Map<string, Record<string, unknown>>();
+        await Promise.all(
+          [...orderIds].map(async (orderId) => {
+            try {
+              const orderSnap = await getDoc(doc(db, "orders", orderId));
+              if (orderSnap.exists()) {
+                ordersById.set(orderId, orderSnap.data() as Record<string, unknown>);
+              }
+            } catch (e) {
+              console.warn("Failed to load order for visit amount:", orderId, e);
+            }
+          })
+        );
+
+        for (const { docId, data, userId } of bookingRows) {
+          const orderId = String(data.orderId || "").trim();
+          const order = orderId ? ordersById.get(orderId) : undefined;
+          const total = resolveBookingVisitAmount(data, order, docId);
+
+          const info: RawBookingForClient = {
+            id: docId,
             userId,
-            date: data.date,
-            time: data.time || data.startTime || null,
-            serviceName: data.serviceNameSnapshot || data.serviceName || null,
-            staffName: data.providerName || null,
-            total: typeof data.baseTotal === "number" ? data.baseTotal : null,
+            date: String(data.date || ""),
+            time: (data.time || data.startTime || null) as string | null,
+            endTime: (data.endTime || null) as string | null,
+            serviceName:
+              (data.serviceNameSnapshot || data.serviceName || null) as string | null,
+            staffName:
+              (data.providerNameSnapshot ||
+                data.stylistNameSnapshot ||
+                data.providerName ||
+                null) as string | null,
+            total,
+            bookingStatus: (data.bookingStatus || null) as string | null,
           };
           const arr = bookingsByUser.get(userId) || [];
           arr.push(info);
           bookingsByUser.set(userId, arr);
-        });
+        }
 
-        // For each user, compute lastVisit and upcomingAppointment
-        // CRITICAL: Use Promise.all to ensure all async updates complete
-        const { getClientId } = await import('../../lib/clients/phone-utils');
-        const enhancedClients = await Promise.all(
+        const { getClientId } = await import("../../lib/clients/phone-utils");
+        const { doc, updateDoc, Timestamp } = await import("firebase/firestore");
+
+        return Promise.all(
           clients.map(async (client) => {
-            const userId = (client as any).userId as string | undefined | null;
-            if (!userId || !bookingsByUser.has(userId)) {
-              return client;
-            }
+            const userId = (client as { userId?: string | null }).userId;
+            const bookings = userId ? bookingsByUser.get(userId) || [] : [];
+            const summary = computeClientAppointmentSummary(bookings, now);
 
-            const bookings = bookingsByUser.get(userId)!;
-            let lastVisit: BookingInfo | null = null;
-            let nextVisit: BookingInfo | null = null;
+            const updated: ClientProfile = {
+              ...client,
+              lastVisit: summary.lastVisit,
+              upcomingAppointment: summary.upcomingAppointment,
+            };
 
-            bookings.forEach((b) => {
-              const start = parseBookingDateTime(b.date, b.time);
-              if (isNaN(start.getTime())) return;
+            if (!userId || !client.phone) return updated;
 
-              if (start < now) {
-                // Past booking → candidate for lastVisit
-                if (!lastVisit) {
-                  lastVisit = b;
-                } else {
-                  const lastStart = parseBookingDateTime(lastVisit.date, lastVisit.time);
-                  if (start > lastStart) {
-                    lastVisit = b;
+            const clientId = getClientId(salonId, client.phone);
+            const clientRef = doc(db, "clients", clientId);
+            const updateData: Record<string, unknown> = {
+              upcomingAppointment: summary.upcomingAppointment
+                ? {
+                    id: summary.upcomingAppointment.id,
+                    service: summary.upcomingAppointment.service,
+                    staff: summary.upcomingAppointment.staff,
+                    scheduledFor: Timestamp.fromDate(
+                      new Date(summary.upcomingAppointment.scheduledFor)
+                    ),
+                    status: summary.upcomingAppointment.status,
                   }
-                }
-              } else {
-                // Future booking → candidate for upcoming
-                if (!nextVisit) {
-                  nextVisit = b;
-                } else {
-                  const nextStart = parseBookingDateTime(nextVisit.date, nextVisit.time);
-                  if (start < nextStart) {
-                    nextVisit = b;
-                  }
-                }
-              }
-            });
+                : null,
+              updatedAt: Timestamp.now(),
+            };
 
-            // Clone client and attach computed fields
-            const updated: ClientProfile = { ...client };
-
-            if (lastVisit) {
-              updated.lastVisit = {
-                id: lastVisit.id,
-                service: lastVisit.serviceName || "موعد",
-                staff: lastVisit.staffName || "",
-                date: parseBookingDateTime(lastVisit.date, lastVisit.time).toISOString(),
-                total: lastVisit.total ?? 0,
+            if (summary.lastVisit) {
+              updateData.lastVisit = {
+                id: summary.lastVisit.id,
+                service: summary.lastVisit.service,
+                staff: summary.lastVisit.staff,
+                date: Timestamp.fromDate(new Date(summary.lastVisit.date)),
+                total: summary.lastVisit.total,
               };
             }
 
-            if (nextVisit) {
-              updated.upcomingAppointment = {
-                id: nextVisit.id,
-                service: nextVisit.serviceName || "موعد",
-                staff: nextVisit.staffName || "",
-                scheduledFor: parseBookingDateTime(nextVisit.date, nextVisit.time).toISOString(),
-                status: "confirmed",
-              };
+            const { pastBookings } = summary;
+            const visitHistoryRows = buildVisitHistoryFromPastBookings(pastBookings);
+            if (pastBookings.length > 0) {
+              const totalMoneySpent = visitHistoryRows.reduce(
+                (sum, v) => sum + (v.total || 0),
+                0
+              );
+              updateData.totalVisits = pastBookings.length;
+              updateData.totalMoneySpent = totalMoneySpent;
+              updateData.averageTicket = totalMoneySpent / pastBookings.length;
+              updateData.visitHistory = visitHistoryRows.map((v) => ({
+                id: v.id,
+                service: v.service,
+                staff: v.staff,
+                date: Timestamp.fromDate(new Date(v.date)),
+                total: v.total,
+              }));
             }
 
-            // CRITICAL: Save lastVisit and upcomingAppointment to Firestore
-            // This ensures the client document always has the latest appointment info
-            // CRITICAL: Use getClientId to get the correct Firestore document ID
-            if (lastVisit || nextVisit) {
-              // Validate that we have the required data
-              if (!client.phone) {
-                console.warn(`⚠️ Cannot update client: missing phone number for client:`, {
-                  clientId: client.id,
-                  clientName: client.name,
-                  userId,
-                });
-                return updated; // Return without updating Firestore
-              }
-              
-              if (!stylistId) {
-                console.warn(`⚠️ Cannot update client: missing stylistId`);
-                return updated; // Return without updating Firestore
-              }
-              
-              const { doc, updateDoc, Timestamp } = await import('firebase/firestore');
-              const { db } = await import('../../lib/firebase');
-              
-              // CRITICAL: Use getClientId instead of client.id
-              const clientId = getClientId(stylistId, client.phone);
-              const clientRef = doc(db, 'clients', clientId);
-              
-              console.log(`🔄 Updating client in Firestore:`, {
-                clientId,
-                clientPhone: client.phone,
-                stylistId,
-                hasLastVisit: !!lastVisit,
-                hasNextVisit: !!nextVisit,
-                userId,
-                clientName: client.name,
-              });
-              
-              const updateData: any = {};
-              
-              if (lastVisit) {
-                updateData.lastVisit = {
-                  id: lastVisit.id,
-                  service: lastVisit.serviceName || "موعد",
-                  staff: lastVisit.staffName || "",
-                  date: Timestamp.fromDate(parseBookingDateTime(lastVisit.date, lastVisit.time)),
-                  total: lastVisit.total ?? 0,
-                };
-                console.log(`💾 Saving lastVisit for client ${clientId}:`, updateData.lastVisit);
-              }
-              
-              if (nextVisit) {
-                updateData.upcomingAppointment = {
-                  id: nextVisit.id,
-                  service: nextVisit.serviceName || "موعد",
-                  staff: nextVisit.staffName || "",
-                  scheduledFor: Timestamp.fromDate(parseBookingDateTime(nextVisit.date, nextVisit.time)),
-                  status: "confirmed",
-                };
-                console.log(`💾 Saving upcomingAppointment for client ${clientId}:`, updateData.upcomingAppointment);
-              }
-              
-              // Update totalVisits and totalMoneySpent if we have visit history
-              // CRITICAL: Only count PAST bookings (before current time)
-              const pastBookings = bookings.filter(b => {
-                const bDate = parseBookingDateTime(b.date, b.time);
-                const isPast = !isNaN(bDate.getTime()) && bDate < now;
-                
-                // Debug log for each booking
-                console.log(`  📅 Booking ${b.id}:`, {
-                  date: b.date,
-                  time: b.time,
-                  parsedDate: bDate.toISOString(),
-                  currentTime: now.toISOString(),
-                  isPast: isPast,
-                  baseTotal: b.total,
-                });
-                
-                return isPast;
-              });
-              
-              const futureBookings = bookings.filter(b => {
-                const bDate = parseBookingDateTime(b.date, b.time);
-                return !isNaN(bDate.getTime()) && bDate >= now;
-              });
-              
-              console.log(`📊 Booking Summary for client ${clientId}:`, {
-                totalBookings: bookings.length,
-                pastBookings: pastBookings.length,
-                futureBookings: futureBookings.length,
-                currentTime: now.toISOString(),
-              });
-              
-              if (pastBookings.length > 0) {
-                updateData.totalVisits = pastBookings.length;
-                updateData.totalMoneySpent = pastBookings.reduce((sum, b) => sum + (b.total ?? 0), 0);
-                
-                if (updateData.totalVisits > 0) {
-                  updateData.averageTicket = updateData.totalMoneySpent / updateData.totalVisits;
-                }
-                
-                console.log(`💾 Updating stats for client ${clientId}:`, {
-                  totalVisits: updateData.totalVisits,
-                  totalMoneySpent: updateData.totalMoneySpent,
-                  averageTicket: updateData.averageTicket,
-                  breakdown: pastBookings.map(b => ({
-                    id: b.id,
-                    date: b.date,
-                    time: b.time,
-                    total: b.total ?? 0,
-                  })),
-                });
-              } else {
-                console.log(`⚠️ No past bookings found for client ${clientId} - stats will remain 0`);
-              }
-              
-              // Update visitHistory array
-              const visitHistoryArray = pastBookings
-                .sort((a, b) => {
-                  const aDate = parseBookingDateTime(a.date, a.time);
-                  const bDate = parseBookingDateTime(b.date, b.time);
-                  return bDate.getTime() - aDate.getTime(); // Most recent first
-                })
-                .map(b => ({
-                  id: b.id,
-                  service: b.serviceName || "موعد",
-                  staff: b.staffName || "",
-                  date: Timestamp.fromDate(parseBookingDateTime(b.date, b.time)),
-                  total: b.total ?? 0,
-                }));
-              
-              if (visitHistoryArray.length > 0) {
-                updateData.visitHistory = visitHistoryArray;
-                console.log(`💾 Updating visitHistory for client ${clientId}:`, visitHistoryArray.length, 'visits');
-              }
-              
-              updateData.updatedAt = Timestamp.now();
-              
-              try {
-                await updateDoc(clientRef, updateData);
-                console.log(`✅ Successfully updated client ${clientId} in Firestore with appointment data`);
-              } catch (updateError) {
-                console.error(`❌ Failed to update client ${clientId} in Firestore:`, updateError);
-                // Log more details about the error
-                if (updateError instanceof Error) {
-                  console.error(`   Error message: ${updateError.message}`);
-                  console.error(`   Error stack: ${updateError.stack}`);
-                }
-              }
+            try {
+              await updateDoc(clientRef, updateData);
+            } catch (e) {
+              console.warn("Failed to sync client appointment fields:", clientId, e);
+            }
+
+            if (visitHistoryRows.length > 0) {
+              const totalMoneySpent = visitHistoryRows.reduce(
+                (sum, v) => sum + (v.total || 0),
+                0
+              );
+              return {
+                ...updated,
+                visitHistory: visitHistoryRows,
+                totalVisits: visitHistoryRows.length,
+                totalMoneySpent,
+                averageTicket: totalMoneySpent / visitHistoryRows.length,
+              };
             }
 
             return updated;
           })
         );
-
-        console.log("✅ attachAppointmentsToClients(): enhanced clients with visits/appointments and saved to Firestore");
-        return enhancedClients;
       } catch (error) {
-        console.warn("⚠️ attachAppointmentsToClients(): failed, returning original clients", error);
-        return clients;
+        console.warn("attachAppointmentsToClients failed:", error);
+        return clients.map((c) => ({
+          ...c,
+          upcomingAppointment: getEffectiveUpcomingAppointment(c),
+        }));
       }
     },
     []
@@ -418,7 +293,10 @@ export default function ClientsScreen() {
     try {
       console.log('🔄 Loading clients for stylistId:', stylistId);
       // Use Firebase API with stylistId
-      const list = await clientsFirebaseApi.listClients(stylistId, { query });
+      const list = await clientsFirebaseApi.listClientsFromClientAppBookings(
+        stylistId,
+        { query }
+      );
       console.log('✅ Loaded clients (raw):', list.length, 'clients');
       console.log('📋 Client IDs:', list.map(c => c.id));
 
@@ -426,17 +304,48 @@ export default function ClientsScreen() {
       const enhanced = await attachAppointmentsToClients(list, stylistId);
       console.log('✅ Clients after attaching appointments:', enhanced.length);
       setClients(enhanced);
+      setSelected((prev) =>
+        prev ? enhanced.find((c) => c.id === prev.id) ?? null : null
+      );
     } catch (error) {
       console.error('❌ Error loading clients:', error);
       Alert.alert('خطأ', 'فشل في تحميل قائمة العملاء');
     } finally {
       setLoading(false);
     }
-  }, [query, stylistId]);
+  }, [query, stylistId, attachAppointmentsToClients]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (stylistId) load();
+    }, [stylistId, load])
+  );
+
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  useEffect(() => {
+    if (!stylistId) return;
+    let debounce: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = subscribeToBookings(
+      stylistId,
+      () => {
+        if (debounce) clearTimeout(debounce);
+        debounce = setTimeout(() => loadRef.current(), 500);
+      },
+      (err) => console.warn("Clients tab bookings subscription error:", err),
+      undefined,
+      true
+    );
+    return () => {
+      if (debounce) clearTimeout(debounce);
+      unsubscribe();
+    };
+  }, [stylistId]);
 
   const handleCall = (phone: string) => {
     Linking.openURL(`tel:${phone}`).catch(() => {});
@@ -493,7 +402,9 @@ export default function ClientsScreen() {
           <View style={styles.emptyState}>
             <Ionicons name="people-outline" size={36} color={DesignSystem.colors.textTertiary} />
             <Text style={styles.emptyText}>لا يوجد عميلات بعد</Text>
-            <Text style={styles.emptyHint}>أضفي أول عميلة أو قومي باستيراد بياناتك.</Text>
+            <Text style={styles.emptyHint}>
+              تظهر هنا العميلات اللواتي حجزن من تطبيق زينة فقط.
+            </Text>
           </View>
         ) : (
           <ActivityIndicator style={{ marginTop: 40 }} color={ACCENT} />
@@ -574,7 +485,10 @@ function ClientCard({
           <View style={styles.cardSection}>
             <Ionicons name="time-outline" size={16} color={DesignSystem.colors.textSecondary} />
             <Text style={styles.cardMeta}>
-              الموعد القادم: {client.upcomingAppointment ? formatDateTime(client.upcomingAppointment.scheduledFor) : "—"}
+              الموعد القادم: {(() => {
+                const upcoming = getEffectiveUpcomingAppointment(client);
+                return upcoming ? formatDateTime(upcoming.scheduledFor) : "—";
+              })()}
             </Text>
           </View>
           {/* Loyalty & Stats Section */}
@@ -830,7 +744,12 @@ function ClientDetailModal({
             <DetailRow
               icon="calendar-outline"
               label="الموعد القادم"
-              value={client.upcomingAppointment ? `${formatDateTime(client.upcomingAppointment.scheduledFor)} · ${client.upcomingAppointment.service}` : "—"}
+              value={(() => {
+                const upcoming = getEffectiveUpcomingAppointment(client);
+                return upcoming
+                  ? `${formatDateTime(upcoming.scheduledFor)} · ${upcoming.service}`
+                  : "—";
+              })()}
             />
             <DetailRow icon="people-outline" label="عدد الزيارات" value={String(client.totalVisits || 0)} />
             <DetailRow
@@ -935,8 +854,18 @@ function ClientDetailModal({
                   .slice(0, 3)
                   .map((visit) => (
                     <View key={visit.id} style={styles.previewVisitItem}>
-                      <Text style={styles.previewVisitService}>{visit.service}</Text>
-                      <Text style={styles.previewVisitMeta}>{formatDateTime(visit.date)}</Text>
+                      <View style={[styles.visitCardRow, VISIT_CARD_LTR_ROW]}>
+                        <Text style={styles.previewVisitPrice}>{formatVisitPrice(visit.total)}</Text>
+                        <View style={styles.visitCardTextColumn}>
+                          <Text style={styles.previewVisitService} numberOfLines={1}>
+                            {visit.service}
+                          </Text>
+                          <Text style={styles.previewVisitMeta} numberOfLines={1}>
+                            {formatDateTime(visit.date)}
+                            {visit.staff ? ` · ${visit.staff}` : ""}
+                          </Text>
+                        </View>
+                      </View>
                     </View>
                   ))
               )}
@@ -1074,6 +1003,11 @@ function ClientDetailModal({
   );
 }
 
+function formatVisitPrice(total?: number): string {
+  if (!total || total <= 0) return "—";
+  return `${total.toLocaleString("en-US")} ر.س`;
+}
+
 function VisitHistoryModal({
   visible,
   client,
@@ -1129,7 +1063,11 @@ function VisitHistoryModal({
               </TouchableOpacity>
             </View>
           </View>
-          <Text style={styles.visitHistorySubtitle}>{client.name} - {sortedVisits.length} زيارة</Text>
+          <View style={[styles.visitHistorySubtitleWrap, PHYSICAL_END_COLUMN]}>
+            <Text style={styles.visitHistorySubtitle}>
+              {sortedVisits.length} زيارة · {client.name}
+            </Text>
+          </View>
           
           <ScrollView style={styles.visitHistoryScroll} contentContainerStyle={{ paddingBottom: 20 }}>
             {sortedVisits.length === 0 ? (
@@ -1140,23 +1078,17 @@ function VisitHistoryModal({
             ) : (
               sortedVisits.map((visit) => (
                 <View key={visit.id} style={styles.visitHistoryItem}>
-                  <View style={styles.visitHistoryItemHeader}>
-                    <Text style={styles.visitHistoryService}>{visit.service}</Text>
-                    {visit.total > 0 && (
-                      <Text style={styles.visitHistoryAmount}>{visit.total.toLocaleString('en-US')} ر.س</Text>
-                    )}
-                  </View>
-                  <View style={styles.visitHistoryMetaRow}>
-                    <View style={styles.visitHistoryMetaItem}>
-                      <Ionicons name="calendar-outline" size={14} color="#666" />
-                      <Text style={styles.visitHistoryMeta}>{formatDateTime(visit.date)}</Text>
+                  <View style={[styles.visitCardRow, VISIT_CARD_LTR_ROW]}>
+                    <Text style={styles.visitHistoryAmount}>{formatVisitPrice(visit.total)}</Text>
+                    <View style={styles.visitCardTextColumn}>
+                      <Text style={styles.visitHistoryService} numberOfLines={2}>
+                        {visit.service}
+                      </Text>
+                      <Text style={styles.visitHistoryMetaLine} numberOfLines={2}>
+                        {formatDateTime(visit.date)}
+                        {visit.staff ? ` · ${visit.staff}` : ""}
+                      </Text>
                     </View>
-                    {visit.staff && (
-                      <View style={styles.visitHistoryMetaItem}>
-                        <Ionicons name="person-outline" size={14} color="#666" />
-                        <Text style={styles.visitHistoryMeta}>{visit.staff}</Text>
-                      </View>
-                    )}
                   </View>
                 </View>
               ))
@@ -1806,14 +1738,17 @@ const styles = StyleSheet.create({
   visitHistoryCloseBtn: {
     padding: 4,
   },
+  visitHistorySubtitleWrap: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
   visitHistorySubtitle: {
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 14,
     color: "#666",
     textAlign: "right",
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 8,
+    writingDirection: "rtl",
   },
   visitHistoryScroll: {
     flex: 1,
@@ -1833,46 +1768,42 @@ const styles = StyleSheet.create({
   visitHistoryItem: {
     backgroundColor: "#fff",
     borderRadius: 14,
-    padding: 16,
+    padding: 12,
     marginHorizontal: 20,
-    marginTop: 12,
+    marginTop: 10,
     borderWidth: 1,
     borderColor: "#ece8ff",
   },
-  visitHistoryItemHeader: {
+  visitCardRow: {
     flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 8,
+    alignItems: "flex-start",
+    gap: 10,
+  },
+  visitCardTextColumn: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
   },
   visitHistoryService: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
-    fontSize: 16,
+    fontSize: 15,
     color: "#332569",
     textAlign: "right",
-    flex: 1,
+    writingDirection: "rtl",
   },
   visitHistoryAmount: {
     fontFamily: "NotoNaskhArabic_700Bold",
-    fontSize: 15,
+    fontSize: 14,
     color: ACCENT,
-    marginRight: 8,
+    minWidth: 68,
+    textAlign: "left",
   },
-  visitHistoryMetaRow: {
-    flexDirection: "row",
-    gap: 16,
-    flexWrap: "wrap",
-  },
-  visitHistoryMetaItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  visitHistoryMeta: {
+  visitHistoryMetaLine: {
     fontFamily: "NotoNaskhArabic_400Regular",
-    fontSize: 13,
+    fontSize: 12,
     color: "#666",
     textAlign: "right",
+    writingDirection: "rtl",
   },
   visitCount: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -1923,21 +1854,28 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   previewVisitItem: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
+    gap: 2,
+  },
+  previewVisitPrice: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 12,
+    color: ACCENT,
+    minWidth: 56,
+    textAlign: "left",
   },
   previewVisitService: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 13,
     color: "#332569",
     textAlign: "right",
+    writingDirection: "rtl",
   },
   previewVisitMeta: {
     fontFamily: "NotoNaskhArabic_400Regular",
     fontSize: 12,
     color: "#5b4ab6",
     textAlign: "right",
+    writingDirection: "rtl",
   },
   viewAllBtn: {
     flexDirection: "row",

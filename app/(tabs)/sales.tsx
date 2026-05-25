@@ -16,8 +16,8 @@ import {
 } from "react-native";
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from "@expo-google-fonts/noto-naskh-arabic";
 import { Ionicons } from "@expo/vector-icons";
-import { BarChart } from "react-native-chart-kit";
 import { Dimensions } from "react-native";
+import { SimpleBarChart } from "../../components/home/SimpleBarChart";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Picker } from "@react-native-picker/picker";
 import DateTimePicker from "@react-native-community/datetimepicker";
@@ -28,8 +28,9 @@ import {
   subscribeOrderPaymentsForOrder,
   type OrderPaymentLedgerEntry,
 } from "../../lib/sales/firebase";
-import { clientsApi } from "../../lib/clients/mock";
-import { inventoryApi } from "../../lib/inventory/mock";
+import { clientsFirebaseApi } from "../../lib/clients/firebase-clients-api";
+import { inventoryApi } from "../../lib/inventory/api";
+import { providerFirebaseApi as providerApi } from "../../lib/provider/firebase-provider-api";
 import type { Sale, SalesPeriod, SalesSummary, SaleItem, PaymentMethod, OrderPriceRollupStatus } from "../../lib/sales/types";
 import { OrderItemFinalPriceStatus } from "../../lib/constants/orderItemFinalPrice";
 import { useLocalSearchParams, useRouter } from "expo-router";
@@ -43,6 +44,20 @@ import { AppHeader } from "../../components/ui";
 import { DesignSystem } from "../../utils/designSystem";
 
 const ACCENT = DesignSystem.colors.primary;
+const DS = DesignSystem.colors;
+const SUBTLE_FILL = "rgba(152, 132, 180, 0.1)";
+const SUBTLE_BORDER = "rgba(152, 132, 180, 0.3)";
+const CHIP_IDLE_BG = "#f3f3f8";
+const CHIP_IDLE_BORDER = "#e5e5ef";
+/** ظل وحدود بطاقات — قيم ثابتة داخل StyleSheet لتفادي أخطاء المراجع عند التحميل */
+const SALES_CARD_BORDER = "#eceaf3";
+const SALES_CARD_SHADOW = {
+  shadowColor: "#000",
+  shadowOffset: { width: 0, height: 2 },
+  shadowOpacity: 0.04,
+  shadowRadius: 6,
+  elevation: 1,
+} as const;
 
 // Helper to format currency
 const formatCurrency = (amount: number): string => {
@@ -187,15 +202,15 @@ function paymentBadgeKind(sale: Sale): PaymentBadgeKind {
 function orderPriceRollupLabelAr(rollup?: OrderPriceRollupStatus): string {
   switch (rollup) {
     case "all_items_finalized":
-      return "التسعير: مكتمل";
+      return "التسعير مكتمل";
     case "pending_final_prices":
-      return "التسعير: يحتاج تثبيت سعر";
+      return "بانتظار تثبيت السعر";
     case "awaiting_admin":
-      return "التسعير: بانتظار الإدارة";
+      return "بانتظار الإدارة";
     case "mixed":
-      return "التسعير: حالات مختلطة";
+      return "حالات تسعير مختلطة";
     default:
-      return "التسعير: —";
+      return "التسعير غير محدد";
   }
 }
 
@@ -363,7 +378,7 @@ function OrderPaymentDetailsSection({
       {sale.discount != null && sale.discount > 0 && (
         <View style={styles.orderSummaryRow}>
           <Text style={styles.orderSummaryLabel}>الخصم:</Text>
-          <Text style={[styles.orderSummaryValue, { color: "#2e7d32" }]}>-{formatCurrency(sale.discount)}</Text>
+          <Text style={[styles.orderSummaryValue, styles.orderSummaryAccent]}>-{formatCurrency(sale.discount)}</Text>
         </View>
       )}
       {sale.tax != null && sale.tax > 0 && (
@@ -380,7 +395,7 @@ function OrderPaymentDetailsSection({
       </View>
       <View style={styles.orderSummaryRow}>
         <Text style={styles.orderSummaryLabel}>إجمالي المدفوع:</Text>
-        <Text style={[styles.orderSummaryValue, { color: "#2e7d32" }]}>
+        <Text style={[styles.orderSummaryValue, styles.orderSummaryAccent]}>
           {formatCurrency(sale.paidAmount ?? 0)}
         </Text>
       </View>
@@ -477,6 +492,171 @@ function OrderPaymentDetailsSection({
           </TouchableOpacity>
         </View>
       )}
+    </View>
+  );
+}
+
+function paymentBadgeStyles(kind: PaymentBadgeKind) {
+  switch (kind) {
+    case "paid_green":
+      return { pill: styles.statusPillDone, text: styles.statusPillTextDone };
+    case "partial":
+      return { pill: styles.statusPillPending, text: styles.statusPillTextPending };
+    case "due":
+      return { pill: styles.statusPillAttention, text: styles.statusPillTextAttention };
+    default:
+      return { pill: styles.statusPillNeutral, text: styles.statusPillTextNeutral };
+  }
+}
+
+function pricingBadgeStyles(tone: "ok" | "attention" | "neutral") {
+  switch (tone) {
+    case "ok":
+      return { pill: styles.statusPillDone, text: styles.statusPillTextDone };
+    case "attention":
+      return { pill: styles.statusPillPending, text: styles.statusPillTextPending };
+    default:
+      return { pill: styles.statusPillNeutral, text: styles.statusPillTextNeutral };
+  }
+}
+
+function SaleStatusBadges({ sale }: { sale: Sale }) {
+  const payKind = paymentBadgeKind(sale);
+  const rollupTone = orderPriceRollupTone(sale.orderPriceRollupStatus);
+  const payStyles = paymentBadgeStyles(payKind);
+  const priceStyles = pricingBadgeStyles(rollupTone);
+
+  return (
+    <View style={styles.statusRow}>
+      <View style={[styles.statusPill, payStyles.pill]}>
+        <Text style={[styles.statusPillText, payStyles.text]} numberOfLines={2}>
+          {paymentStatusSuffix(sale)}
+        </Text>
+      </View>
+      <View style={[styles.statusPill, priceStyles.pill]}>
+        <Text style={[styles.statusPillText, priceStyles.text]} numberOfLines={2}>
+          {orderPriceRollupLabelAr(sale.orderPriceRollupStatus)}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function SaleLineItemsList({ items }: { items: SaleItem[] }) {
+  return (
+    <View style={styles.saleItems}>
+      {items.map((saleItem) => {
+        const chip = linePricingChip(saleItem);
+        const showChip = chip.tone === "warning" || chip.tone === "info";
+        return (
+          <View key={saleItem.id} style={styles.saleItem}>
+            <View style={styles.saleItemTextCol}>
+              <Text style={styles.saleItemName}>{saleItem.name}</Text>
+              {showChip ? (
+                <Text
+                  style={[
+                    styles.saleItemStatusHint,
+                    chip.tone === "warning" && styles.saleItemStatusHintAttention,
+                  ]}
+                >
+                  {chip.title}
+                  {chip.subtitle ? ` · ${chip.subtitle}` : ""}
+                </Text>
+              ) : chip.subtitle ? (
+                <Text style={styles.saleItemMeta}>{chip.subtitle}</Text>
+              ) : null}
+            </View>
+            <Text style={styles.saleItemPrice}>{formatCurrency(saleItem.total)}</Text>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function CollapsibleOrderPaymentDetails(props: OrderPaymentDetailsProps) {
+  const [expanded, setExpanded] = useState(false);
+
+  return (
+    <View style={styles.collapsibleDetails}>
+      <TouchableOpacity
+        style={styles.detailsToggle}
+        onPress={() => setExpanded((v) => !v)}
+        activeOpacity={0.75}
+      >
+        <Text style={styles.detailsToggleText}>تفاصيل الدفع والطلب</Text>
+        <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={18} color={ACCENT} />
+      </TouchableOpacity>
+      {expanded ? <OrderPaymentDetailsSection {...props} /> : null}
+    </View>
+  );
+}
+
+type SaleOrderCardProps = OrderPaymentDetailsProps & {
+  onBookingPress?: () => void;
+  cardStyle?: object;
+};
+
+function SaleOrderCard({
+  sale,
+  onConfirmRemainingCash,
+  cashConfirmingOrderId,
+  onBookingPress,
+  cardStyle,
+}: SaleOrderCardProps) {
+  return (
+    <View style={[styles.saleCard, cardStyle]}>
+      <View style={styles.saleCardHeader}>
+        <View style={styles.saleCardHeaderLeft}>
+          <Text style={styles.saleClientName}>{sale.clientName || "عميلة"}</Text>
+          <Text style={styles.saleDate}>
+            {formatDate(sale.date)} • {formatTime(sale.createdAt)}
+          </Text>
+        </View>
+        <View style={styles.saleCardHeaderRight}>
+          <Text style={styles.saleAmount}>{formatCurrency(sale.total)}</Text>
+          {sale.outstandingTotal != null && sale.outstandingTotal > 0 ? (
+            <Text style={styles.outstandingAmount}>
+              المتبقي: {formatCurrency(sale.outstandingTotal)}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      <SaleStatusBadges sale={sale} />
+
+      {showPaidPricingMismatchNote(sale) ? (
+        <View style={styles.paidPricingNote}>
+          <Ionicons name="information-circle-outline" size={16} color={DS.textSecondary} />
+          <Text style={styles.paidPricingNoteText}>
+            تم استلام الدفع على الطلب، بينما اعتماد السعر النهائي لبعض الخدمات لا يزال قيد المراجعة.
+          </Text>
+        </View>
+      ) : null}
+
+      {sale.bookingId ? (
+        <TouchableOpacity style={styles.bookingLink} onPress={onBookingPress}>
+          <Ionicons name="calendar-outline" size={16} color={ACCENT} />
+          <Text style={styles.bookingLinkText}>رقم الحجز: {sale.bookingId.substring(0, 8)}...</Text>
+          <Ionicons name="chevron-forward" size={16} color={ACCENT} />
+        </TouchableOpacity>
+      ) : null}
+
+      <SaleLineItemsList items={sale.items} />
+
+      <CollapsibleOrderPaymentDetails
+        sale={sale}
+        onConfirmRemainingCash={onConfirmRemainingCash}
+        cashConfirmingOrderId={cashConfirmingOrderId}
+      />
+
+      <View style={styles.saleFooter}>
+        <View style={styles.saleFooterLeft}>
+          <Ionicons name="card-outline" size={14} color={DS.textSecondary} />
+          <Text style={styles.salePaymentMethod}>{footerPaymentLabel(sale)}</Text>
+        </View>
+        {sale.employeeName ? <Text style={styles.saleEmployee}>{sale.employeeName}</Text> : null}
+      </View>
     </View>
   );
 }
@@ -611,18 +791,20 @@ export default function SalesScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Summary Cards */}
+        {/* Summary */}
         {summary && (
-          <View style={styles.summaryCards}>
-            <View style={styles.summaryCard}>
+          <View style={styles.summaryPanel}>
+            <View style={styles.summaryMetric}>
               <Text style={styles.summaryCardLabel}>إجمالي المبيعات</Text>
-              <Text style={styles.summaryCardValue}>{formatCurrency(summary.totalSales)}</Text>
+              <Text style={styles.summaryCardValueHighlight}>{formatCurrency(summary.totalSales)}</Text>
             </View>
-            <View style={styles.summaryCard}>
+            <View style={styles.summaryDivider} />
+            <View style={styles.summaryMetric}>
               <Text style={styles.summaryCardLabel}>عدد الحجوزات</Text>
               <Text style={styles.summaryCardValue}>{summary.totalTransactions}</Text>
             </View>
-            <View style={styles.summaryCard}>
+            <View style={styles.summaryDivider} />
+            <View style={styles.summaryMetric}>
               <Text style={styles.summaryCardLabel}>متوسط الفاتورة</Text>
               <Text style={styles.summaryCardValue}>{formatCurrency(summary.averageTicket)}</Text>
             </View>
@@ -634,39 +816,11 @@ export default function SalesScreen() {
           <View style={styles.chartCard}>
             <Text style={styles.chartTitle}>المبيعات اليومية</Text>
             <View style={styles.chartContainer}>
-              <BarChart
-                data={chartData}
+              <SimpleBarChart
+                labels={chartData.labels}
+                values={chartData.datasets[0].data}
+                accentColor={ACCENT}
                 width={Dimensions.get("window").width - 64}
-                height={220}
-                fromZero
-                showValuesOnTopOfBars
-                chartConfig={{
-                  backgroundGradientFrom: "#fff",
-                  backgroundGradientTo: "#fff",
-                  decimalPlaces: 0,
-                  barPercentage: 0.6,
-                  color: (opacity = 1) => ACCENT,
-                  labelColor: (opacity = 1) => `rgba(0, 0, 0, ${opacity})`,
-                  propsForLabels: {
-                    fontFamily: "NotoNaskhArabic_500Medium",
-                    fontSize: 11,
-                  },
-                  propsForBackgroundLines: {
-                    strokeDasharray: "",
-                    stroke: "rgba(152, 132, 180, 0.5)",
-                  },
-                  propsForVerticalLabels: {
-                    fontFamily: "NotoNaskhArabic_500Medium",
-                    fontSize: 11,
-                    color: "#666",
-                  },
-                  propsForHorizontalLabels: {
-                    fontFamily: "NotoNaskhArabic_500Medium",
-                    fontSize: 11,
-                    color: "#666",
-                  },
-                }}
-                style={styles.chartStyle}
               />
             </View>
           </View>
@@ -685,150 +839,14 @@ export default function SalesScreen() {
               data={sales}
               keyExtractor={(item) => item.id}
               scrollEnabled={false}
-              renderItem={({ item }) => {
-                const rollupTone = orderPriceRollupTone(item.orderPriceRollupStatus);
-                const payKind = paymentBadgeKind(item);
-                return (
-                <View style={styles.saleCard}>
-                  <View style={styles.saleCardHeader}>
-                    <View style={styles.saleCardHeaderLeft}>
-                      <Text style={styles.saleClientName}>{item.clientName || "عميلة"}</Text>
-                      <Text style={styles.saleDate}>
-                        {formatDate(item.date)} • {formatTime(item.createdAt)}
-                      </Text>
-                    </View>
-                    <View style={styles.saleCardHeaderRight}>
-                      <View style={{ alignItems: "flex-end", marginBottom: 4 }}>
-                        <Text style={styles.saleAmount}>{formatCurrency(item.total)}</Text>
-                        {item.outstandingTotal && item.outstandingTotal > 0 && (
-                          <Text style={styles.outstandingAmount}>
-                            المتبقي: {formatCurrency(item.outstandingTotal)}
-                          </Text>
-                        )}
-                      </View>
-                      <View style={styles.orderStatusBadgesRow}>
-                        <View
-                          style={[
-                            styles.statusBadge,
-                            styles.paymentStatusBadge,
-                            payKind === "paid_green" && styles.statusBadgePaid,
-                            payKind === "partial" && styles.paymentBadgePartial,
-                            payKind === "due" && styles.paymentBadgeDue,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.statusText,
-                              payKind === "paid_green" && styles.statusTextPaid,
-                              payKind === "partial" && styles.paymentTextPartial,
-                              payKind === "due" && styles.paymentTextDue,
-                            ]}
-                          >
-                            دفع: {paymentStatusSuffix(item)}
-                          </Text>
-                        </View>
-                        <View
-                          style={[
-                            styles.statusBadge,
-                            rollupTone === "ok" && styles.pricingRollupBadgeOk,
-                            rollupTone === "attention" && styles.pricingRollupBadgeAttention,
-                            rollupTone === "neutral" && styles.pricingRollupBadgeNeutral,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.statusText,
-                              rollupTone === "ok" && styles.pricingRollupTextOk,
-                              rollupTone === "attention" && styles.pricingRollupTextAttention,
-                            ]}
-                          >
-                            {orderPriceRollupLabelAr(item.orderPriceRollupStatus)}
-                          </Text>
-                        </View>
-                      </View>
-                    </View>
-                  </View>
-
-                  {showPaidPricingMismatchNote(item) && (
-                    <View style={styles.paidPricingNote}>
-                      <Ionicons name="information-circle-outline" size={16} color="#856404" />
-                      <Text style={styles.paidPricingNoteText}>
-                        تم استلام الدفع على الطلب، بينما اعتماد السعر النهائي لبعض الخدمات لا يزال قيد المراجعة.
-                      </Text>
-                    </View>
-                  )}
-                  
-                  {item.bookingId && (
-                    <TouchableOpacity
-                      style={styles.bookingLink}
-                      onPress={() => router.push('/calendar')}
-                    >
-                      <Ionicons name="calendar-outline" size={16} color={ACCENT} />
-                      <Text style={styles.bookingLinkText}>
-                        رقم الحجز: {item.bookingId.substring(0, 8)}...
-                      </Text>
-                      <Ionicons name="chevron-forward" size={16} color={ACCENT} />
-                    </TouchableOpacity>
-                  )}
-                  
-                  <View style={styles.saleItems}>
-                    {item.items.map((saleItem) => {
-                      const chip = linePricingChip(saleItem);
-                      const chipStyle =
-                        chip.tone === "warning"
-                          ? styles.linePricingChipWarning
-                          : chip.tone === "info"
-                            ? styles.linePricingChipInfo
-                            : chip.tone === "success"
-                              ? styles.linePricingChipSuccess
-                              : styles.linePricingChipMuted;
-                      const chipTitleStyle =
-                        chip.tone === "warning"
-                          ? styles.linePricingChipTitleWarning
-                          : chip.tone === "info"
-                            ? styles.linePricingChipTitleInfo
-                            : chip.tone === "success"
-                              ? styles.linePricingChipTitleSuccess
-                              : styles.linePricingChipTitleMuted;
-                      return (
-                        <View key={saleItem.id} style={styles.saleItem}>
-                          <View style={styles.saleItemTextCol}>
-                            <Text style={styles.saleItemName}>{saleItem.name}</Text>
-                            <View style={styles.linePricingChipRow}>
-                              <View style={[styles.linePricingChip, chipStyle]}>
-                                <Text style={[styles.linePricingChipTitle, chipTitleStyle]}>
-                                  {chip.title}
-                                </Text>
-                              </View>
-                            </View>
-                            {chip.subtitle ? (
-                              <Text style={styles.saleItemMeta}>{chip.subtitle}</Text>
-                            ) : null}
-                          </View>
-                          <Text style={styles.saleItemPrice}>{formatCurrency(saleItem.total)}</Text>
-                        </View>
-                      );
-                    })}
-                  </View>
-                  
-                  <OrderPaymentDetailsSection
-                    sale={item}
-                    onConfirmRemainingCash={handleConfirmRemainingCash}
-                    cashConfirmingOrderId={cashConfirmingOrderId}
-                  />
-
-                  <View style={styles.saleFooter}>
-                    <View style={styles.saleFooterLeft}>
-                      <Ionicons name="card-outline" size={14} color="#666" />
-                      <Text style={styles.salePaymentMethod}>{footerPaymentLabel(item)}</Text>
-                    </View>
-                    {item.employeeName && (
-                      <Text style={styles.saleEmployee}>{item.employeeName}</Text>
-                    )}
-                  </View>
-                </View>
-                );
-              }}
+              renderItem={({ item }) => (
+                <SaleOrderCard
+                  sale={item}
+                  onConfirmRemainingCash={handleConfirmRemainingCash}
+                  cashConfirmingOrderId={cashConfirmingOrderId}
+                  onBookingPress={() => router.push("/calendar")}
+                />
+              )}
             />
           )}
         </View>
@@ -1007,152 +1025,16 @@ function SalesLogModal({
               </View>
             ) : (
               <ScrollView style={{ maxHeight: 500 }} showsVerticalScrollIndicator={true}>
-                {filteredSales.map((sale) => {
-                  const rollupTone = orderPriceRollupTone(sale.orderPriceRollupStatus);
-                  const payKind = paymentBadgeKind(sale);
-                  return (
-                  <View key={sale.id} style={styles.logCard}>
-                    <View style={styles.logCardHeader}>
-                      <View style={styles.logCardHeaderLeft}>
-                        <Text style={styles.logCardClient}>{sale.clientName || "عميلة"}</Text>
-                        <Text style={styles.logCardDate}>
-                          {formatDate(sale.date)} • {formatTime(sale.createdAt)}
-                        </Text>
-                      </View>
-                      <View style={styles.logCardHeaderRight}>
-                        <View style={{ alignItems: "flex-end", marginBottom: 4 }}>
-                          <Text style={styles.logCardAmount}>{formatCurrency(sale.total)}</Text>
-                          {sale.outstandingTotal && sale.outstandingTotal > 0 && (
-                            <Text style={styles.outstandingAmount}>
-                              المتبقي: {formatCurrency(sale.outstandingTotal)}
-                            </Text>
-                          )}
-                        </View>
-                        <View style={styles.orderStatusBadgesRow}>
-                          <View
-                            style={[
-                              styles.statusBadge,
-                              styles.paymentStatusBadge,
-                              payKind === "paid_green" && styles.statusBadgePaid,
-                              payKind === "partial" && styles.paymentBadgePartial,
-                              payKind === "due" && styles.paymentBadgeDue,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.statusText,
-                                payKind === "paid_green" && styles.statusTextPaid,
-                                payKind === "partial" && styles.paymentTextPartial,
-                                payKind === "due" && styles.paymentTextDue,
-                              ]}
-                            >
-                              دفع: {paymentStatusSuffix(sale)}
-                            </Text>
-                          </View>
-                          <View
-                            style={[
-                              styles.statusBadge,
-                              rollupTone === "ok" && styles.pricingRollupBadgeOk,
-                              rollupTone === "attention" && styles.pricingRollupBadgeAttention,
-                              rollupTone === "neutral" && styles.pricingRollupBadgeNeutral,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.statusText,
-                                rollupTone === "ok" && styles.pricingRollupTextOk,
-                                rollupTone === "attention" && styles.pricingRollupTextAttention,
-                              ]}
-                            >
-                              {orderPriceRollupLabelAr(sale.orderPriceRollupStatus)}
-                            </Text>
-                          </View>
-                        </View>
-                      </View>
-                    </View>
-
-                    {showPaidPricingMismatchNote(sale) && (
-                      <View style={styles.paidPricingNote}>
-                        <Ionicons name="information-circle-outline" size={16} color="#856404" />
-                        <Text style={styles.paidPricingNoteText}>
-                          تم استلام الدفع على الطلب، بينما اعتماد السعر النهائي لبعض الخدمات لا يزال قيد المراجعة.
-                        </Text>
-                      </View>
-                    )}
-
-                    {sale.bookingId && (
-                      <TouchableOpacity
-                        style={styles.bookingLink}
-                        onPress={() => router.push('/calendar')}
-                      >
-                        <Ionicons name="calendar-outline" size={16} color={ACCENT} />
-                        <Text style={styles.bookingLinkText}>
-                          رقم الحجز: {sale.bookingId.substring(0, 8)}...
-                        </Text>
-                        <Ionicons name="chevron-forward" size={16} color={ACCENT} />
-                      </TouchableOpacity>
-                    )}
-
-                    <View style={styles.logCardItems}>
-                      {sale.items.map((line) => {
-                        const chip = linePricingChip(line);
-                        const chipStyle =
-                          chip.tone === "warning"
-                            ? styles.linePricingChipWarning
-                            : chip.tone === "info"
-                              ? styles.linePricingChipInfo
-                              : chip.tone === "success"
-                                ? styles.linePricingChipSuccess
-                                : styles.linePricingChipMuted;
-                        const chipTitleStyle =
-                          chip.tone === "warning"
-                            ? styles.linePricingChipTitleWarning
-                            : chip.tone === "info"
-                              ? styles.linePricingChipTitleInfo
-                              : chip.tone === "success"
-                                ? styles.linePricingChipTitleSuccess
-                                : styles.linePricingChipTitleMuted;
-                        return (
-                          <View key={line.id} style={styles.logCardItem}>
-                            <View style={styles.logCardItemRow}>
-                              <View style={styles.logCardItemTextCol}>
-                                <Text style={styles.logCardItemName}>{line.name}</Text>
-                                <View style={styles.linePricingChipRow}>
-                                  <View style={[styles.linePricingChip, chipStyle]}>
-                                    <Text style={[styles.linePricingChipTitle, chipTitleStyle]}>
-                                      {chip.title}
-                                    </Text>
-                                  </View>
-                                </View>
-                                {chip.subtitle ? (
-                                  <Text style={styles.logCardItemMeta}>{chip.subtitle}</Text>
-                                ) : null}
-                              </View>
-                              <Text style={styles.logCardItemDetails}>{formatCurrency(line.total)}</Text>
-                            </View>
-                          </View>
-                        );
-                      })}
-                    </View>
-
-                    <OrderPaymentDetailsSection
-                      sale={sale}
-                      onConfirmRemainingCash={handleConfirmRemainingCash}
-                      cashConfirmingOrderId={cashConfirmingOrderId}
-                    />
-
-                    <View style={styles.logCardFooter}>
-                      <View style={styles.saleFooterLeft}>
-                        <Ionicons name="card-outline" size={14} color="#666" />
-                        <Text style={styles.salePaymentMethod}>{footerPaymentLabel(sale)}</Text>
-                      </View>
-                      {sale.employeeName && (
-                        <Text style={styles.saleEmployee}>{sale.employeeName}</Text>
-                      )}
-                    </View>
-                  </View>
-                  );
-                })}
+                {filteredSales.map((sale) => (
+                  <SaleOrderCard
+                    key={sale.id}
+                    sale={sale}
+                    onConfirmRemainingCash={handleConfirmRemainingCash}
+                    cashConfirmingOrderId={cashConfirmingOrderId}
+                    onBookingPress={() => router.push("/calendar")}
+                    cardStyle={styles.logCardSpacing}
+                  />
+                ))}
               </ScrollView>
             )}
           </View>
@@ -1362,7 +1244,7 @@ function AddSaleModal({
 }) {
   const { user } = useAuth();
   const { isAdmin, isExpert } = usePermissions();
-  const currentEmployeeId = user?.employeeId || "1";
+  const currentEmployeeId = user?.employeeId || user?.stylistId || user?.id || "";
   
   const [selectedClient, setSelectedClient] = useState<ClientProfile | null>(null);
   const [clientPickerOpen, setClientPickerOpen] = useState(false);
@@ -1379,40 +1261,38 @@ function AddSaleModal({
   const [itemSearch, setItemSearch] = useState("");
   const [notes, setNotes] = useState("");
   const [products, setProducts] = useState<Product[]>([]);
-
-  const sampleEmployees = [
-    { id: "1", name: "فاطمة أحمد" },
-    { id: "2", name: "مريم علي" },
-    { id: "3", name: "نورا محمد" },
-    { id: "4", name: "سارة خالد" },
-  ];
-
-  const sampleServices = [
-    "مكياج العروس",
-    "مكياج مساء",
-    "مكياج يومي",
-    "تصفيف الشعر",
-    "قص وتصفيف",
-    "صبغة شعر",
-    "مناكير",
-    "بيديكور",
-    "مكياج + شعر",
-    "علاج بشرة",
-  ];
+  const [teamEmployees, setTeamEmployees] = useState<Array<{ id: string; name: string }>>([]);
+  const [serviceNames, setServiceNames] = useState<string[]>([]);
 
   useEffect(() => {
     if (visible) {
-      clientsApi.listClients({}).then(setClients);
-      inventoryApi.listProducts({ kind: "retail" }).then((prods) => {
-        console.log("Products loaded:", prods.length);
-        setProducts(prods);
-      });
-      // Set employeeId based on user role
-      if (isExpert && currentEmployeeId) {
-        setEmployeeId(currentEmployeeId);
-      } else {
-        setEmployeeId("1");
+      const stylistId = user?.stylistId || user?.id;
+      if (stylistId) {
+        clientsFirebaseApi
+          .listClients(stylistId, {})
+          .then(setClients)
+          .catch(() => setClients([]));
       }
+      inventoryApi.listProducts({ kind: "retail" }).then(setProducts);
+      providerApi.getProfile().then((profile) => {
+        const members = (profile.team || []).map((m) => ({
+          id: m.id,
+          name: m.name,
+        }));
+        const list =
+          members.length > 0
+            ? members
+            : [{ id: profile.id, name: profile.name }];
+        setTeamEmployees(list);
+        setServiceNames(
+          (profile.servicesWithDuration || []).map((s) => s.name).filter(Boolean)
+        );
+        if (isExpert && currentEmployeeId) {
+          setEmployeeId(currentEmployeeId);
+        } else if (list[0]) {
+          setEmployeeId(list[0].id);
+        }
+      });
     } else {
       // Reset form when modal closes
       setSelectedClient(null);
@@ -1420,7 +1300,7 @@ function AddSaleModal({
       setItemName("");
       setItemPrice("");
       setPaymentMethod("cash");
-      setEmployeeId(isExpert && currentEmployeeId ? currentEmployeeId : "1");
+      setEmployeeId(isExpert && currentEmployeeId ? currentEmployeeId : teamEmployees[0]?.id || "");
       setNotes("");
       setItemSearch("");
     }
@@ -1493,7 +1373,7 @@ function AddSaleModal({
       status: "paid",
       notes: notes.trim() || null,
       employeeId,
-      employeeName: sampleEmployees.find((e) => e.id === employeeId)?.name,
+      employeeName: teamEmployees.find((e) => e.id === employeeId)?.name,
     });
 
     // Reset form
@@ -1544,7 +1424,7 @@ function AddSaleModal({
                   onPress={() => setEmployeePickerOpen(true)}
                 >
                   <Text style={styles.clientSelectText}>
-                    {sampleEmployees.find((e) => e.id === employeeId)?.name || "اختر الخبيرة"}
+                    {teamEmployees.find((e) => e.id === employeeId)?.name || "اختر الخبيرة"}
                   </Text>
                   <Ionicons name="chevron-forward" size={20} color="#666" />
                 </TouchableOpacity>
@@ -1776,7 +1656,7 @@ function AddSaleModal({
             </View>
             <View style={styles.modalBody}>
               <ScrollView style={{ maxHeight: 400 }}>
-                {sampleEmployees.map((emp) => (
+                {teamEmployees.map((emp) => (
                   <Pressable
                     key={emp.id}
                     onPress={() => {
@@ -1838,10 +1718,10 @@ function AddSaleModal({
               {itemType === "service" ? (
                 <>
                   {(() => {
-                    const filtered = sampleServices.filter(
+                    const filtered = serviceNames.filter(
                       (s) => !itemSearch || s.toLowerCase().includes(itemSearch.toLowerCase())
                     );
-                    console.log("Services count:", sampleServices.length, "Filtered:", filtered.length, "Search:", itemSearch);
+                    console.log("Services count:", serviceNames.length, "Filtered:", filtered.length, "Search:", itemSearch);
                     
                     if (filtered.length === 0 && itemSearch) {
                       return (
@@ -1997,20 +1877,18 @@ function AddSaleModal({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#fff",
+    backgroundColor: "#ffffff",
   },
   loadingContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#fff",
+    backgroundColor: "#ffffff",
   },
   header: {
     paddingHorizontal: 16,
     paddingVertical: 16,
-    backgroundColor: "#fff",
-    borderBottomWidth: 1,
-    borderBottomColor: "#f0eff7",
+    backgroundColor: "#ffffff",
   },
   title: {
     fontFamily: "NotoNaskhArabic_700Bold",
@@ -2049,48 +1927,56 @@ const styles = StyleSheet.create({
     color: "#fff",
     fontFamily: "NotoNaskhArabic_600SemiBold",
   },
-  summaryCards: {
+  summaryPanel: {
     flexDirection: "row",
-    gap: 12,
-    marginBottom: 20,
-  },
-  summaryCard: {
-    flex: 1,
+    alignItems: "stretch",
     backgroundColor: "#fff",
-    borderRadius: 18,
-    padding: 16,
-    alignItems: "center",
+    borderRadius: 16,
+    paddingVertical: 14,
+    paddingHorizontal: 8,
+    marginBottom: 20,
     borderWidth: 1,
-    borderColor: "#f0eff7",
-    shadowColor: "#000",
-    shadowOpacity: 0.08,
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 10,
-    elevation: 3,
+    borderColor: SALES_CARD_BORDER,
+    ...SALES_CARD_SHADOW,
+  },
+  summaryMetric: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 4,
+  },
+  summaryDivider: {
+    width: 1,
+    backgroundColor: SALES_CARD_BORDER,
+    marginVertical: 4,
   },
   summaryCardLabel: {
     fontFamily: "NotoNaskhArabic_400Regular",
-    fontSize: 13,
-    color: "#666",
-    marginBottom: 8,
+    fontSize: 12,
+    color: DS.textSecondary,
+    marginBottom: 6,
+    textAlign: "center",
   },
   summaryCardValue: {
     fontFamily: "NotoNaskhArabic_700Bold",
-    fontSize: 20,
-    color: "#1f153b",
+    fontSize: 17,
+    color: DS.textPrimary,
+    textAlign: "center",
+  },
+  summaryCardValueHighlight: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 17,
+    color: ACCENT,
+    textAlign: "center",
   },
   chartCard: {
     backgroundColor: "#fff",
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 16,
     marginBottom: 20,
     borderWidth: 1,
-    borderColor: "#f0eff7",
-    shadowColor: "#000",
-    shadowOpacity: 0.08,
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 10,
-    elevation: 3,
+    borderColor: SALES_CARD_BORDER,
+    ...SALES_CARD_SHADOW,
   },
   chartTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
@@ -2125,24 +2011,23 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: "#555",
   },
+  logCardSpacing: {
+    marginBottom: 12,
+  },
   saleCard: {
     backgroundColor: "#fff",
-    borderRadius: 18,
+    borderRadius: 16,
     padding: 16,
-    marginBottom: 14,
+    marginBottom: 12,
     borderWidth: 1,
-    borderColor: "#f0eff7",
-    shadowColor: "#000",
-    shadowOpacity: 0.08,
-    shadowOffset: { width: 0, height: 4 },
-    shadowRadius: 10,
-    elevation: 3,
+    borderColor: SALES_CARD_BORDER,
+    ...SALES_CARD_SHADOW,
   },
   saleCardHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "flex-start",
-    marginBottom: 12,
+    marginBottom: 10,
   },
   saleCardHeaderLeft: {
     flex: 1,
@@ -2160,19 +2045,91 @@ const styles = StyleSheet.create({
   },
   saleCardHeaderRight: {
     alignItems: "flex-end",
-    marginRight: 12,
+    minWidth: 108,
   },
   saleAmount: {
     fontFamily: "NotoNaskhArabic_700Bold",
-    fontSize: 20,
+    fontSize: 18,
     color: ACCENT,
-    marginBottom: 4,
+    textAlign: "left",
   },
   outstandingAmount: {
     fontFamily: "NotoNaskhArabic_500Medium",
+    fontSize: 12,
+    color: DS.textSecondary,
+    marginTop: 4,
+    textAlign: "left",
+  },
+  statusRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 12,
+  },
+  statusPill: {
+    flexGrow: 1,
+    flexBasis: "45%",
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    backgroundColor: CHIP_IDLE_BG,
+    borderColor: CHIP_IDLE_BORDER,
+  },
+  statusPillText: {
+    fontFamily: "NotoNaskhArabic_500Medium",
+    fontSize: 12,
+    textAlign: "right",
+    lineHeight: 17,
+  },
+  statusPillNeutral: {
+    backgroundColor: CHIP_IDLE_BG,
+    borderColor: CHIP_IDLE_BORDER,
+  },
+  statusPillTextNeutral: {
+    color: DS.textSecondary,
+  },
+  statusPillDone: {
+    backgroundColor: SUBTLE_FILL,
+    borderColor: SUBTLE_BORDER,
+  },
+  statusPillTextDone: {
+    color: ACCENT,
+  },
+  statusPillPending: {
+    backgroundColor: CHIP_IDLE_BG,
+    borderColor: CHIP_IDLE_BORDER,
+  },
+  statusPillTextPending: {
+    color: "#463a8d",
+  },
+  statusPillAttention: {
+    backgroundColor: CHIP_IDLE_BG,
+    borderColor: CHIP_IDLE_BORDER,
+  },
+  statusPillTextAttention: {
+    color: "#1f153b",
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+  },
+  collapsibleDetails: {
+    marginTop: 4,
+  },
+  detailsToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: SUBTLE_FILL,
+    borderWidth: 1,
+    borderColor: SUBTLE_BORDER,
+    marginBottom: 8,
+  },
+  detailsToggleText: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
-    color: "#ff6b6b",
-    marginTop: 2,
+    color: DS.textPrimary,
   },
   bookingLink: {
     flexDirection: "row",
@@ -2180,11 +2137,11 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingVertical: 8,
     paddingHorizontal: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.1)",
+    backgroundColor: SUBTLE_FILL,
     borderRadius: 8,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.3)",
+    borderColor: SUBTLE_BORDER,
   },
   bookingLinkText: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -2263,18 +2220,29 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 10,
     padding: 10,
-    backgroundColor: "#fff8e1",
-    borderRadius: 10,
+    backgroundColor: "#f7f5fb",
+    borderRadius: 8,
     borderWidth: 1,
-    borderColor: "#ffe082",
+    borderColor: SALES_CARD_BORDER,
   },
   paidPricingNoteText: {
     flex: 1,
     fontFamily: "NotoNaskhArabic_400Regular",
     fontSize: 12,
-    color: "#5d4037",
+    color: DS.textSecondary,
     textAlign: "right",
     lineHeight: 18,
+  },
+  saleItemStatusHint: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 11,
+    color: DS.textTertiary,
+    marginTop: 3,
+    textAlign: "right",
+  },
+  saleItemStatusHintAttention: {
+    color: "#7a7091",
+    fontFamily: "NotoNaskhArabic_500Medium",
   },
   linePricingChipRow: {
     flexDirection: "row",
@@ -2374,13 +2342,16 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   orderSummary: {
-    marginTop: 12,
-    marginBottom: 12,
+    marginTop: 4,
+    marginBottom: 8,
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.05)",
+    backgroundColor: "#f7f5fb",
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.2)",
+    borderColor: SALES_CARD_BORDER,
+  },
+  orderSummaryAccent: {
+    color: ACCENT,
   },
   orderSummaryTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
@@ -2427,8 +2398,8 @@ const styles = StyleSheet.create({
     marginTop: 8,
     paddingTop: 8,
     borderTopWidth: 1,
-    borderTopColor: "#ff6b6b",
-    backgroundColor: "rgba(255, 107, 107, 0.1)",
+    borderTopColor: SALES_CARD_BORDER,
+    backgroundColor: "#fff",
     padding: 8,
     borderRadius: 8,
     marginBottom: 0,
@@ -2436,12 +2407,12 @@ const styles = StyleSheet.create({
   orderSummaryOutstandingLabel: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 15,
-    color: "#ff6b6b",
+    color: DS.textPrimary,
   },
   orderSummaryOutstandingValue: {
     fontFamily: "NotoNaskhArabic_700Bold",
-    fontSize: 17,
-    color: "#ff6b6b",
+    fontSize: 16,
+    color: DS.primaryDark,
   },
   orderPaymentSubtitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
@@ -2452,22 +2423,22 @@ const styles = StyleSheet.create({
     textAlign: "right",
   },
   orderPaymentOutstandingValue: {
-    color: "#c62828",
-    fontFamily: "NotoNaskhArabic_700Bold",
+    color: ACCENT,
+    fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
   },
   cashConfirmSection: {
     marginTop: 14,
     padding: 12,
-    backgroundColor: "rgba(46, 125, 50, 0.08)",
+    backgroundColor: "#fff",
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: "rgba(46, 125, 50, 0.35)",
+    borderColor: SALES_CARD_BORDER,
   },
   cashConfirmTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 14,
-    color: "#1b5e20",
+    color: DS.textPrimary,
     textAlign: "right",
     marginBottom: 6,
   },
@@ -2479,7 +2450,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   cashConfirmButton: {
-    backgroundColor: "#2e7d32",
+    backgroundColor: ACCENT,
     paddingVertical: 12,
     borderRadius: 10,
     alignItems: "center",
@@ -2509,8 +2480,8 @@ const styles = StyleSheet.create({
     borderColor: "rgba(152, 132, 180, 0.25)",
   },
   ledgerCardCashDone: {
-    borderColor: "rgba(46, 125, 50, 0.45)",
-    backgroundColor: "rgba(46, 125, 50, 0.06)",
+    borderColor: SUBTLE_BORDER,
+    backgroundColor: SUBTLE_FILL,
   },
   ledgerCardTop: {
     flexDirection: "row",
@@ -2589,10 +2560,10 @@ const styles = StyleSheet.create({
   },
   logBtn: {
     padding: 8,
-    borderRadius: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    borderRadius: 8,
+    backgroundColor: SUBTLE_FILL,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: SUBTLE_BORDER,
   },
   addBtn: {
     flexDirection: "row",

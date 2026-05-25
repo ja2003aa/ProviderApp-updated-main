@@ -42,57 +42,11 @@ export default function AccountingServicePage() {
   const fetchData = async () => {
     try {
       setLoading(true);
-      console.log('🔍 Using mock data for Arabic accounting dashboard');
-      
-      // Use mock data for now since server is having issues
-      const mockAccounts = [
-        { id: '1', accountCode: '1000', accountName: 'النقد', accountType: 'ASSET' },
-        { id: '2', accountCode: '1100', accountName: 'الذمم المدينة', accountType: 'ASSET' },
-        { id: '3', accountCode: '1200', accountName: 'المخزون', accountType: 'ASSET' },
-        { id: '4', accountCode: '4000', accountName: 'إيرادات الخدمات', accountType: 'REVENUE' },
-        { id: '5', accountCode: '4100', accountName: 'مبيعات المنتجات', accountType: 'REVENUE' },
-        { id: '6', accountCode: '5100', accountName: 'الرواتب والأجور', accountType: 'EXPENSE' },
-        { id: '7', accountCode: '5200', accountName: 'مصروفات الإيجار', accountType: 'EXPENSE' },
-      ];
-
-      const mockInvoices = [
-        {
-          id: '1',
-          invoiceNumber: 'INV-001',
-          customerName: 'عميل تجريبي',
-          customerEmail: 'customer@example.com',
-          totalAmount: 150,
-          status: 'PAID',
-          createdAt: new Date().toISOString(),
-          items: [
-            {
-              description: 'علاج تجميل',
-              qty: 1,
-              unitPrice: 150,
-              total: 150
-            }
-          ]
-        }
-      ];
-
-      const mockPayouts = [
-        {
-          id: '1',
-          amountNet: 142.5,
-          fees: 7.5,
-          totalAmount: 150,
-          memo: 'دفعة تجريبية',
-          status: 'COMPLETED',
-          createdAt: new Date().toISOString()
-        }
-      ];
-
-      setAccounts(mockAccounts);
-      setInvoices(mockInvoices);
-      setPayouts(mockPayouts);
-      
+      setAccounts([]);
+      setInvoices([]);
+      setPayouts([]);
     } catch (error) {
-      console.error('Error setting mock data:', error);
+      console.error('Error loading accounting data:', error);
     } finally {
       setLoading(false);
       setRefreshing(false);

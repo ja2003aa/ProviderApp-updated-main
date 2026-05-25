@@ -27,6 +27,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 
 /** Schedule + date nav: physical LTR row so time column stays on the right; Arabic text uses writingDirection where needed. */
 const CALENDAR_LTR_ROW = { direction: 'ltr' as const };
+const TIME_COLUMN_WIDTH = 60;
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Card, Button } from 'react-native-paper';
@@ -42,27 +43,42 @@ import * as Haptics from 'expo-haptics';
 import { NotificationService } from '../../lib/services/NotificationService';
 import WorkingHoursView from '../../components/WorkingHoursView';
 import Popover from '../../components/Popover';
-import { useLocalSearchParams, useFocusEffect } from 'expo-router';
+import { useLocalSearchParams, useFocusEffect, useRouter } from 'expo-router';
+import {
+  bookingChatPath,
+  canAdminOpenBookingChat,
+} from '../../lib/chat/providerBookingChatAccess';
 import { clientsFirebaseApi } from '../../lib/clients/firebase-clients-api';
 import type { ClientProfile } from '../../lib/clients/types';
-import { calendarApi } from '../../lib/calendar/mock';
+import { rescheduleBookingInFirestore } from '../../lib/calendar/firebase';
 import { getBookingsFromFirestore, createBookingInFirestore, updateBookingStatus } from '../../lib/calendar/firebase';
+import {
+  BOOKING_CANCEL_FORBIDDEN_MESSAGE,
+  canCancelOrDeleteBooking,
+} from '../../lib/calendar/bookingStatusGuards';
 import { useBookings } from '../../lib/calendar/useBookings';
 import { providerFirebaseApi as providerApi } from '../../lib/provider/firebase-provider-api';
 import type { ServiceWithDuration, ProviderProfile } from '../../lib/provider/types';
-import { availabilityApi } from '../../lib/availability/mock';
 import type { WorkingTemplate, TimeRange } from '../../lib/availability';
 import { toMinutes, toLocalISODate } from '../../lib/time';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { db } from '../../lib/firebase';
+import {
+  buildWorkingHoursMapFromTeam,
+  getAvailabilityRangesForMember,
+  isMinutesWithinRanges,
+  resolveTeamMemberForEmployee,
+} from '../../lib/calendar/scheduleTemplateAvailability';
 import { AppHeader, GlassModal } from '../../components/ui';
 import { DesignSystem } from '../../utils/designSystem';
 import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../hooks/usePermissions';
-import { authApi } from '../../lib/auth/mock';
 import type { User } from '../../lib/auth/types';
 import type { Employee, CalendarEvent, BookingStatus } from '../../types/calendar';
 import { DraggableEvent } from '../../components/calendar/DraggableEvent';
 import { StatusModal } from '../../components/calendar/StatusModal';
 import { AppointmentCard } from '../../components/calendar/AppointmentCard';
+import { canOpenBookingStatusModal } from '../../lib/calendar/bookingStatusGuards';
 import {
   buildManualBookingSlotDates,
   isMemberOffOnDate,
@@ -74,6 +90,30 @@ import {
 const ADD_APPOINTMENT_FORM_SCROLL_MAX = Math.max(
   280,
   Math.round(Dimensions.get('window').height * 0.72 - 150)
+);
+
+/** Red “now” marker: dot at the time-column edge, line extends over the grid. */
+const CalendarCurrentTimeLine: React.FC<{
+  top: number;
+  left?: number;
+  width?: number;
+}> = ({ top, left = 0, width }) => (
+  <View
+    pointerEvents="none"
+    style={[
+      styles.currentTimeLine,
+      {
+        top,
+        left,
+        ...(width != null
+          ? { width, right: undefined }
+          : { right: TIME_COLUMN_WIDTH }),
+      },
+    ]}
+  >
+    <View style={styles.currentTimeLineBar} />
+    <View style={styles.currentTimeLineDot} />
+  </View>
 );
 
 // Configure notification behavior (only if not in Expo Go)
@@ -144,20 +184,37 @@ const getTypeName = (type?: string, serviceName?: string, providerServices?: Ser
 };
 
 /**
- * Day/week columns use stylist.team[].id (e.g. team_…). Bookings may set providerId to a different
- * team id (customer app) while stylistId on the booking matches the employee’s Firebase uid.
- * Match on providerId === column id, or event.employeeId === team member linkedAuthUid, or legacy fallbacks.
+ * Day/week grid columns use team ids or salon profile id. Customer-app bookings often store
+ * providerId as `stylistId_teamMemberId` while the owner column uses `profile.id` (salon id only).
  */
-function eventMatchesEmployeeColumn(event: CalendarEvent, employee: Employee): boolean {
-  const eventProviderId = (event as any).providerId as string | undefined;
-  const eventEmployeeId = event.employeeId;
-  const colId = employee.id;
-  const linked = employee.linkedAuthUid;
+function eventMatchesEmployeeColumn(
+  event: CalendarEvent,
+  employee: Employee,
+  _teamEmployees: Employee[] = []
+): boolean {
+  const colId = String(employee.id || '').trim();
+  if (!colId) return false;
 
-  if (eventProviderId && eventProviderId === colId) return true;
-  if (linked && eventEmployeeId && eventEmployeeId === linked) return true;
-  if (eventEmployeeId && eventEmployeeId === colId) return true;
-  if (!eventProviderId && eventEmployeeId) return true;
+  const eventProviderId = String(event.providerId ?? '').trim();
+  const eventEmployeeId = String(event.employeeId ?? '').trim();
+  const eventStylistId = String(event.stylistId ?? '').trim();
+  const linked = employee.linkedAuthUid?.trim();
+
+  // Owner column (salon id): any booking for this stylist document
+  if (eventStylistId && eventStylistId === colId) return true;
+
+  const candidateIds = [eventProviderId, eventEmployeeId].filter(Boolean);
+  for (const id of candidateIds) {
+    if (id === colId) return true;
+    // Customer app: providerId = `${stylistId}_${teamMemberId}`
+    if (id.startsWith(`${colId}_`)) return true;
+    if (linked && id === linked) return true;
+    const sep = id.indexOf('_');
+    if (sep > 0 && id.slice(sep + 1) === colId) return true;
+  }
+
+  if (linked && eventEmployeeId === linked) return true;
+
   return false;
 }
 
@@ -284,7 +341,7 @@ const CustomDayView: React.FC<{
   const getEventsForEmployeeDay = (employee: Employee) => {
     const selectedDateString = getLocalDateString(selectedDate);
     return events.filter((event) => {
-      if (!eventMatchesEmployeeColumn(event, employee)) return false;
+      if (!eventMatchesEmployeeColumn(event, employee, employees)) return false;
       const eventStart = new Date(event.start);
       const eventDateString = getLocalDateString(eventStart);
       return eventDateString === selectedDateString;
@@ -539,15 +596,8 @@ const CustomDayView: React.FC<{
                   );
                 })}
 
-                {/* Current time line indicator - positioned inside scrollable content */}
                 {currentTimeLinePosition !== null && (
-                  <View style={[styles.currentTimeLine, { 
-                    top: currentTimeLinePosition,
-                    left: 0,
-                    right: 0
-                  }]}>
-                    <View style={styles.currentTimeLineDot} />
-                  </View>
+                  <CalendarCurrentTimeLine top={currentTimeLinePosition} />
                 )}
               </View>
             </ScrollView>
@@ -992,8 +1042,8 @@ const CustomWeekView: React.FC<{
   // regardless of status (confirmed, cancelled, completed, etc.)
   const getEventsForDayAndTime = (day: Date, time: Date, employee: Employee) => {
     const eventsInDay = events.filter(event => {
-      if (!eventMatchesEmployeeColumn(event, employee)) return false;
-      
+      if (!eventMatchesEmployeeColumn(event, employee, employees)) return false;
+
       const eventStart = new Date(event.start);
       
       // CRITICAL: Compare dates using local date strings to avoid timezone issues
@@ -1273,16 +1323,12 @@ const CustomWeekView: React.FC<{
               
               
               
-              {/* Current time line indicator - positioned inside scrollable content, only for today's column */}
               {currentTimeLinePosition !== null && todayColumnIndex !== null && (
-                <View style={[styles.currentTimeLine, { 
-                  top: currentTimeLinePosition,
-                  left: todayColumnIndex * columnWidth, // Start at today's column
-                  width: columnWidth, // Span the full width of the column
-                  right: undefined // Remove right positioning
-                }]}>
-                  <View style={styles.currentTimeLineDot} />
-                </View>
+                <CalendarCurrentTimeLine
+                  top={currentTimeLinePosition}
+                  left={todayColumnIndex * columnWidth}
+                  width={columnWidth}
+                />
               )}
               
               {/* Time column - moved to the right */}
@@ -1450,6 +1496,7 @@ const CalendarScreen: React.FC = () => {
   // Auth and permissions
   const { user } = useAuth();
   const { isAdmin, isExpert } = usePermissions();
+  const router = useRouter();
   const currentEmployeeId = user?.employeeId || null;
   
   // Debug: Log user info when it changes
@@ -1512,6 +1559,9 @@ const CalendarScreen: React.FC = () => {
     try {
       const loadedProfile = await providerApi.getProfile();
       setProviderProfile(loadedProfile);
+      setWorkingHours(
+        buildWorkingHoursMapFromTeam(loadedProfile.team || [], loadedProfile.id)
+      );
       
       console.log('✅ Loaded provider profile:', {
         bufferTimeMinutes: loadedProfile.bufferTimeMinutes,
@@ -1634,23 +1684,10 @@ const CalendarScreen: React.FC = () => {
 
         setEmployees(gridEmployees);
 
-        // قوالب ساعات العمل لكل عمود (مطلوبة لـ isDateBookable / إضافة موعد). كان الاشتراك القديم يحمّلها هنا ثم أُزيل دون بديل فبقي workingHours فارغاً.
-        if (gridEmployees.length > 0) {
-          try {
-            const templates = await Promise.all(
-              gridEmployees.map((emp) => availabilityApi.getWorkingTemplate(emp.id))
-            );
-            const hoursMap = new Map<string, WorkingTemplate>();
-            gridEmployees.forEach((emp, idx) => {
-              hoursMap.set(emp.id, templates[idx]);
-            });
-            setWorkingHours(hoursMap);
-          } catch (whError) {
-            console.warn('⚠️ Failed to load working hour templates:', whError);
-          }
-        } else {
-          setWorkingHours(new Map());
-        }
+        // ساعات العمل من stylists.team[].scheduleTemplate (نفس مصدر تطبيق العميلة)
+        setWorkingHours(
+          buildWorkingHoursMapFromTeam(teamMembers, loadedProfile.id)
+        );
         
         // CRITICAL: Verify this profile belongs to the current logged-in user
         // The profile.id should match the user's ID or be linked to the user
@@ -1932,34 +1969,60 @@ const CalendarScreen: React.FC = () => {
     }, [])
   );
 
-  // Function to reload working hours
-  const refreshWorkingHours = async () => {
+  // تحديث فوري عند تغيير team — نفس مستند الصالون الذي يقرأه تطبيق العميلة
+  useEffect(() => {
+    const stylistDocId = user?.stylistId || user?.id;
+    if (!stylistDocId) return;
+
+    const ref = doc(db, 'stylists', stylistDocId);
+    const unsubscribe = onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const team = (data.team as ProviderProfile['team']) || [];
+        setWorkingHours(buildWorkingHoursMapFromTeam(team, stylistDocId));
+        setProviderProfile((prev) => {
+          if (prev) {
+            return { ...prev, team };
+          }
+          return {
+            id: stylistDocId,
+            name: (data.name as string) || user?.name || '',
+            team,
+            servicesWithDuration: [],
+            completionPercentage: 0,
+          } as ProviderProfile;
+        });
+      },
+      (err) => console.error('❌ Stylist team snapshot error:', err)
+    );
+
+    return () => unsubscribe();
+  }, [user?.stylistId, user?.id, user?.name]);
+
+  // Function to reload working hours from Firestore team schedule
+  const refreshWorkingHours = useCallback(async () => {
     try {
-      console.log('🔄 Reloading working hours...');
-      const templates = await Promise.all(
-        employees.map(emp => availabilityApi.getWorkingTemplate(emp.id))
+      console.log('🔄 Reloading working hours from team scheduleTemplate...');
+      const loadedProfile = await providerApi.getProfile();
+      setProviderProfile(loadedProfile);
+      const hoursMap = buildWorkingHoursMapFromTeam(
+        loadedProfile.team || [],
+        loadedProfile.id
       );
-      const hoursMap = new Map<string, WorkingTemplate>();
-      employees.forEach((emp, idx) => {
-        hoursMap.set(emp.id, templates[idx]);
-      });
-      // Force update by creating new Map instance
-      setWorkingHours(new Map(hoursMap));
-      console.log('✅ Working hours reloaded:', Array.from(hoursMap.entries()).map(([id, tpl]) => ({
+      setWorkingHours(hoursMap);
+      setAvailabilityCache(new Map());
+      setCacheLoading(new Set());
+      setSelectedDate(new Date(selectedDate));
+      console.log('✅ Working hours reloaded from team:', Array.from(hoursMap.entries()).map(([id, tpl]) => ({
         employeeId: id,
         hours: tpl.weekly
       })));
-      
-      // Clear availability cache to force reload of date-specific overrides
-      setAvailabilityCache(new Map());
-      setCacheLoading(new Set());
-      
-      // Force re-render by updating a dummy state
-      setSelectedDate(new Date(selectedDate));
     } catch (error) {
       console.error('❌ Failed to reload working hours:', error);
     }
-  };
+  }, [selectedDate]);
 
   // View mode functionality
   const [viewMode, setViewMode] = useState<'calendar' | 'appointments'>('calendar');
@@ -1975,7 +2038,7 @@ const CalendarScreen: React.FC = () => {
     return () => {
       delete (global as any).onWorkingHoursSaved;
     };
-  }, []);
+  }, [refreshWorkingHours]);
 
   // Reload working hours when screen comes into focus (in case user saved and came back)
   useFocusEffect(
@@ -1983,7 +2046,7 @@ const CalendarScreen: React.FC = () => {
       if (hoursMode === 'schedule' && employees.length > 0) {
         refreshWorkingHours();
       }
-    }, [hoursMode, employees])
+    }, [hoursMode, employees, refreshWorkingHours])
   );
   const [modalVisible, setModalVisible] = useState(false);
   const [statusModalVisible, setStatusModalVisible] = useState(false);
@@ -2304,209 +2367,109 @@ const CalendarScreen: React.FC = () => {
     return moment().iYear(hijriYear).iMonth(hijriMonth - 1).iDaysInMonth();
   };
 
-  // Check if time is within working hours (supports both weekly template and date-specific overrides)
-  const isWithinWorkingHours = useCallback(async (time: Date, employeeId: string): Promise<boolean> => {
-    try {
-      // Use getAvailabilityForDate which checks DayOverride first, then falls back to weekly template
-      const ranges = await availabilityApi.getAvailabilityForDate(employeeId, time);
-      
-      if (ranges.length === 0) return false; // No working hours for this day
-      
-      const timeMins = toMinutes(time);
-      return ranges.some(range => timeMins >= range.startMins && timeMins <= range.endMins);
-    } catch (error) {
-      console.error('Error checking working hours:', error);
-      // Fallback to template-based check
-      const template = workingHours.get(employeeId);
-      if (!template) return true;
-      
-      const dayIndex = time.getDay(); // 0 = Sunday
-      const dayKey = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][dayIndex] as keyof typeof template.weekly;
-      const ranges = template.weekly[dayKey] || [];
-      
-      if (ranges.length === 0) return false;
-      
-      const timeMins = toMinutes(time);
-      return ranges.some(range => timeMins >= range.startMins && timeMins <= range.endMins);
-    }
-  }, [workingHours]);
-  
   // Synchronous version for use in render (uses memoized availability cache)
   const [availabilityCache, setAvailabilityCache] = useState<Map<string, Map<string, TimeRange[]>>>(new Map());
   const [cacheLoading, setCacheLoading] = useState<Set<string>>(new Set()); // Track which dates are being loaded
   
-  // Pre-load availability for visible dates (with incremental updates)
+  const teamMemberResolveOpts = useMemo(
+    () => ({
+      profileId: providerProfile?.id,
+      authUid: user?.id,
+      teamMemberId: user?.teamMemberId,
+      employeeId: user?.employeeId,
+    }),
+    [
+      providerProfile?.id,
+      user?.id,
+      user?.teamMemberId,
+      user?.employeeId,
+    ]
+  );
+
+  // Pre-load availability from stylists.team[].scheduleTemplate (same source as client app)
   useEffect(() => {
-    let cancelled = false;
-    const loadAvailability = async () => {
-      const datesToLoad = [];
-      
-      // Load availability for selected date and surrounding dates
-      for (let i = -7; i <= 7; i++) {
-        const date = new Date(selectedDate);
-        date.setDate(date.getDate() + i);
-        datesToLoad.push(date);
+    const team = providerProfile?.team || [];
+    if (employees.length === 0) {
+      setAvailabilityCache(new Map());
+      setCacheLoading(new Set());
+      return;
+    }
+
+    const datesToLoad: Date[] = [];
+    for (let i = -7; i <= 7; i++) {
+      const date = new Date(selectedDate);
+      date.setDate(date.getDate() + i);
+      datesToLoad.push(date);
+    }
+
+    const newCache = new Map<string, Map<string, TimeRange[]>>();
+    for (const employee of employees) {
+      const member = resolveTeamMemberForEmployee(
+        employee.id,
+        team,
+        teamMemberResolveOpts
+      );
+      const employeeCache = new Map<string, TimeRange[]>();
+      for (const date of datesToLoad) {
+        const dateKey = toLocalISODate(date);
+        const ranges =
+          member != null
+            ? getAvailabilityRangesForMember(member, date)
+            : [];
+        employeeCache.set(dateKey, ranges);
       }
-      
-      // Mark dates as loading
-      const loadingKeys = new Set<string>();
-      for (const employee of employees) {
-        for (const date of datesToLoad) {
-          const dateKey = toLocalISODate(date);
-          const cacheKey = `${employee.id}-${dateKey}`;
-          loadingKeys.add(cacheKey);
-        }
-      }
-      setCacheLoading(loadingKeys);
-      
-      // Load availability incrementally (update cache as each employee/date loads)
-      for (const employee of employees) {
-        if (cancelled) break;
-        
-        const employeeCache = new Map<string, TimeRange[]>();
-        
-        // Load dates in parallel for better performance
-        const datePromises = datesToLoad.map(async (date) => {
-          try {
-            const ranges = await availabilityApi.getAvailabilityForDate(employee.id, date);
-            const dateKey = toLocalISODate(date);
-            return { dateKey, ranges };
-          } catch (error) {
-            console.error(`Error loading availability for ${employee.id} on ${date}:`, error);
-            const dateKey = toLocalISODate(date);
-            return { dateKey, ranges: [] };
-          }
-        });
-        
-        const dateResults = await Promise.all(datePromises);
-        
-        if (cancelled) break;
-        
-        // Update cache incrementally
-        setAvailabilityCache(prev => {
-          const newCache = new Map(prev);
-          const employeeCache = new Map(newCache.get(employee.id) || new Map());
-          
-          for (const { dateKey, ranges } of dateResults) {
-            employeeCache.set(dateKey, ranges);
-            const cacheKey = `${employee.id}-${dateKey}`;
-            loadingKeys.delete(cacheKey);
-          }
-          
-          newCache.set(employee.id, employeeCache);
-          return newCache;
-        });
-      }
-      
-      // Clear loading state
-      if (!cancelled) {
-        setCacheLoading(new Set());
-      }
-    };
-    
-    loadAvailability();
-    
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedDate, employees]);
+      newCache.set(employee.id, employeeCache);
+    }
+
+    setAvailabilityCache(newCache);
+    setCacheLoading(new Set());
+  }, [selectedDate, employees, providerProfile?.team, teamMemberResolveOpts]);
   
-  // Synchronous version that uses cache with smart fallback
-  const isWithinWorkingHoursSync = useCallback((time: Date, employeeId: string): boolean => {
-    const dateKey = toLocalISODate(time);
-    const cacheKey = `${employeeId}-${dateKey}`;
-    const isLoading = cacheLoading.has(cacheKey);
-    const timeMins = toMinutes(time);
-    const timeString = `${time.getHours()}:${String(time.getMinutes()).padStart(2, '0')}`;
-    
-    // Try cache first
-    const employeeCache = availabilityCache.get(employeeId);
-    if (employeeCache) {
-      const ranges = employeeCache.get(dateKey);
-      
-      // If we have cached data (even if empty array), use it
-      if (ranges !== undefined) {
-        if (ranges.length === 0) {
-          console.log(`❌ isWithinWorkingHoursSync: No ranges for ${timeString} (${timeMins} mins) - employee: ${employeeId}, date: ${dateKey}`);
-          return false;
-        }
-        
-        const isWithin = ranges.some(range => {
-          const result = timeMins >= range.startMins && timeMins <= range.endMins;
-          if (!result) {
-            console.log(`❌ isWithinWorkingHoursSync: ${timeString} (${timeMins} mins) not in range [${range.startMins}-${range.endMins}]`);
+  // Synchronous: scheduleTemplate + offPeriods; fallback to weekly template when cache row missing
+  const isWithinWorkingHoursSync = useCallback(
+    (time: Date, employeeId: string): boolean => {
+      const timeMins = toMinutes(time);
+      const dateKey = toLocalISODate(time);
+      const team = providerProfile?.team || [];
+
+      const member = resolveTeamMemberForEmployee(
+        employeeId,
+        team,
+        teamMemberResolveOpts
+      );
+
+      let ranges: TimeRange[] | undefined;
+      if (member) {
+        ranges = getAvailabilityRangesForMember(member, time);
+      } else {
+        const cached = availabilityCache.get(employeeId)?.get(dateKey);
+        if (cached !== undefined) ranges = cached;
+      }
+
+      if (!ranges?.length) {
+        const template = workingHours.get(employeeId);
+        if (template) {
+          const dayKey = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][
+            time.getDay()
+          ] as keyof typeof template.weekly;
+          const weeklyRanges = template.weekly[dayKey] || [];
+          if (weeklyRanges.length > 0) {
+            return isMinutesWithinRanges(timeMins, weeklyRanges);
           }
-          return result;
-        });
-        
-        if (isWithin) {
-          console.log(`✅ isWithinWorkingHoursSync: ${timeString} (${timeMins} mins) is within working hours`);
         }
-        return isWithin;
+        if (member) return false;
+        return true;
       }
-    }
-    
-    // If cache is loading, use template as fallback (optimistic rendering)
-    // This prevents the "gray flash" during loading
-    if (isLoading || !employeeCache) {
-      const template = workingHours.get(employeeId);
-      if (!template) {
-        console.log(`⚠️ isWithinWorkingHoursSync: No template for ${employeeId} - defaulting to true`);
-        return true; // Default to available if no template
-      }
-      
-      const dayIndex = time.getDay();
-      const dayKey = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][dayIndex] as keyof typeof template.weekly;
-      const ranges = template.weekly[dayKey] || [];
-      
-      if (ranges.length === 0) {
-        console.log(`❌ isWithinWorkingHoursSync: No ranges in template for ${dayKey} - ${timeString} (${timeMins} mins)`);
-        return false;
-      }
-      
-      const isWithin = ranges.some(range => {
-        const result = timeMins >= range.startMins && timeMins <= range.endMins;
-        if (!result) {
-          console.log(`❌ isWithinWorkingHoursSync (template): ${timeString} (${timeMins} mins) not in range [${range.startMins}-${range.endMins}]`);
-        }
-        return result;
-      });
-      
-      if (isWithin) {
-        console.log(`✅ isWithinWorkingHoursSync (template): ${timeString} (${timeMins} mins) is within working hours`);
-      }
-      return isWithin;
-    }
-    
-    // No cache and not loading - default to template
-    const template = workingHours.get(employeeId);
-    if (!template) {
-      console.log(`⚠️ isWithinWorkingHoursSync: No template for ${employeeId} (no cache, not loading) - defaulting to true`);
-      return true;
-    }
-    
-    const dayIndex = time.getDay();
-    const dayKey = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][dayIndex] as keyof typeof template.weekly;
-    const ranges = template.weekly[dayKey] || [];
-    
-    if (ranges.length === 0) {
-      console.log(`❌ isWithinWorkingHoursSync: No ranges in template for ${dayKey} (no cache, not loading) - ${timeString} (${timeMins} mins)`);
-      return false;
-    }
-    
-    const isWithin = ranges.some(range => {
-      const result = timeMins >= range.startMins && timeMins <= range.endMins;
-      if (!result) {
-        console.log(`❌ isWithinWorkingHoursSync (final fallback): ${timeString} (${timeMins} mins) not in range [${range.startMins}-${range.endMins}]`);
-      }
-      return result;
-    });
-    
-    if (isWithin) {
-      console.log(`✅ isWithinWorkingHoursSync (final fallback): ${timeString} (${timeMins} mins) is within working hours`);
-    }
-    return isWithin;
-  }, [availabilityCache, workingHours, cacheLoading]);
+
+      return isMinutesWithinRanges(timeMins, ranges);
+    },
+    [
+      availabilityCache,
+      workingHours,
+      providerProfile?.team,
+      teamMemberResolveOpts,
+    ]
+  );
 
   // Helper function to get max booking date
   const getMaxBookingDate = (): Date | null => {
@@ -3159,30 +3122,10 @@ const CalendarScreen: React.FC = () => {
     const eventDate = formatEventDate(event.start);
     const timeRange = formatTimeRange(event.start, event.end);
     
-    // Get fresh user data to ensure we have the latest state (important when switching accounts)
-    const freshUser = authApi.getCurrentUser();
-    const freshIsAdmin = freshUser.role === 'admin';
-    const freshIsExpert = freshUser.role === 'expert';
-    const freshEmployeeId = freshUser.employeeId || null;
-    
-    // Check if expert can delete this event (only their own events)
-    // Convert both to strings for comparison to avoid type issues
     const eventEmpId = String(event.employeeId || '');
-    const currentEmpId = String(freshEmployeeId || '');
-    const canDelete = freshIsAdmin || (freshIsExpert && eventEmpId === currentEmpId && currentEmpId !== '');
-    
-    // Debug log
-    if (!canDelete && freshIsExpert) {
-      console.log('🚫 Delete blocked:', {
-        freshIsAdmin,
-        freshIsExpert,
-        eventEmployeeId: eventEmpId,
-        currentEmployeeId: currentEmpId,
-        userRole: freshUser.role,
-        userEmployeeId: freshUser.employeeId,
-        userName: freshUser.name,
-      });
-    }
+    const currentEmpId = String(currentEmployeeId || '');
+    const canDelete =
+      isAdmin || (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
     
     // Build message with service type and client info
     let message = `${eventDate}\nالخبيرة: ${employee?.name || 'غير معروفة'}\nالوقت: ${timeRange}`;
@@ -3223,7 +3166,7 @@ const CalendarScreen: React.FC = () => {
     const alertButtons = [];
     
     // Add status update button (opens modal instead of direct action)
-    if (canDelete) {
+    if (canOpenBookingStatusModal(event.bookingStatus, canDelete)) {
       alertButtons.push({
         text: 'تغيير الحالة',
         onPress: () => {
@@ -3262,54 +3205,44 @@ const CalendarScreen: React.FC = () => {
       });
     }
     
-    // Add call button if phone number is available
-    if (event.clientPhone) {
+    if (canAdminOpenBookingChat(event, isAdmin)) {
       alertButtons.push({
-        text: 'اتصال',
-        onPress: async () => {
-          try {
-            const phoneUrl = `tel:${event.clientPhone}`;
-            const canOpen = await Linking.canOpenURL(phoneUrl);
-            if (canOpen) {
-              await Linking.openURL(phoneUrl);
-            } else {
-              Alert.alert('خطأ', 'لا يمكن فتح تطبيق الهاتف');
-            }
-          } catch (error) {
-            console.error('Error opening phone:', error);
-            Alert.alert('خطأ', 'حدث خطأ أثناء فتح تطبيق الهاتف');
+        text: 'محادثة العميلة',
+        onPress: () => {
+          const bookingId = event.bookingDocumentId;
+          if (bookingId) {
+            router.push(bookingChatPath(bookingId) as never);
           }
         },
       });
     }
     
-    if (canDelete) {
+    if (canCancelOrDeleteBooking(event.bookingStatus, canDelete)) {
       alertButtons.push({
         text: 'حذف',
         style: 'destructive' as const,
         onPress: async () => {
-            // Cancel the notification if it exists
             if (event.notificationId) {
               try {
-                console.log('🔔 Cancelling notification for deleted appointment...');
                 await NotificationService.getInstance().cancelReminder(event.id);
-                console.log(`✅ Cancelled notification: ${event.notificationId}`);
               } catch (error) {
                 console.error('❌ Failed to cancel notification:', error);
               }
             }
-            // Delete from API (ignore error if event not found in API)
-            try {
-              await calendarApi.deleteEvent(event.id);
-            } catch (error: any) {
-              // If event not found in API, it might be from initialEvents - just log and continue
-              if (error?.message?.includes('not found')) {
-                console.log('⚠️ Event not found in API, removing from local state only');
-              } else {
-                throw error; // Re-throw if it's a different error
-              }
+            const documentId = event.bookingDocumentId || event.id;
+            if (!documentId) {
+              Alert.alert('خطأ', 'لا يمكن حذف الموعد: معرف الحجز غير موجود');
+              return;
             }
-            // الحالة المحلية سيتم تحديثها من خلال اشتراك useBookings بعد حذف الحجز من Firestore
+            try {
+              await updateBookingStatus(documentId, 'cancelled_by_provider');
+            } catch (error: unknown) {
+              const message =
+                error instanceof Error && error.message === BOOKING_CANCEL_FORBIDDEN_MESSAGE
+                  ? BOOKING_CANCEL_FORBIDDEN_MESSAGE
+                  : 'فشل حذف الموعد';
+              Alert.alert('غير متاح', message);
+            }
           },
       });
     }
@@ -4168,31 +4101,29 @@ const CalendarScreen: React.FC = () => {
                     return;
                   }
                   
-                  // Get fresh user data to ensure we have the latest state (important when switching accounts)
-                  const freshUser = authApi.getCurrentUser();
-                  const freshIsAdmin = freshUser.role === 'admin';
-                  const freshIsExpert = freshUser.role === 'expert';
-                  const freshEmployeeId = freshUser.employeeId || null;
-                  
-                  // Convert both to strings for comparison
                   const eventEmpId = String(event.employeeId || '');
-                  const currentEmpId = String(freshEmployeeId || '');
-                  const canMove = freshIsAdmin || (freshIsExpert && eventEmpId === currentEmpId && currentEmpId !== '');
-                  
+                  const currentEmpId = String(currentEmployeeId || '');
+                  const canMove =
+                    isAdmin ||
+                    (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
+
                   if (!canMove) {
-                    Alert.alert('غير مصرح', 'لا يمكنك تعديل مواعيد الخبيرات الأخريات.');
+                    Alert.alert('غير مصرح', 'لا يمكنك تعديل مواعيد الآخرين.');
                     setDraggingEventId(null);
                     return;
                   }
-                  
-                  // Configure layout animation for smooth transition
+
                   LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                  
-                  // Update in API / Firestore
+
                   try {
-                    await calendarApi.updateEvent(eventId, { start: newStart, end: newEnd, employeeId: newEmployeeId });
+                    await rescheduleBookingInFirestore(eventId, {
+                      start: newStart,
+                      end: newEnd,
+                      employeeId: newEmployeeId,
+                    });
                   } catch (error) {
-                    console.error('Failed to update event in API:', error);
+                    console.error('Failed to reschedule booking:', error);
+                    Alert.alert('خطأ', 'تعذّر تحديث الموعد. حاولي مرة أخرى.');
                   }
                   // لا نحدّث events محلياً هنا؛ useBookings سيلتقط التغيير من الاشتراك
                   
@@ -4243,31 +4174,29 @@ const CalendarScreen: React.FC = () => {
                     return;
                   }
                   
-                  // Get fresh user data to ensure we have the latest state (important when switching accounts)
-                  const freshUser = authApi.getCurrentUser();
-                  const freshIsAdmin = freshUser.role === 'admin';
-                  const freshIsExpert = freshUser.role === 'expert';
-                  const freshEmployeeId = freshUser.employeeId || null;
-                  
-                  // Convert both to strings for comparison
                   const eventEmpId = String(event.employeeId || '');
-                  const currentEmpId = String(freshEmployeeId || '');
-                  const canMove = freshIsAdmin || (freshIsExpert && eventEmpId === currentEmpId && currentEmpId !== '');
-                  
+                  const currentEmpId = String(currentEmployeeId || '');
+                  const canMove =
+                    isAdmin ||
+                    (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
+
                   if (!canMove) {
-                    Alert.alert('غير مصرح', 'لا يمكنك تعديل مواعيد الخبيرات الأخريات.');
+                    Alert.alert('غير مصرح', 'لا يمكنك تعديل مواعيد الآخرين.');
                     setDraggingEventId(null);
                     return;
                   }
-                  
-                  // Configure layout animation for smooth transition
+
                   LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                  
-                  // Update in API / Firestore
+
                   try {
-                    await calendarApi.updateEvent(eventId, { start: newStart, end: newEnd, employeeId: newEmployeeId });
+                    await rescheduleBookingInFirestore(eventId, {
+                      start: newStart,
+                      end: newEnd,
+                      employeeId: newEmployeeId,
+                    });
                   } catch (error) {
-                    console.error('Failed to update event in API:', error);
+                    console.error('Failed to reschedule booking:', error);
+                    Alert.alert('خطأ', 'تعذّر تحديث الموعد. حاولي مرة أخرى.');
                   }
                   // لا نحدّث events محلياً هنا؛ useBookings سيلتقط التغيير من الاشتراك
                   
@@ -4508,13 +4437,14 @@ const CalendarScreen: React.FC = () => {
               const eventEmpId = String(item.employeeId || '');
               const currentEmpId = String(user?.employeeId || '');
               const canDeleteItem = isAdmin || (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
+              const canChangeStatus = canOpenBookingStatusModal(item.bookingStatus, canDeleteItem);
               
               return (
                 <AppointmentCard
                   key={item.id}
                   event={item}
                   employeeName={employeeName}
-                  canUpdateStatus={canDeleteItem}
+                  canUpdateStatus={canChangeStatus}
                   onPress={handlePressEvent}
                   onStatusPress={(event) => {
                     setSelectedEventForStatus(event);
@@ -4530,8 +4460,18 @@ const CalendarScreen: React.FC = () => {
         </View>
         )
       ) : (
-        <View style={{ flex: 1 }}>
-          <WorkingHoursView employeeId={employees[0]?.id || '1'} />
+        <View style={{ flex: 1, backgroundColor: '#ffffff' }}>
+          <WorkingHoursView
+            employeeId={
+              user?.teamMemberId ||
+              user?.employeeId ||
+              providerProfile?.team?.find((m) => m.employeeRole === 'admin')?.id ||
+              user?.stylistId ||
+              user?.id ||
+              employees[0]?.id ||
+              ''
+            }
+          />
         </View>
       )}
       
@@ -6509,20 +6449,23 @@ const styles = StyleSheet.create({
   },
   currentTimeLine: {
     position: 'absolute',
-    left: 0,
-    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 6,
+    zIndex: 1100,
+    elevation: 6,
+  },
+  currentTimeLineBar: {
+    flex: 1,
     height: 2,
     backgroundColor: DesignSystem.colors.calendarNow,
-    zIndex: 10,
   },
   currentTimeLineDot: {
-    position: 'absolute',
-    right: 0,
-    top: -3,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
     backgroundColor: DesignSystem.colors.calendarNow,
+    flexShrink: 0,
   },
   // Search styles
   searchHeader: {

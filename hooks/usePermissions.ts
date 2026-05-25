@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import { authApi } from "../lib/auth/mock";
 import type { Permission } from "../lib/auth/types";
 import { useAuth } from "../context/AuthContext";
 
@@ -57,8 +56,13 @@ export function usePermissions() {
       ];
     }
     
-    // For experts (legacy), use mock API
-    return authApi.getUserPermissions();
+    return [
+      "edit_own_profile",
+      "manage_own_appointments",
+      "view_own_sales",
+      "view_own_clients",
+      "view_all_appointments",
+    ];
   }, [user, isAdmin, isEmployee]);
   
   const hasPermission = (permission: Permission): boolean => {

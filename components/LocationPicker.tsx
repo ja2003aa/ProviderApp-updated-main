@@ -1,22 +1,38 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  Modal,
-  TouchableOpacity,
   ActivityIndicator,
   Alert,
-  TextInput,
+  Modal,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
-import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
-import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold } from '@expo-google-fonts/noto-naskh-arabic';
+import {
+  useFonts,
+  NotoNaskhArabic_400Regular,
+  NotoNaskhArabic_500Medium,
+  NotoNaskhArabic_600SemiBold,
+} from '@expo-google-fonts/noto-naskh-arabic';
+import type MapView from 'react-native-maps';
+import GoogleMapView from './maps/GoogleMapView';
+import MapCenterPin from './maps/MapCenterPin';
+import {
+  DEFAULT_MAP_CENTER,
+  MAP_REGION_DELTA,
+  MAP_REGION_DELTA_WIDE,
+} from '../lib/maps/constants';
+import { isValidCoordinate, regionFromCoordinate, type Coordinates } from '../lib/maps/coordinates';
+import { ensureForegroundLocationPermission, getCurrentCoordinates } from '../lib/maps/location';
+
+const ACCENT = '#9884b4';
+const DEFAULT_REGION = regionFromCoordinate(DEFAULT_MAP_CENTER, MAP_REGION_DELTA_WIDE)!;
 
 interface LocationPickerProps {
   visible: boolean;
-  initialCoords?: { latitude: number; longitude: number } | null;
-  onSelect: (coords: { latitude: number; longitude: number }) => void;
+  initialCoords?: Coordinates | null;
+  onSelect: (coords: Coordinates) => void;
   onClose: () => void;
 }
 
@@ -32,166 +48,145 @@ export default function LocationPicker({
     NotoNaskhArabic_600SemiBold,
   });
 
-  const [latText, setLatText] = useState('');
-  const [lngText, setLngText] = useState('');
-  const [selectedCoords, setSelectedCoords] = useState<{ latitude: number; longitude: number } | null>(
-    initialCoords || null
-  );
+  const mapRef = useRef<MapView>(null);
+  const [selectedCoords, setSelectedCoords] = useState<Coordinates | null>(initialCoords ?? null);
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    if (visible) {
-      if (initialCoords) {
-        setSelectedCoords(initialCoords);
-        setLatText(String(initialCoords.latitude));
-        setLngText(String(initialCoords.longitude));
-      } else {
-        setLatText('');
-        setLngText('');
-        setSelectedCoords(null);
-        getCurrentLocation();
-      }
-    }
-  }, [visible, initialCoords]);
+  const animateTo = useCallback((coord: Coordinates, wide = false) => {
+    mapRef.current?.animateToRegion(
+      regionFromCoordinate(coord, wide ? MAP_REGION_DELTA_WIDE : MAP_REGION_DELTA)!,
+      500
+    );
+  }, []);
 
-  const parseCoordsFromInputs = (): { latitude: number; longitude: number } | null => {
-    const lat = parseFloat(latText.replace(',', '.'));
-    const lng = parseFloat(lngText.replace(',', '.'));
-    if (Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-      return { latitude: lat, longitude: lng };
+  useEffect(() => {
+    if (!visible) return;
+
+    if (initialCoords && isValidCoordinate(initialCoords)) {
+      setSelectedCoords(initialCoords);
+      setTimeout(() => animateTo(initialCoords), 300);
+    } else {
+      setSelectedCoords(null);
+      (async () => {
+        setLoading(true);
+        const coord = await getCurrentCoordinates();
+        if (coord) {
+          setSelectedCoords(coord);
+          animateTo(coord);
+        }
+        setLoading(false);
+      })();
     }
-    return null;
+  }, [visible, initialCoords, animateTo]);
+
+  const handleMapPress = (event: { nativeEvent: { coordinate: Coordinates } }) => {
+    const { latitude, longitude } = event.nativeEvent.coordinate;
+    const coord = { latitude, longitude };
+    setSelectedCoords(coord);
+    animateTo(coord);
   };
 
-  const getCurrentLocation = async () => {
-    try {
-      setLoading(true);
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert(
-          'الإذن مطلوب',
-          'نحتاج إلى إذن الموقع لتحديد موقعك الحالي',
-          [{ text: 'حسناً' }]
-        );
-        setLoading(false);
-        return;
-      }
+  const handleRegionChangeComplete = (region: {
+    latitude: number;
+    longitude: number;
+  }) => {
+    setSelectedCoords({
+      latitude: region.latitude,
+      longitude: region.longitude,
+    });
+  };
 
-      const location = await Location.getCurrentPositionAsync({});
-      const coords = {
-        latitude: location.coords.latitude,
-        longitude: location.coords.longitude,
-      };
-
-      setSelectedCoords(coords);
-      setLatText(coords.latitude.toFixed(6));
-      setLngText(coords.longitude.toFixed(6));
-    } catch (error) {
-      console.error('Error getting location:', error);
-      Alert.alert('خطأ', 'تعذّر تحديد الموقع الحالي');
-    } finally {
+  const handleCurrentLocation = async () => {
+    setLoading(true);
+    const granted = await ensureForegroundLocationPermission();
+    if (!granted) {
+      Alert.alert('الإذن مطلوب', 'نحتاج إذن الموقع لتحديد موقع الاستديو على الخريطة.', [
+        { text: 'حسناً' },
+      ]);
       setLoading(false);
+      return;
     }
+
+    const coord = await getCurrentCoordinates();
+    if (coord) {
+      setSelectedCoords(coord);
+      animateTo(coord);
+    } else {
+      Alert.alert('تنبيه', 'تعذّر تحديد الموقع الحالي. جرّبي النقر على الخريطة.');
+    }
+    setLoading(false);
   };
 
   const handleConfirm = () => {
-    const fromInputs = parseCoordsFromInputs();
-    const coords = fromInputs || selectedCoords;
-    if (coords) {
-      onSelect(coords);
+    if (isValidCoordinate(selectedCoords)) {
+      onSelect(selectedCoords);
       onClose();
     } else {
-      Alert.alert('تنبيه', 'يرجى إدخال إحداثيات صحيحة أو استخدام موقعي الحالي');
+      Alert.alert('تنبيه', 'يرجى تحديد موقع على الخريطة أو استخدام «موقعي الحالي».');
     }
   };
 
-  const canConfirm = parseCoordsFromInputs() !== null || selectedCoords !== null;
+  if (!fontsLoaded) return null;
 
-  if (!fontsLoaded) {
-    return null;
-  }
+  const initialRegion =
+    regionFromCoordinate(selectedCoords ?? initialCoords, MAP_REGION_DELTA) ?? DEFAULT_REGION;
 
   return (
-    <Modal
-      visible={visible}
-      animationType="slide"
-      transparent={false}
-      onRequestClose={onClose}
-    >
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
         <View style={styles.header}>
-          <TouchableOpacity onPress={onClose} style={styles.closeButton}>
+          <TouchableOpacity onPress={onClose} style={styles.iconButton} accessibilityLabel="إغلاق">
             <Ionicons name="close" size={24} color="#333" />
           </TouchableOpacity>
-          <Text style={styles.headerTitle}>اختر الموقع</Text>
-          <View style={styles.placeholder} />
+          <Text style={styles.headerTitle}>تحديد موقع الاستديو</Text>
+          <View style={styles.headerSpacer} />
         </View>
 
-        <View style={styles.body}>
-          <Text style={styles.hint}>
-            الخريطة غير متوفرة في Expo Go. يمكنك استخدام موقعك الحالي أو تعديل الإحداثيات يدوياً.
-          </Text>
-
-          <Text style={styles.label}>خط العرض (latitude)</Text>
-          <TextInput
-            style={styles.input}
-            value={latText}
-            onChangeText={(t) => {
-              setLatText(t);
-              const p = parseFloat(t.replace(',', '.'));
-              const q = parseFloat(lngText.replace(',', '.'));
-              if (Number.isFinite(p) && Number.isFinite(q)) {
-                setSelectedCoords({ latitude: p, longitude: q });
-              }
-            }}
-            keyboardType="decimal-pad"
-            placeholder="24.713600"
-            placeholderTextColor="#aaa"
-            textAlign="right"
+        <View style={styles.mapWrap}>
+          <GoogleMapView
+            ref={mapRef}
+            style={styles.map}
+            initialRegion={initialRegion}
+            showsUserLocation
+            showsMyLocationButton={false}
+            onPress={handleMapPress}
+            onLongPress={handleMapPress}
+            onRegionChangeComplete={handleRegionChangeComplete}
           />
+          <MapCenterPin />
 
-          <Text style={styles.label}>خط الطول (longitude)</Text>
-          <TextInput
-            style={styles.input}
-            value={lngText}
-            onChangeText={(t) => {
-              setLngText(t);
-              const p = parseFloat(latText.replace(',', '.'));
-              const q = parseFloat(t.replace(',', '.'));
-              if (Number.isFinite(p) && Number.isFinite(q)) {
-                setSelectedCoords({ latitude: p, longitude: q });
-              }
-            }}
-            keyboardType="decimal-pad"
-            placeholder="46.675300"
-            placeholderTextColor="#aaa"
-            textAlign="right"
-          />
-
-          {loading && (
-            <View style={styles.loadingBox}>
-              <ActivityIndicator size="large" color="#9884b4" />
-              <Text style={styles.loadingText}>جاري تحديد الموقع...</Text>
+          {loading ? (
+            <View style={styles.loadingOverlay}>
+              <ActivityIndicator size="large" color={ACCENT} />
             </View>
-          )}
+          ) : null}
+
+          <TouchableOpacity
+            style={styles.locateFab}
+            onPress={handleCurrentLocation}
+            disabled={loading}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="locate" size={22} color="#fff" />
+            <Text style={styles.locateFabText}>موقعي الحالي</Text>
+          </TouchableOpacity>
         </View>
 
         <View style={styles.footer}>
+          <Text style={styles.hint}>
+            انقري على الخريطة لوضع الدبوس، أو استخدمي موقعك الحالي ثم اضغطي تأكيد.
+          </Text>
+          {selectedCoords ? (
+            <Text style={styles.coordsText}>
+              {selectedCoords.latitude.toFixed(6)}, {selectedCoords.longitude.toFixed(6)}
+            </Text>
+          ) : null}
           <TouchableOpacity
-            style={styles.currentLocationButton}
-            onPress={getCurrentLocation}
-            disabled={loading}
-          >
-            <Ionicons name="locate" size={20} color="#fff" />
-            <Text style={styles.currentLocationButtonText}>موقعي الحالي</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.confirmButton, !canConfirm && styles.confirmButtonDisabled]}
+            style={[styles.confirmButton, !selectedCoords && styles.confirmDisabled]}
             onPress={handleConfirm}
-            disabled={!canConfirm}
+            disabled={!selectedCoords}
           >
-            <Text style={styles.confirmButtonText}>تأكيد</Text>
+            <Text style={styles.confirmText}>تأكيد الموقع</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -200,10 +195,7 @@ export default function LocationPicker({
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#fff',
-  },
+  container: { flex: 1, backgroundColor: '#fff' },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -211,94 +203,72 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: '#e0e0e0',
-    backgroundColor: '#fff',
+    borderBottomColor: '#e8e8e8',
   },
   headerTitle: {
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 18,
     color: '#333',
   },
-  closeButton: {
-    padding: 8,
+  iconButton: { padding: 8 },
+  headerSpacer: { width: 40 },
+  mapWrap: { flex: 1, position: 'relative' },
+  map: { flex: 1 },
+  loadingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(255,255,255,0.5)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  placeholder: {
-    width: 40,
+  locateFab: {
+    position: 'absolute',
+    bottom: 20,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#666',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 24,
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
   },
-  body: {
-    flex: 1,
+  locateFabText: {
+    fontFamily: 'NotoNaskhArabic_500Medium',
+    fontSize: 14,
+    color: '#fff',
+  },
+  footer: {
     padding: 16,
+    borderTopWidth: 1,
+    borderTopColor: '#e8e8e8',
+    gap: 10,
   },
   hint: {
     fontFamily: 'NotoNaskhArabic_400Regular',
     fontSize: 14,
     color: '#666',
     textAlign: 'right',
-    marginBottom: 20,
     lineHeight: 22,
   },
-  label: {
+  coordsText: {
     fontFamily: 'NotoNaskhArabic_500Medium',
-    fontSize: 14,
-    color: '#333',
-    textAlign: 'right',
-    marginBottom: 6,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: '#e0e0e0',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 16,
-    marginBottom: 16,
-    backgroundColor: '#fafafa',
-  },
-  loadingBox: {
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  loadingText: {
-    marginTop: 12,
-    fontFamily: 'NotoNaskhArabic_400Regular',
-    fontSize: 14,
-    color: '#666',
-  },
-  footer: {
-    flexDirection: 'row',
-    padding: 16,
-    gap: 12,
-    borderTopWidth: 1,
-    borderTopColor: '#e0e0e0',
-    backgroundColor: '#fff',
-  },
-  currentLocationButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: '#666',
-    borderRadius: 8,
-    gap: 8,
-  },
-  currentLocationButtonText: {
-    fontFamily: 'NotoNaskhArabic_500Medium',
-    fontSize: 16,
-    color: '#fff',
+    fontSize: 13,
+    color: ACCENT,
+    textAlign: 'center',
   },
   confirmButton: {
-    flex: 1,
-    paddingVertical: 12,
-    backgroundColor: '#9884b4',
-    borderRadius: 8,
+    backgroundColor: ACCENT,
+    paddingVertical: 14,
+    borderRadius: 10,
     alignItems: 'center',
-    justifyContent: 'center',
   },
-  confirmButtonDisabled: {
-    backgroundColor: '#ccc',
-    opacity: 0.6,
-  },
-  confirmButtonText: {
+  confirmDisabled: { opacity: 0.5 },
+  confirmText: {
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 16,
     color: '#fff',

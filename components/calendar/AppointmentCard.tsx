@@ -1,7 +1,17 @@
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Alert, Linking } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useRouter } from 'expo-router';
 import type { CalendarEvent } from '../../types/calendar';
+import {
+  bookingStatusChangeLockedMessage,
+  canOpenBookingStatusModal,
+} from '../../lib/calendar/bookingStatusGuards';
+import {
+  bookingChatPath,
+  canAdminOpenBookingChat,
+} from '../../lib/chat/providerBookingChatAccess';
+import { usePermissions } from '../../hooks/usePermissions';
 import { DesignSystem } from '../../utils/designSystem';
 
 // Helper to get time string from Date in Arabic
@@ -80,6 +90,19 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
   formatDate = formatEventDate,
   variant = 'calendar',
 }) => {
+  const router = useRouter();
+  const { isAdmin } = usePermissions();
+  const showChatButton = canAdminOpenBookingChat(event, isAdmin);
+
+  const handleChatPress = () => {
+    const bookingId = event.bookingDocumentId;
+    if (!bookingId) {
+      Alert.alert('تنبيه', 'هذا الموعد غير مربوط بحجز من التطبيق — المحادثة متاحة للحجوزات المؤكدة فقط.');
+      return;
+    }
+    router.push(bookingChatPath(bookingId) as never);
+  };
+
   const handleServiceTypePress = async () => {
     if (event.serviceType !== 'home') return;
     
@@ -107,23 +130,6 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
     } catch (error) {
       console.error('Error opening Google Maps:', error);
       Alert.alert('خطأ', 'حدث خطأ أثناء فتح خرائط Google');
-    }
-  };
-
-  const handleCallPress = async () => {
-    if (!event.clientPhone) return;
-    
-    try {
-      const phoneUrl = `tel:${event.clientPhone}`;
-      const canOpen = await Linking.canOpenURL(phoneUrl);
-      if (canOpen) {
-        await Linking.openURL(phoneUrl);
-      } else {
-        Alert.alert('خطأ', 'لا يمكن فتح تطبيق الهاتف');
-      }
-    } catch (error) {
-      console.error('Failed to open phone dialer:', error);
-      Alert.alert('خطأ', 'لا يمكن فتح تطبيق الهاتف');
     }
   };
 
@@ -155,17 +161,23 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
     }
   };
 
+  const statusChangeAllowed = canOpenBookingStatusModal(event.bookingStatus, canUpdateStatus);
+
   const handleStatusPress = () => {
     if (!canUpdateStatus) {
       Alert.alert('غير متاح', 'ليس لديك صلاحية لتغيير الحالة');
       return;
     }
-    
-    // Check if appointment date/time has passed
+
+    if (!statusChangeAllowed) {
+      Alert.alert('غير متاح', bookingStatusChangeLockedMessage(event.bookingStatus));
+      return;
+    }
+
     const now = new Date();
     const appointmentStart = new Date(event.start);
     const isFuture = appointmentStart > now;
-    
+
     if (isFuture) {
       Alert.alert(
         'غير متاح',
@@ -174,7 +186,7 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
       );
       return;
     }
-    
+
     if (onStatusPress) {
       onStatusPress(event);
     }
@@ -238,21 +250,32 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
       <View style={styles.appointmentStatusSection}>
         <Text style={styles.appointmentStatusLabel}>الحالة</Text>
         {event.bookingStatus && (
-          <TouchableOpacity
-            style={[
-              styles.appointmentStatusBadgeLarge,
-              { backgroundColor: statusColor },
-            ]}
-            onPress={handleStatusPress}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.appointmentStatusBadgeLargeText}>
-              {statusText}
-            </Text>
-            {canUpdateStatus && (
+          statusChangeAllowed ? (
+            <TouchableOpacity
+              style={[
+                styles.appointmentStatusBadgeLarge,
+                { backgroundColor: statusColor },
+              ]}
+              onPress={handleStatusPress}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.appointmentStatusBadgeLargeText}>
+                {statusText}
+              </Text>
               <Ionicons name="chevron-down" size={18} color="#fff" style={{ marginRight: 6 }} />
-            )}
-          </TouchableOpacity>
+            </TouchableOpacity>
+          ) : (
+            <View
+              style={[
+                styles.appointmentStatusBadgeLarge,
+                { backgroundColor: statusColor },
+              ]}
+            >
+              <Text style={styles.appointmentStatusBadgeLargeText}>
+                {statusText}
+              </Text>
+            </View>
+          )
         )}
       </View>
       
@@ -286,19 +309,19 @@ export const AppointmentCard: React.FC<AppointmentCardProps> = ({
         
         {/* Action Buttons */}
         <View style={styles.appointmentActionsCompact}>
-          {/* Call Button */}
-          {event.clientPhone && (
+          {showChatButton ? (
             <TouchableOpacity
-              style={styles.appointmentCallButtonCompact}
+              style={styles.appointmentChatButtonCompact}
               onPress={(e) => {
                 e.stopPropagation();
-                handleCallPress();
+                handleChatPress();
               }}
               activeOpacity={0.7}
+              accessibilityLabel="محادثة العميلة"
             >
-              <Ionicons name="call" size={16} color="#fff" />
+              <Ionicons name="chatbubble-ellipses" size={16} color="#fff" />
             </TouchableOpacity>
-          )}
+          ) : null}
           
           {/* Maps Button for Home Service */}
           {event.serviceType === 'home' && (event.clientCoordinates || event.clientDistrict) && (
@@ -422,11 +445,11 @@ const calendarStyles = StyleSheet.create({
     gap: 8,
     marginLeft: 'auto',
   },
-  appointmentCallButtonCompact: {
+  appointmentChatButtonCompact: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: '#2196F3',
+    backgroundColor: '#9884b4',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -544,11 +567,11 @@ const homeStyles = StyleSheet.create({
     gap: 8,
     marginLeft: 'auto',
   },
-  appointmentCallButtonCompact: {
+  appointmentChatButtonCompact: {
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: '#2196F3',
+    backgroundColor: '#9884b4',
     justifyContent: 'center',
     alignItems: 'center',
   },

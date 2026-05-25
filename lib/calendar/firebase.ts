@@ -17,6 +17,11 @@ import { db, auth } from '../firebase';
 import { FinalPriceStatus } from '../constants/finalPriceStatus';
 import { linkBookingToOrderDocument, syncOrderAfterStylistFinalPrice } from '../sales/firebase';
 import type { CalendarEvent, BookingStatus } from '../../types/calendar';
+import {
+  BOOKING_CANCEL_FORBIDDEN_MESSAGE,
+  isBookingCancellationLocked,
+  isCancellationBookingStatus,
+} from './bookingStatusGuards';
 import { addMinutes, format } from 'date-fns';
 
 export interface BookingDocument {
@@ -229,6 +234,8 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
     type: booking.serviceID || serviceName || 'other', // Keep type for backward compatibility but prefer serviceNameSnapshot
     serviceName: serviceName, // Use serviceNameSnapshot
     employeeId: resolveBookingEmployeeId(booking),
+    /** Salon document id — used by calendar grid to show customer-app bookings on owner column */
+    stylistId: (booking.stylistId || booking.stylistID || '') as string,
     clientId: booking.userId,
     // CRITICAL: Store providerName directly in the event so each appointment keeps its own name
     // This prevents issues when multiple appointments have same stylistID but different providerName
@@ -976,6 +983,38 @@ function calculateDurationMinutes(start: Date, end: Date): number {
 }
 
 /**
+ * Reschedule booking after drag-and-drop on the calendar grid.
+ */
+export async function rescheduleBookingInFirestore(
+  bookingId: string,
+  updates: { start: Date; end: Date; employeeId?: string }
+): Promise<void> {
+  const bookingRef = doc(db, 'bookings', bookingId);
+  const existing = await getDoc(bookingRef);
+  if (!existing.exists()) {
+    throw new Error(`Booking not found: ${bookingId}`);
+  }
+  const data = existing.data();
+  const rescheduleCount = (typeof data.RescheduleCount === 'number' ? data.RescheduleCount : 0) + 1;
+  const payload: Record<string, unknown> = {
+    date: formatDateString(updates.start),
+    time: formatTimeString(updates.start),
+    endTime: formatTimeString(updates.end),
+    duration: calculateDurationMinutes(updates.start, updates.end).toString(),
+    updatedAt: serverTimestamp(),
+    LastRescheduledAt: serverTimestamp(),
+    RescheduleCount: rescheduleCount,
+    bookingStatus: 'rescheduled',
+  };
+  if (updates.employeeId) {
+    payload.providerId = updates.employeeId;
+    payload.teamMemberId = updates.employeeId;
+  }
+  await updateDoc(bookingRef, payload);
+  console.log(`✅ Rescheduled booking ${bookingId}`);
+}
+
+/**
  * Update booking status in Firestore
  */
 export async function updateBookingStatus(
@@ -984,10 +1023,22 @@ export async function updateBookingStatus(
 ): Promise<void> {
   try {
     const bookingRef = doc(db, 'bookings', bookingId);
-    await updateDoc(bookingRef, {
+    const existing = await getDoc(bookingRef);
+    if (!existing.exists()) {
+      throw new Error(`Booking not found: ${bookingId}`);
+    }
+    const currentStatus = (existing.data()?.bookingStatus || 'confirmed') as BookingStatus;
+    if (isCancellationBookingStatus(status) && isBookingCancellationLocked(currentStatus)) {
+      throw new Error(BOOKING_CANCEL_FORBIDDEN_MESSAGE);
+    }
+    const payload: Record<string, unknown> = {
       bookingStatus: status,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (status === 'completed') {
+      payload.completedAt = serverTimestamp();
+    }
+    await updateDoc(bookingRef, payload);
     console.log(`✅ Updated booking ${bookingId} status to: ${status}`);
   } catch (error) {
     console.error('❌ Error updating booking status:', error);

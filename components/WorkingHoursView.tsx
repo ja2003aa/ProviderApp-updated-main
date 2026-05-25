@@ -3,8 +3,20 @@ import { View, Text, TouchableOpacity, Alert, ScrollView, Modal, StyleSheet, Fla
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { fromMinutes, toMinutes, toLocalISODate } from '../lib/time';
 import { isValidRanges } from '../lib/validation';
-import { availabilityApi } from '../lib/availability/mock';
-import type { WorkingTemplate, DayOverride, TimeRange } from '../lib/availability';
+import type { TimeRange } from '../lib/availability';
+import {
+  scheduleTemplateToWorkingTemplate,
+  workingWeeklyToScheduleTemplate,
+} from '../lib/calendar/scheduleTemplateAvailability';
+import {
+  addOffPeriodRange,
+  expandOffPeriodsToDateSet,
+  removeOffPeriodDate,
+  toggleOffPeriodDate,
+  type OffPeriod,
+} from '../lib/calendar/offPeriodsHelpers';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { db } from '../lib/firebase';
 import { Ionicons } from '@expo/vector-icons';
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, isSameMonth, addMonths, subMonths, startOfWeek, endOfWeek, isToday } from 'date-fns';
 import { ar } from 'date-fns/locale';
@@ -12,6 +24,16 @@ import { useAuth } from '../context/AuthContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { providerFirebaseApi as providerApi } from '../lib/provider/firebase-provider-api';
 import type { ProviderProfile } from '../lib/provider/types';
+import { DesignSystem } from '../utils/designSystem';
+import { Rtl } from '../lib/setupRTL';
+
+const ACCENT = DesignSystem.colors.primary;
+const DS = DesignSystem.colors;
+const CARD_BORDER = '#eceaf3';
+const SUBTLE_FILL = 'rgba(152, 132, 180, 0.1)';
+const SUBTLE_BORDER = 'rgba(152, 132, 180, 0.3)';
+const CHIP_IDLE_BG = '#f3f3f8';
+const CHIP_IDLE_BORDER = '#e5e5ef';
 
 type DayKey = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
 
@@ -33,14 +55,7 @@ interface Employee {
   name: string;
 }
 
-const SAMPLE_EMPLOYEES: Employee[] = [
-  { id: '1', name: 'فاطمة أحمد' },
-  { id: '2', name: 'مريم علي' },
-  { id: '3', name: 'نورا محمد' },
-  { id: '4', name: 'سارة خالد' },
-];
-
-type Mode = 'weekly' | 'specific-dates';
+type Mode = 'weekly' | 'vacations';
 
 export default function WorkingHoursView({ employeeId: initialEmployeeId }: { employeeId: string }) {
   const { user } = useAuth();
@@ -68,16 +83,12 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
   const [timezone, setTimezone] = useState('Asia/Riyadh');
   const [activeDay, setActiveDay] = useState<DayKey>('sun');
 
-  // Specific dates mode state
-  const [selectedDates, setSelectedDates] = useState<Set<string>>(new Set());
+  // Vacation (offPeriods) mode state — synced to Firestore team[].offPeriods
+  const [offPeriods, setOffPeriods] = useState<OffPeriod[]>([]);
   const [rangeStart, setRangeStart] = useState<Date | null>(null);
   const [rangeEnd, setRangeEnd] = useState<Date | null>(null);
   const [currentMonth, setCurrentMonth] = useState(new Date());
-  const [dateOverrides, setDateOverrides] = useState<Map<string, DayOverride>>(new Map());
-  const [editingDate, setEditingDate] = useState<string | null>(null);
-  const [editingSlots, setEditingSlots] = useState<TimeRange[]>([]);
   const [showRangePicker, setShowRangePicker] = useState(false);
-  const [editingDateHadOverride, setEditingDateHadOverride] = useState(false); // لتتبع ما إذا كان التاريخ له override مسبق
   const [showEmployeeDropdown, setShowEmployeeDropdown] = useState(false);
   
   // Maximum booking period settings (للآدمن فقط)
@@ -88,25 +99,57 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
   const [showMonthsDropdown, setShowMonthsDropdown] = useState(false);
   const [profile, setProfile] = useState<ProviderProfile | null>(null);
 
+  const teamEmployees: Employee[] = React.useMemo(() => {
+    return (profile?.team || []).map((m) => ({
+      id: m.id,
+      name: m.name || 'خبيرة',
+    }));
+  }, [profile?.team]);
+
   useEffect(() => {
-    if (isAllEmployees) return;
     (async () => {
-      if (mode === 'weekly') {
-        const tpl = await availabilityApi.getWorkingTemplate(selectedEmployeeId);
-        setWeekly(tpl.weekly);
-        setTimezone(tpl.timezone || 'Asia/Riyadh');
-      } else {
-        // Load all overrides for this employee
-        const overrides = await availabilityApi.getAllOverrides(selectedEmployeeId);
-        const overridesMap = new Map<string, DayOverride>();
-        overrides.forEach(override => {
-          overridesMap.set(override.date, override);
-        });
-        setDateOverrides(overridesMap);
-        setSelectedDates(new Set(overrides.map(o => o.date)));
+      try {
+        const p = await providerApi.getProfile();
+        setProfile(p);
+      } catch (e) {
+        console.error('Failed to load profile for working hours:', e);
       }
     })();
-  }, [selectedEmployeeId, isAllEmployees, mode]);
+  }, []);
+
+  // صاحبة الحساب: نفس معرف مستند الصالون — يُختار تلقائياً في الساعة
+  useEffect(() => {
+    if (isEmployee || isAllEmployees || !profile?.team?.length) return;
+    const accountOwner = profile.team.find((m) => m.employeeRole === 'admin');
+    const ownerId = accountOwner?.id || profile.id;
+    if (ownerId && selectedEmployeeId !== ownerId) {
+      setSelectedEmployeeId(ownerId);
+    }
+  }, [profile?.team, profile?.id, isEmployee, isAllEmployees]);
+
+  // Live sync when team changes (same document as client app)
+  useEffect(() => {
+    const stylistDocId = user?.stylistId || user?.id;
+    if (!stylistDocId) return;
+    const ref = doc(db, 'stylists', stylistDocId);
+    return onSnapshot(ref, (snap) => {
+      if (!snap.exists()) return;
+      const team = (snap.data().team as ProviderProfile['team']) || [];
+      setProfile((prev) => (prev ? { ...prev, team } : { ...prev!, team } as ProviderProfile));
+    });
+  }, [user?.stylistId, user?.id]);
+
+  useEffect(() => {
+    if (isAllEmployees) return;
+    const member = profile?.team?.find((t) => t.id === selectedEmployeeId);
+    if (mode === 'weekly') {
+      const tpl = scheduleTemplateToWorkingTemplate(member?.scheduleTemplate);
+      setWeekly(tpl.weekly);
+      setTimezone(tpl.timezone || 'Asia/Riyadh');
+    } else {
+      setOffPeriods((member?.offPeriods as OffPeriod[]) || []);
+    }
+  }, [selectedEmployeeId, isAllEmployees, mode, profile?.team]);
 
   // Weekly mode functions
   const addInterval = (day: DayKey) => {
@@ -154,163 +197,92 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
       }
     }
     
-    if (isAllEmployees) {
-      await Promise.all(
-        SAMPLE_EMPLOYEES.map(emp => 
-          availabilityApi.saveWorkingTemplate(emp.id, { timezone, weekly, updatedAt: Date.now() } as WorkingTemplate)
-        )
+    const scheduleTemplate = workingWeeklyToScheduleTemplate(weekly);
+    const ok = await persistTeamForEmployee({ scheduleTemplate }, isAllEmployees);
+    if (ok) {
+      Alert.alert(
+        'تم الحفظ',
+        isAllEmployees
+          ? 'تم تحديث ساعات العمل لجميع الخبيرات.'
+          : `تم تحديث ساعات العمل لـ ${teamEmployees.find((e) => e.id === selectedEmployeeId)?.name || 'الخبيرة'}.`
       );
-      Alert.alert('تم الحفظ', 'تم تحديث ساعات العمل لجميع الخبيرات.');
-    } else {
-      await availabilityApi.saveWorkingTemplate(selectedEmployeeId, { timezone, weekly, updatedAt: Date.now() } as WorkingTemplate);
-      Alert.alert('تم الحفظ', `تم تحديث ساعات العمل لـ ${SAMPLE_EMPLOYEES.find(e => e.id === selectedEmployeeId)?.name || 'الخبيرة'}.`);
     }
-    
+  };
+
+  const notifySaved = () => {
     if ((global as any).onWorkingHoursSaved) {
       (global as any).onWorkingHoursSaved();
     }
   };
 
-  // Specific dates mode functions
-  const toggleDateSelection = (date: Date) => {
-    const iso = toLocalISODate(date);
-    const newSelected = new Set(selectedDates);
-    if (newSelected.has(iso)) {
-      // إذا كان التاريخ محدد مسبقاً، افتح modal التعديل
-      openDateEditor(iso);
+  const persistTeamForEmployee = async (
+    patch: { scheduleTemplate?: Record<string, { start: string; end: string }>; offPeriods?: OffPeriod[] },
+    allEmployees: boolean
+  ) => {
+    const loadedProfile = profile || (await providerApi.getProfile());
+    const team = [...(loadedProfile.team || [])];
+
+    if (allEmployees) {
+      for (let i = 0; i < team.length; i++) {
+        team[i] = { ...team[i], ...patch };
+        if (patch.offPeriods && patch.offPeriods.length === 0) {
+          const { offPeriods: _o, ...rest } = team[i] as any;
+          team[i] = rest;
+        }
+        if (patch.scheduleTemplate && Object.keys(patch.scheduleTemplate).length === 0) {
+          const { scheduleTemplate: _s, ...rest } = team[i] as any;
+          team[i] = rest;
+        }
+      }
     } else {
-      // إذا كان تاريخ جديد، أضفه وافتح modal لتحديد ساعات العمل
-      newSelected.add(iso);
-      setSelectedDates(newSelected);
-      // افتح modal تلقائياً لتحديد ساعات العمل
-      setTimeout(() => {
-        openDateEditor(iso);
-      }, 100);
+      const idx = team.findIndex((t) => t.id === selectedEmployeeId);
+      if (idx < 0) {
+        Alert.alert('خطأ', 'لم يتم العثور على الخبيرة في الفريق.');
+        return false;
+      }
+      const next = { ...team[idx], ...patch };
+      if (!patch.offPeriods?.length) delete (next as any).offPeriods;
+      if (patch.scheduleTemplate && Object.keys(patch.scheduleTemplate).length === 0) {
+        delete (next as any).scheduleTemplate;
+      }
+      team[idx] = next;
     }
+
+    await providerApi.updateProfile({ team });
+    setProfile({ ...loadedProfile, team });
+    notifySaved();
+    return true;
+  };
+
+  const onSaveOffPeriods = async () => {
+    const ok = await persistTeamForEmployee(
+      { offPeriods: offPeriods.length > 0 ? offPeriods : [] },
+      isAllEmployees
+    );
+    if (ok) {
+      Alert.alert('تم الحفظ', 'تم تحديث الإجازات.');
+    }
+  };
+
+  const vacationDates = expandOffPeriodsToDateSet(offPeriods);
+
+  const toggleVacationDate = (date: Date) => {
+    const iso = toLocalISODate(date);
+    setOffPeriods((prev) => toggleOffPeriodDate(prev, iso));
   };
 
   const applyRangeSelection = () => {
     if (!rangeStart || !rangeEnd) return;
-    const dates = eachDayOfInterval({ start: rangeStart, end: rangeEnd });
-    const newSelected = new Set(selectedDates);
-    dates.forEach(date => {
-      newSelected.add(toLocalISODate(date));
-    });
-    setSelectedDates(newSelected);
+    const startYmd = toLocalISODate(rangeStart);
+    const endYmd = toLocalISODate(rangeEnd);
+    setOffPeriods((prev) => addOffPeriodRange(prev, startYmd, endYmd));
     setRangeStart(null);
     setRangeEnd(null);
     setShowRangePicker(false);
-    
-    // بعد اختيار الفترة، افتح modal لتحديد ساعات العمل للتاريخ الأول
-    if (dates.length > 0) {
-      const firstDate = toLocalISODate(dates[0]);
-      setTimeout(() => {
-        openDateEditor(firstDate);
-      }, 200);
-    }
   };
 
-  const openDateEditor = async (date: string) => {
-    const override = dateOverrides.get(date);
-    const hadOverride = !!override && !!override.slots;
-    setEditingDateHadOverride(hadOverride);
-    
-    if (override && override.slots) {
-      setEditingSlots([...override.slots]);
-    } else {
-      setEditingSlots([{ startMins: 9 * 60, endMins: 17 * 60 }]);
-    }
-    setEditingDate(date);
-  };
-
-  const saveDateOverride = async (date: string, applyToAllSelected: boolean = false) => {
-    if (!isValidRanges(editingSlots)) {
-      Alert.alert('ساعات غير صالحة', 'يرجى إصلاح التداخلات أو أوقات البداية/النهاية');
-      return;
-    }
-
-    const override: DayOverride = {
-      date,
-      slots: editingSlots,
-      updatedAt: Date.now(),
-    };
-
-    if (applyToAllSelected) {
-      // تطبيق نفس ساعات العمل على جميع التواريخ المحددة
-      const datesToApply = Array.from(selectedDates);
-      for (const dateToApply of datesToApply) {
-        const overrideToApply: DayOverride = {
-          date: dateToApply,
-          slots: editingSlots,
-          updatedAt: Date.now(),
-        };
-        if (isAllEmployees) {
-          await Promise.all(
-            SAMPLE_EMPLOYEES.map(emp => availabilityApi.saveOverride(emp.id, overrideToApply))
-          );
-        } else {
-          await availabilityApi.saveOverride(selectedEmployeeId, overrideToApply);
-        }
-        const newOverrides = new Map(dateOverrides);
-        newOverrides.set(dateToApply, overrideToApply);
-        setDateOverrides(newOverrides);
-      }
-      Alert.alert('تم الحفظ', `تم تطبيق ساعات العمل على ${datesToApply.length} تاريخ`);
-    } else {
-      // حفظ ساعات العمل للتاريخ المحدد فقط
-      if (isAllEmployees) {
-        await Promise.all(
-          SAMPLE_EMPLOYEES.map(emp => availabilityApi.saveOverride(emp.id, override))
-        );
-      } else {
-        await availabilityApi.saveOverride(selectedEmployeeId, override);
-      }
-
-      const newOverrides = new Map(dateOverrides);
-      newOverrides.set(date, override);
-      setDateOverrides(newOverrides);
-    }
-    
-    setEditingDate(null);
-    
-    if ((global as any).onWorkingHoursSaved) {
-      (global as any).onWorkingHoursSaved();
-    }
-  };
-
-  const deleteDateOverride = async (date: string) => {
-    if (isAllEmployees) {
-      await Promise.all(
-        SAMPLE_EMPLOYEES.map(emp => availabilityApi.deleteOverride(emp.id, date))
-      );
-    } else {
-      await availabilityApi.deleteOverride(selectedEmployeeId, date);
-    }
-
-    const newOverrides = new Map(dateOverrides);
-    newOverrides.delete(date);
-    setDateOverrides(newOverrides);
-    const newSelected = new Set(selectedDates);
-    newSelected.delete(date);
-    setSelectedDates(newSelected);
-    
-    if ((global as any).onWorkingHoursSaved) {
-      (global as any).onWorkingHoursSaved();
-    }
-  };
-
-  const addSlotToEditing = () => {
-    const lastEnd = editingSlots.length > 0 ? editingSlots[editingSlots.length - 1].endMins : 9 * 60;
-    setEditingSlots([...editingSlots, { startMins: lastEnd, endMins: Math.min(lastEnd + 60, 24 * 60) }]);
-  };
-
-  const updateEditingSlot = (idx: number, which: 'startMins' | 'endMins', v: Date) => {
-    const updated = editingSlots.map((r, i) => (i === idx ? { ...r, [which]: toMinutes(v) } : r));
-    setEditingSlots(updated);
-  };
-
-  const removeEditingSlot = (idx: number) => {
-    setEditingSlots(editingSlots.filter((_, i) => i !== idx));
+  const removeVacationDate = (dateYmd: string) => {
+    setOffPeriods((prev) => removeOffPeriodDate(prev, dateYmd));
   };
 
   // Calendar rendering
@@ -326,13 +298,13 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
         {/* Calendar Header */}
         <View style={styles.calendarHeader}>
           <TouchableOpacity onPress={() => setCurrentMonth(subMonths(currentMonth, 1))}>
-            <Ionicons name="chevron-back" size={24} color="#333" />
+            <Ionicons name="chevron-back" size={24} color={DS.textPrimary} />
           </TouchableOpacity>
           <Text style={styles.calendarMonthText}>
             {format(currentMonth, 'MMMM yyyy', { locale: ar })}
           </Text>
           <TouchableOpacity onPress={() => setCurrentMonth(addMonths(currentMonth, 1))}>
-            <Ionicons name="chevron-forward" size={24} color="#333" />
+            <Ionicons name="chevron-forward" size={24} color={DS.textPrimary} />
           </TouchableOpacity>
         </View>
 
@@ -349,10 +321,9 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
         <View style={styles.calendarGrid}>
           {days.map((date, idx) => {
             const iso = toLocalISODate(date);
-            const isSelected = selectedDates.has(iso);
+            const isVacation = vacationDates.has(iso);
             const isCurrentMonth = isSameMonth(date, currentMonth);
             const isTodayDate = isToday(date);
-            const hasOverride = dateOverrides.has(iso);
 
             return (
               <TouchableOpacity
@@ -360,22 +331,22 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
                 style={[
                   styles.calendarDay,
                   !isCurrentMonth && styles.calendarDayOtherMonth,
-                  isSelected && styles.calendarDaySelected,
+                  isVacation && styles.calendarDaySelected,
                   isTodayDate && styles.calendarDayToday,
                 ]}
-                onPress={() => toggleDateSelection(date)}
+                onPress={() => toggleVacationDate(date)}
               >
                 <Text
                   style={[
                     styles.calendarDayText,
                     !isCurrentMonth && styles.calendarDayTextOtherMonth,
-                    isSelected && styles.calendarDayTextSelected,
+                    isVacation && styles.calendarDayTextSelected,
                     isTodayDate && styles.calendarDayTextToday,
                   ]}
                 >
                   {format(date, 'd')}
                 </Text>
-                {hasOverride && (
+                {isVacation && (
                   <View style={styles.overrideIndicator} />
                 )}
               </TouchableOpacity>
@@ -386,294 +357,184 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
     );
   };
 
+  const activeDayOff = (weekly[activeDay] || []).length === 0;
+
   return (
     <>
-    <ScrollView contentContainerStyle={{ padding: 16, writingDirection: 'rtl' as any }}>
-      <Text style={{ fontSize: 20, fontWeight: '600', marginBottom: 8, textAlign: 'right' }}>ساعات العمل</Text>
-      
-      {/* Employee Selector */}
-      <View style={{ marginBottom: 16 }}>
-        <Text style={{ fontSize: 14, fontWeight: '500', marginBottom: 8, textAlign: 'right' }}>اختر الخبيرة:</Text>
+    <ScrollView contentContainerStyle={styles.screen} style={styles.screenScroll}>
+      <Text style={styles.screenTitle}>ساعات العمل</Text>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionLabel}>اختر الخبيرة:</Text>
         {isAdmin ? (
-          // للآدمن: قائمة منسدلة كاملة
-          <View style={{ position: 'relative' }}>
+          <View style={styles.selectWrap}>
             <TouchableOpacity
               onPress={() => setShowEmployeeDropdown(!showEmployeeDropdown)}
-            style={{
-              paddingVertical: 12,
-              paddingHorizontal: 16,
-              borderRadius: 12,
-              borderWidth: 1,
-              borderColor: '#ddd',
-              backgroundColor: '#fff',
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <Text style={{ textAlign: 'right', color: '#333', fontSize: 16 }}>
-              {isAllEmployees 
-                ? 'جميع الخبيرات' 
-                : SAMPLE_EMPLOYEES.find(e => e.id === selectedEmployeeId)?.name || 'اختر الخبيرة'}
-            </Text>
-            <Ionicons 
-              name={showEmployeeDropdown ? "chevron-up" : "chevron-down"} 
-              size={20} 
-              color="#666" 
-            />
-          </TouchableOpacity>
-          
-          {showEmployeeDropdown && (
-            <View style={{
-              position: 'absolute',
-              top: '100%',
-              right: 0,
-              left: 0,
-              marginTop: 4,
-              backgroundColor: '#fff',
-              borderRadius: 12,
-              borderWidth: 1,
-              borderColor: '#ddd',
-              maxHeight: 200,
-              zIndex: 1000,
-              shadowColor: '#000',
-              shadowOffset: { width: 0, height: 2 },
-              shadowOpacity: 0.1,
-              shadowRadius: 4,
-              elevation: 5,
-            }}>
-              <FlatList
-                data={[
-                  { id: 'all', name: 'جميع الخبيرات' },
-                  ...SAMPLE_EMPLOYEES
-                ]}
-                keyExtractor={(item) => item.id}
-                renderItem={({ item }) => {
-                  const isSelected = item.id === 'all' 
-                    ? isAllEmployees 
-                    : !isAllEmployees && selectedEmployeeId === item.id;
-                  
-                  return (
-                    <TouchableOpacity
-                      onPress={() => {
-                        if (item.id === 'all') {
-                          setIsAllEmployees(true);
-                          setSelectedEmployeeId('');
-                        } else {
-                          setIsAllEmployees(false);
-                          setSelectedEmployeeId(item.id);
-                        }
-                        setShowEmployeeDropdown(false);
-                      }}
-                      style={{
-                        paddingVertical: 12,
-                        paddingHorizontal: 16,
-                        borderBottomWidth: 1,
-                        borderBottomColor: '#f0f0f0',
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        backgroundColor: isSelected ? '#f0ecff' : '#fff',
-                      }}
-                    >
-                      <Text style={{ 
-                        textAlign: 'right', 
-                        color: isSelected ? '#b499f2' : '#333',
-                        fontWeight: isSelected ? '600' : '400',
-                        fontSize: 16,
-                      }}>
-                        {item.name}
-                      </Text>
-                      {isSelected && (
-                        <Ionicons name="checkmark-circle" size={20} color="#b499f2" />
-                      )}
-                    </TouchableOpacity>
-                  );
-                }}
-                nestedScrollEnabled={true}
+              style={styles.selectTrigger}
+            >
+              <Text style={styles.selectTriggerText}>
+                {isAllEmployees
+                  ? 'جميع الخبيرات'
+                  : teamEmployees.find((e) => e.id === selectedEmployeeId)?.name || 'اختر الخبيرة'}
+              </Text>
+              <Ionicons
+                name={showEmployeeDropdown ? 'chevron-up' : 'chevron-down'}
+                size={20}
+                color={DS.textSecondary}
               />
-            </View>
-          )}
+            </TouchableOpacity>
+
+            {showEmployeeDropdown && (
+              <View style={styles.dropdown}>
+                <FlatList
+                  data={[{ id: 'all', name: 'جميع الخبيرات' }, ...teamEmployees]}
+                  keyExtractor={(item) => item.id}
+                  renderItem={({ item }) => {
+                    const isSelected =
+                      item.id === 'all'
+                        ? isAllEmployees
+                        : !isAllEmployees && selectedEmployeeId === item.id;
+
+                    return (
+                      <TouchableOpacity
+                        onPress={() => {
+                          if (item.id === 'all') {
+                            setIsAllEmployees(true);
+                            setSelectedEmployeeId('');
+                          } else {
+                            setIsAllEmployees(false);
+                            setSelectedEmployeeId(item.id);
+                          }
+                          setShowEmployeeDropdown(false);
+                        }}
+                        style={[styles.dropdownItem, isSelected && styles.dropdownItemSelected]}
+                      >
+                        <Text
+                          style={[
+                            styles.dropdownItemText,
+                            isSelected && styles.dropdownItemTextSelected,
+                          ]}
+                        >
+                          {item.name}
+                        </Text>
+                        {isSelected ? (
+                          <Ionicons name="checkmark-circle" size={20} color={ACCENT} />
+                        ) : null}
+                      </TouchableOpacity>
+                    );
+                  }}
+                  nestedScrollEnabled
+                />
+              </View>
+            )}
           </View>
         ) : (
-          // للموظفة: عرض الاسم فقط (غير قابل للتعديل)
-          <View style={{
-            paddingVertical: 12,
-            paddingHorizontal: 16,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: '#ddd',
-            backgroundColor: '#f5f5f5',
-            flexDirection: 'row',
-            alignItems: 'center',
-          }}>
-            <Text style={{ textAlign: 'right', color: '#333', fontSize: 16 }}>
-              {SAMPLE_EMPLOYEES.find(e => e.id === selectedEmployeeId)?.name || user?.name || 'الخبيرة'}
+          <View style={[styles.selectTrigger, styles.selectTriggerMuted]}>
+            <Text style={styles.selectTriggerText}>
+              {teamEmployees.find((e) => e.id === selectedEmployeeId)?.name || user?.name || 'الخبيرة'}
             </Text>
           </View>
         )}
       </View>
-      
-      {/* Backdrop to close dropdowns when clicking outside (للآدمن فقط) */}
+
       {isAdmin && (showEmployeeDropdown || showMonthsDropdown) && (
-        <TouchableWithoutFeedback onPress={() => {
-          setShowEmployeeDropdown(false);
-          setShowMonthsDropdown(false);
-        }}>
-          <View style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            zIndex: 999,
-          }} />
+        <TouchableWithoutFeedback
+          onPress={() => {
+            setShowEmployeeDropdown(false);
+            setShowMonthsDropdown(false);
+          }}
+        >
+          <View style={styles.backdrop} />
         </TouchableWithoutFeedback>
       )}
 
-      {/* Maximum Booking Period Settings (للآدمن فقط) */}
       {isAdmin && (
-        <View style={{ marginBottom: 24, padding: 16, backgroundColor: '#f9f9f9', borderRadius: 12, borderWidth: 1, borderColor: '#e0e0e0' }}>
-          <Text style={{ fontSize: 16, fontWeight: '600', marginBottom: 12, textAlign: 'right' }}>
-            الفترة القصوى المتاحة للحجز
-          </Text>
-          <Text style={{ fontSize: 12, color: '#666', marginBottom: 16, textAlign: 'right' }}>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>الفترة القصوى المتاحة للحجز</Text>
+          <Text style={styles.cardHint}>
             حددي الفترة القصوى التي يمكن للعملاء الحجز خلالها. المواعيد بعد هذه الفترة ستكون محجوبة حتى يتم تحديد ساعات العمل لها.
           </Text>
-          
-          {/* Period Type Selection */}
-          <View style={{ marginBottom: 16 }}>
-            <Text style={{ fontSize: 14, fontWeight: '500', marginBottom: 8, textAlign: 'right' }}>نوع الفترة:</Text>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
+
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel}>نوع الفترة:</Text>
+            <View style={styles.segmentRow}>
               <TouchableOpacity
                 onPress={() => setMaxBookingPeriodType('months')}
-                style={{
-                  flex: 1,
-                  paddingVertical: 12,
-                  paddingHorizontal: 16,
-                  borderRadius: 12,
-                  borderWidth: 1,
-                  borderColor: maxBookingPeriodType === 'months' ? '#b499f2' : '#ddd',
-                  backgroundColor: maxBookingPeriodType === 'months' ? '#f0ecff' : '#fff',
-                  alignItems: 'center',
-                }}
+                style={[styles.segment, maxBookingPeriodType === 'months' && styles.segmentActive]}
               >
-                <Text style={{ 
-                  color: maxBookingPeriodType === 'months' ? '#b499f2' : '#333',
-                  fontWeight: maxBookingPeriodType === 'months' ? '600' : '400',
-                }}>
+                <Text
+                  style={[
+                    styles.segmentText,
+                    maxBookingPeriodType === 'months' && styles.segmentTextActive,
+                  ]}
+                >
                   بعد عدد من الأشهر
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => setMaxBookingPeriodType('custom')}
-                style={{
-                  flex: 1,
-                  paddingVertical: 12,
-                  paddingHorizontal: 16,
-                  borderRadius: 12,
-                  borderWidth: 1,
-                  borderColor: maxBookingPeriodType === 'custom' ? '#b499f2' : '#ddd',
-                  backgroundColor: maxBookingPeriodType === 'custom' ? '#f0ecff' : '#fff',
-                  alignItems: 'center',
-                }}
+                style={[styles.segment, maxBookingPeriodType === 'custom' && styles.segmentActive]}
               >
-                <Text style={{ 
-                  color: maxBookingPeriodType === 'custom' ? '#b499f2' : '#333',
-                  fontWeight: maxBookingPeriodType === 'custom' ? '600' : '400',
-                }}>
+                <Text
+                  style={[
+                    styles.segmentText,
+                    maxBookingPeriodType === 'custom' && styles.segmentTextActive,
+                  ]}
+                >
                   تاريخ محدد
                 </Text>
               </TouchableOpacity>
             </View>
           </View>
 
-          {/* Months Selection */}
           {maxBookingPeriodType === 'months' && (
-            <View style={{ marginBottom: 16 }}>
-              <Text style={{ fontSize: 14, fontWeight: '500', marginBottom: 8, textAlign: 'right' }}>عدد الأشهر:</Text>
-              <View style={{ position: 'relative' }}>
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>عدد الأشهر:</Text>
+              <View style={styles.selectWrap}>
                 <TouchableOpacity
                   onPress={() => setShowMonthsDropdown(!showMonthsDropdown)}
-                  style={{
-                    paddingVertical: 12,
-                    paddingHorizontal: 16,
-                    borderRadius: 12,
-                    borderWidth: 1,
-                    borderColor: '#ddd',
-                    backgroundColor: '#fff',
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                  }}
+                  style={styles.selectTrigger}
                 >
-                  <Text style={{ textAlign: 'right', color: '#333', fontSize: 16 }}>
+                  <Text style={styles.selectTriggerText}>
                     {maxBookingMonths} {maxBookingMonths === 1 ? 'شهر' : 'أشهر'}
                   </Text>
-                  <Ionicons 
-                    name={showMonthsDropdown ? "chevron-up" : "chevron-down"} 
-                    size={20} 
-                    color="#666" 
+                  <Ionicons
+                    name={showMonthsDropdown ? 'chevron-up' : 'chevron-down'}
+                    size={20}
+                    color={DS.textSecondary}
                   />
                 </TouchableOpacity>
-                
+
                 {showMonthsDropdown && (
-                  <View style={{
-                    position: 'absolute',
-                    top: '100%',
-                    right: 0,
-                    left: 0,
-                    marginTop: 4,
-                    backgroundColor: '#fff',
-                    borderRadius: 12,
-                    borderWidth: 1,
-                    borderColor: '#ddd',
-                    maxHeight: 200,
-                    zIndex: 1000,
-                    shadowColor: '#000',
-                    shadowOffset: { width: 0, height: 2 },
-                    shadowOpacity: 0.1,
-                    shadowRadius: 4,
-                    elevation: 5,
-                  }}>
+                  <View style={styles.dropdown}>
                     <FlatList
                       data={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
                       keyExtractor={(item) => item.toString()}
                       renderItem={({ item }) => {
                         const isSelected = maxBookingMonths === item;
-                        
                         return (
                           <TouchableOpacity
                             onPress={() => {
                               setMaxBookingMonths(item);
                               setShowMonthsDropdown(false);
                             }}
-                            style={{
-                              paddingVertical: 12,
-                              paddingHorizontal: 16,
-                              borderBottomWidth: 1,
-                              borderBottomColor: '#f0f0f0',
-                              flexDirection: 'row',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              backgroundColor: isSelected ? '#f0ecff' : '#fff',
-                            }}
+                            style={[styles.dropdownItem, isSelected && styles.dropdownItemSelected]}
                           >
-                            <Text style={{ 
-                              textAlign: 'right', 
-                              color: isSelected ? '#b499f2' : '#333',
-                              fontWeight: isSelected ? '600' : '400',
-                              fontSize: 16,
-                            }}>
+                            <Text
+                              style={[
+                                styles.dropdownItemText,
+                                isSelected && styles.dropdownItemTextSelected,
+                              ]}
+                            >
                               {item} {item === 1 ? 'شهر' : 'أشهر'}
                             </Text>
-                            {isSelected && (
-                              <Ionicons name="checkmark-circle" size={20} color="#b499f2" />
-                            )}
+                            {isSelected ? (
+                              <Ionicons name="checkmark-circle" size={20} color={ACCENT} />
+                            ) : null}
                           </TouchableOpacity>
                         );
                       }}
-                      nestedScrollEnabled={true}
+                      nestedScrollEnabled
                     />
                   </View>
                 )}
@@ -681,43 +542,34 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
             </View>
           )}
 
-          {/* Custom Date Selection */}
           {maxBookingPeriodType === 'custom' && (
-            <View style={{ marginBottom: 16 }}>
-              <Text style={{ fontSize: 14, fontWeight: '500', marginBottom: 8, textAlign: 'right' }}>التاريخ المحدد:</Text>
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>التاريخ المحدد:</Text>
               <TouchableOpacity
                 onPress={() => setShowMaxBookingDatePicker(true)}
-                style={{
-                  paddingVertical: 12,
-                  paddingHorizontal: 16,
-                  borderRadius: 12,
-                  borderWidth: 1,
-                  borderColor: '#ddd',
-                  backgroundColor: '#fff',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
+                style={styles.fieldBtn}
               >
-                <Text style={{ textAlign: 'right', color: '#333', fontSize: 16 }}>
-                  {maxBookingDate 
+                <Text style={styles.fieldBtnText}>
+                  {maxBookingDate
                     ? format(maxBookingDate, 'EEEE، d MMMM yyyy', { locale: ar })
                     : 'اختر التاريخ'}
                 </Text>
-                <Ionicons name="calendar-outline" size={20} color="#666" />
+                <Ionicons name="calendar-outline" size={20} color={DS.textSecondary} />
               </TouchableOpacity>
             </View>
           )}
 
-          {/* Save Button */}
-          {maxBookingPeriodType && (
+          {maxBookingPeriodType ? (
             <TouchableOpacity
               onPress={async () => {
                 try {
                   const updates: Partial<ProviderProfile> = {
                     maxBookingPeriodType,
                     maxBookingMonths: maxBookingPeriodType === 'months' ? maxBookingMonths : null,
-                    maxBookingDate: maxBookingPeriodType === 'custom' && maxBookingDate ? toLocalISODate(maxBookingDate) : null,
+                    maxBookingDate:
+                      maxBookingPeriodType === 'custom' && maxBookingDate
+                        ? toLocalISODate(maxBookingDate)
+                        : null,
                   };
                   await providerApi.updateProfile(updates);
                   Alert.alert('تم الحفظ', 'تم تحديث إعدادات الفترة القصوى للحجز بنجاح.');
@@ -726,125 +578,88 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
                   Alert.alert('خطأ', 'فشل حفظ الإعدادات. يرجى المحاولة مرة أخرى.');
                 }
               }}
-              style={{
-                paddingVertical: 12,
-                paddingHorizontal: 16,
-                borderRadius: 12,
-                backgroundColor: '#b499f2',
-                alignItems: 'center',
-              }}
+              style={styles.primaryBtn}
             >
-              <Text style={{ color: '#fff', fontWeight: '600', fontSize: 16 }}>حفظ الإعدادات</Text>
+              <Text style={styles.primaryBtnText}>حفظ الإعدادات</Text>
             </TouchableOpacity>
-          )}
+          ) : null}
         </View>
       )}
 
-      {/* Mode Toggle */}
-      <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16 }}>
+      <View style={styles.segmentRow}>
         <TouchableOpacity
           onPress={() => setMode('weekly')}
-          style={{
-            flex: 1,
-            paddingVertical: 12,
-            paddingHorizontal: 16,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: mode === 'weekly' ? '#b499f2' : '#ddd',
-            backgroundColor: mode === 'weekly' ? '#f0ecff' : '#fff',
-            alignItems: 'center',
-          }}
+          style={[styles.segment, mode === 'weekly' && styles.segmentActive]}
         >
-          <Text style={{ color: mode === 'weekly' ? '#b499f2' : '#333', fontWeight: mode === 'weekly' ? '600' : '400' }}>
-            أسبوعي
-          </Text>
+          <Text style={[styles.segmentText, mode === 'weekly' && styles.segmentTextActive]}>أسبوعي</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          onPress={() => setMode('specific-dates')}
-          style={{
-            flex: 1,
-            paddingVertical: 12,
-            paddingHorizontal: 16,
-            borderRadius: 12,
-            borderWidth: 1,
-            borderColor: mode === 'specific-dates' ? '#b499f2' : '#ddd',
-            backgroundColor: mode === 'specific-dates' ? '#f0ecff' : '#fff',
-            alignItems: 'center',
-          }}
+          onPress={() => setMode('vacations')}
+          style={[styles.segment, mode === 'vacations' && styles.segmentActive]}
         >
-          <Text style={{ color: mode === 'specific-dates' ? '#b499f2' : '#333', fontWeight: mode === 'specific-dates' ? '600' : '400' }}>
-            تواريخ محددة
-          </Text>
+          <Text style={[styles.segmentText, mode === 'vacations' && styles.segmentTextActive]}>الإجازات</Text>
         </TouchableOpacity>
       </View>
 
       {mode === 'weekly' ? (
-        <>
-          <Text style={{ marginBottom: 12, textAlign: 'right' }}>المنطقة الزمنية: {timezone}</Text>
+        <View style={styles.card}>
+          <Text style={styles.timezoneText}>المنطقة الزمنية: {timezone}</Text>
 
-          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginBottom: 12, justifyContent: 'flex-start' }}>
+          <View style={styles.dayChipsRow}>
             {DAYS.map((d) => (
               <TouchableOpacity
                 key={d}
                 onPress={() => setActiveDay(d)}
-                style={{
-                  paddingVertical: 8,
-                  paddingHorizontal: 12,
-                  borderRadius: 999,
-                  borderWidth: 1,
-                  borderColor: '#ddd',
-                  backgroundColor: activeDay === d ? '#eee' : '#fff',
-                }}
+                style={[styles.dayChip, activeDay === d && styles.dayChipActive]}
               >
-                <Text style={{ textAlign: 'right' }}>{DAY_LABELS[d]}</Text>
+                <Text style={[styles.dayChipText, activeDay === d && styles.dayChipTextActive]}>
+                  {DAY_LABELS[d]}
+                </Text>
               </TouchableOpacity>
             ))}
           </View>
 
-          <View style={{ gap: 12 }}>
+          <View style={styles.weeklyBlock}>
             <TouchableOpacity
               onPress={() => toggleDayOff(activeDay)}
-              style={{
-                padding: 12,
-                borderWidth: 1,
-                borderColor: (weekly[activeDay] || []).length === 0 ? '#d32f2f' : '#4caf50',
-                borderRadius: 12,
-                backgroundColor: (weekly[activeDay] || []).length === 0 ? '#ffebee' : '#e8f5e9',
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
+              style={[styles.dayOffToggle, !activeDayOff && styles.dayOffToggleActive]}
             >
-              <Text style={{ textAlign: 'right', color: (weekly[activeDay] || []).length === 0 ? '#d32f2f' : '#4caf50', fontWeight: '600' }}>
-                {(weekly[activeDay] || []).length === 0 ? 'يوم إجازة' : 'يوم عمل'}
+              <Text style={[styles.dayOffTitle, activeDayOff && styles.dayOffTitleMuted]}>
+                {activeDayOff ? 'يوم إجازة' : 'يوم عمل'}
               </Text>
-              <Text style={{ fontSize: 12, color: '#666' }}>
-                اضغطي للتبديل
-              </Text>
+              <Text style={styles.dayOffHint}>اضغطي للتبديل</Text>
             </TouchableOpacity>
 
             {(weekly[activeDay] || []).map((r, idx) => (
-              <View key={idx} style={{ borderWidth: 1, borderColor: '#eee', borderRadius: 12, padding: 12 }}>
-                <Text style={{ textAlign: 'right' }}>فترة {idx + 1}</Text>
-                <View style={{ flexDirection: 'row', gap: 12, marginTop: 8, alignItems: 'center', justifyContent: 'flex-start' }}>
-                  <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                    <Text style={{ textAlign: 'right' }}>البدء</Text>
-                    <DateTimePicker
-                      mode="time"
-                      value={fromMinutes(r.startMins)}
-                      onChange={(_, d) => d && updateInterval(activeDay, idx, 'startMins', d)}
-                    />
+              <View key={idx} style={styles.intervalCard}>
+                <Text style={styles.intervalLabel}>فترة {idx + 1}</Text>
+                <View style={styles.intervalRow}>
+                  <View style={styles.intervalCol}>
+                    <Text style={styles.intervalColLabel}>البدء</Text>
+                    <View style={styles.pickerWrap}>
+                      <DateTimePicker
+                        mode="time"
+                        value={fromMinutes(r.startMins)}
+                        onChange={(_, d) => d && updateInterval(activeDay, idx, 'startMins', d)}
+                      />
+                    </View>
                   </View>
-                  <View style={{ flex: 1, alignItems: 'flex-end' }}>
-                    <Text style={{ textAlign: 'right' }}>النهاية</Text>
-                    <DateTimePicker
-                      mode="time"
-                      value={fromMinutes(r.endMins)}
-                      onChange={(_, d) => d && updateInterval(activeDay, idx, 'endMins', d)}
-                    />
+                  <View style={styles.intervalCol}>
+                    <Text style={styles.intervalColLabel}>النهاية</Text>
+                    <View style={styles.pickerWrap}>
+                      <DateTimePicker
+                        mode="time"
+                        value={fromMinutes(r.endMins)}
+                        onChange={(_, d) => d && updateInterval(activeDay, idx, 'endMins', d)}
+                      />
+                    </View>
                   </View>
-                  <TouchableOpacity onPress={() => removeInterval(activeDay, idx)}>
-                    <Text>🗑️</Text>
+                  <TouchableOpacity
+                    onPress={() => removeInterval(activeDay, idx)}
+                    style={styles.iconBtn}
+                    accessibilityLabel="حذف الفترة"
+                  >
+                    <Ionicons name="trash-outline" size={20} color={DS.textSecondary} />
                   </TouchableOpacity>
                 </View>
               </View>
@@ -853,137 +668,75 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
             {(weekly[activeDay] || []).length > 0 && (
               <TouchableOpacity
                 onPress={() => addInterval(activeDay)}
-                style={{ padding: 12, borderWidth: 1, borderColor: '#ddd', borderRadius: 12, alignItems: 'center', alignSelf: 'flex-end' }}
+                style={[styles.outlineBtn, styles.outlineBtnAlignEnd]}
               >
-                <Text style={{ textAlign: 'right' }}>+ إضافة فترة</Text>
+                <Text style={styles.secondaryBtnText}>+ إضافة فترة</Text>
               </TouchableOpacity>
             )}
 
-            <View style={{ flexDirection: 'row', gap: 12, marginTop: 8, justifyContent: 'flex-end' }}>
-              <TouchableOpacity
-                onPress={() => copyToAllDays(activeDay)}
-                style={{ padding: 12, borderWidth: 1, borderColor: '#ddd', borderRadius: 12 }}
-              >
-                <Text style={{ textAlign: 'right' }}>نسخ إلى جميع الأيام</Text>
+            <View style={styles.actionRow}>
+              <TouchableOpacity onPress={() => copyToAllDays(activeDay)} style={styles.outlineBtn}>
+                <Text style={styles.secondaryBtnText}>نسخ إلى جميع الأيام</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={onSaveTemplate} style={{ padding: 12, backgroundColor: '#000', borderRadius: 12 }}>
-                <Text style={{ color: '#fff', textAlign: 'right' }}>حفظ</Text>
+              <TouchableOpacity onPress={onSaveTemplate} style={styles.primaryBtn}>
+                <Text style={styles.primaryBtnText}>حفظ</Text>
               </TouchableOpacity>
             </View>
           </View>
-        </>
+        </View>
       ) : (
-        <>
-          {/* Range Selection */}
-          <View style={{ marginBottom: 16, gap: 8 }}>
-            <TouchableOpacity
-              onPress={() => setShowRangePicker(true)}
-              style={{
-                padding: 12,
-                borderWidth: 1,
-                borderColor: '#ddd',
-                borderRadius: 12,
-                backgroundColor: '#fff',
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <Text style={{ textAlign: 'right', color: '#333' }}>
+        <View style={styles.card}>
+          <View style={{ gap: 8, marginBottom: 8 }}>
+            <TouchableOpacity onPress={() => setShowRangePicker(true)} style={styles.fieldBtn}>
+              <Text style={styles.fieldBtnText}>
                 {rangeStart && rangeEnd
                   ? `${format(rangeStart, 'yyyy-MM-dd')} - ${format(rangeEnd, 'yyyy-MM-dd')}`
                   : 'اختر فترة (من تاريخ إلى تاريخ)'}
               </Text>
-              <Ionicons name="calendar-outline" size={20} color="#666" />
+              <Ionicons name="calendar-outline" size={20} color={DS.textSecondary} />
             </TouchableOpacity>
-            {rangeStart && rangeEnd && (
-              <TouchableOpacity
-                onPress={applyRangeSelection}
-                style={{
-                  padding: 12,
-                  backgroundColor: '#b499f2',
-                  borderRadius: 12,
-                  alignItems: 'center',
-                }}
-              >
-                <Text style={{ color: '#fff', fontWeight: '600' }}>تطبيق على الفترة</Text>
+            {rangeStart && rangeEnd ? (
+              <TouchableOpacity onPress={applyRangeSelection} style={styles.primaryBtn}>
+                <Text style={styles.primaryBtnText}>تطبيق على الفترة</Text>
               </TouchableOpacity>
-            )}
+            ) : null}
           </View>
 
-          {/* Calendar */}
           {renderCalendar()}
 
-          {/* Selected Dates List */}
-          <View style={{ marginTop: 24 }}>
-            <Text style={{ fontSize: 16, fontWeight: '600', marginBottom: 12, textAlign: 'right' }}>
-              التواريخ المحددة ({selectedDates.size})
-            </Text>
-            {Array.from(selectedDates).sort().map((date) => {
-              const override = dateOverrides.get(date);
+          <Text style={styles.hintText}>
+            اضغطي على اليوم في التقويم لتحديده إجازة أو إلغائها، ثم احفظي.
+          </Text>
+
+          <Text style={styles.vacationListTitle}>أيام الإجازة ({vacationDates.size})</Text>
+          {Array.from(vacationDates)
+            .sort()
+            .map((date) => {
               const dateObj = new Date(date + 'T00:00:00');
               return (
-                <View
-                  key={date}
-                  style={{
-                    borderWidth: 1,
-                    borderColor: '#eee',
-                    borderRadius: 12,
-                    padding: 12,
-                    marginBottom: 8,
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                  }}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ textAlign: 'right', fontWeight: '600', marginBottom: 4 }}>
-                      {format(dateObj, 'EEEE، d MMMM yyyy', { locale: ar })}
-                    </Text>
-                    {override && override.slots ? (
-                      <Text style={{ textAlign: 'right', color: '#666', fontSize: 12 }}>
-                        {override.slots.map((slot, idx) => (
-                          <Text key={idx}>
-                            {format(fromMinutes(slot.startMins), 'HH:mm')} - {format(fromMinutes(slot.endMins), 'HH:mm')}
-                            {idx < override.slots!.length - 1 ? '، ' : ''}
-                          </Text>
-                        ))}
-                      </Text>
-                    ) : (
-                      <Text style={{ textAlign: 'right', color: '#999', fontSize: 12 }}>لم يتم تحديد ساعات العمل</Text>
-                    )}
-                  </View>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <TouchableOpacity
-                      onPress={() => openDateEditor(date)}
-                      style={{
-                        padding: 8,
-                        backgroundColor: '#f0ecff',
-                        borderRadius: 8,
-                      }}
-                    >
-                      <Ionicons name="create-outline" size={20} color="#b499f2" />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => deleteDateOverride(date)}
-                      style={{
-                        padding: 8,
-                        backgroundColor: '#ffebee',
-                        borderRadius: 8,
-                      }}
-                    >
-                      <Ionicons name="trash-outline" size={20} color="#d32f2f" />
-                    </TouchableOpacity>
-                  </View>
+                <View key={date} style={styles.vacationItem}>
+                  <Text style={styles.vacationItemText}>
+                    {format(dateObj, 'EEEE، d MMMM yyyy', { locale: ar })}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => removeVacationDate(date)}
+                    style={styles.iconBtn}
+                    accessibilityLabel="حذف الإجازة"
+                  >
+                    <Ionicons name="trash-outline" size={20} color={DS.textSecondary} />
+                  </TouchableOpacity>
                 </View>
               );
             })}
-            {selectedDates.size === 0 && (
-              <Text style={{ textAlign: 'center', color: '#999', padding: 20 }}>
-                لم يتم اختيار أي تواريخ بعد
-              </Text>
-            )}
-          </View>
+          {vacationDates.size === 0 ? (
+            <Text style={styles.emptyText}>لا توجد إجازات محددة</Text>
+          ) : null}
+          <TouchableOpacity
+            onPress={onSaveOffPeriods}
+            style={[styles.primaryBtn, { marginTop: 16 }]}
+          >
+            <Text style={styles.primaryBtnText}>حفظ الإجازات</Text>
+          </TouchableOpacity>
 
           {/* Range Picker Modal */}
           <Modal
@@ -997,11 +750,11 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
                 <View style={styles.modalHeader}>
                   <Text style={styles.modalTitle}>اختر فترة</Text>
                   <TouchableOpacity onPress={() => setShowRangePicker(false)}>
-                    <Ionicons name="close" size={24} color="#333" />
+                    <Ionicons name="close" size={24} color={DS.textPrimary} />
                   </TouchableOpacity>
                 </View>
                 <View style={styles.rangePickerContainer}>
-                  <View>
+                  <View style={styles.pickerWrap}>
                     <Text style={styles.rangeLabel}>من تاريخ:</Text>
                     <DateTimePicker
                       mode="date"
@@ -1009,7 +762,7 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
                       onChange={(_, date) => date && setRangeStart(date)}
                     />
                   </View>
-                  <View>
+                  <View style={styles.pickerWrap}>
                     <Text style={styles.rangeLabel}>إلى تاريخ:</Text>
                     <DateTimePicker
                       mode="date"
@@ -1025,140 +778,22 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
                       setRangeEnd(null);
                       setShowRangePicker(false);
                     }}
-                    style={[styles.modalButton, { backgroundColor: '#f0f0f0' }]}
+                    style={[styles.modalButton, styles.modalButtonCancel]}
                   >
-                    <Text style={{ color: '#333' }}>إلغاء</Text>
+                    <Text style={styles.modalButtonCancelText}>إلغاء</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     onPress={applyRangeSelection}
-                    style={[styles.modalButton, { backgroundColor: '#b499f2' }]}
+                    style={[styles.modalButton, styles.modalButtonConfirm]}
                     disabled={!rangeStart || !rangeEnd}
                   >
-                    <Text style={{ color: '#fff', fontWeight: '600' }}>تطبيق</Text>
+                    <Text style={styles.modalButtonConfirmText}>تطبيق</Text>
                   </TouchableOpacity>
                 </View>
               </View>
             </View>
           </Modal>
-
-          {/* Date Editor Modal */}
-          <Modal
-            visible={editingDate !== null}
-            transparent={true}
-            animationType="slide"
-            onRequestClose={() => {
-              // إذا كان التاريخ جديد (ليس له override مسبق)، أزلّه من القائمة المحددة
-              if (editingDate && !editingDateHadOverride) {
-                const newSelected = new Set(selectedDates);
-                newSelected.delete(editingDate);
-                setSelectedDates(newSelected);
-              }
-              setEditingDate(null);
-            }}
-          >
-            <View style={styles.modalOverlay}>
-              <View style={[styles.modalContent, { maxHeight: '80%' }]}>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>
-                    {editingDate ? format(new Date(editingDate + 'T00:00:00'), 'EEEE، d MMMM yyyy', { locale: ar }) : ''}
-                  </Text>
-                  <TouchableOpacity onPress={() => {
-                    // إذا كان التاريخ جديد (ليس له override مسبق)، أزلّه من القائمة المحددة
-                    if (editingDate && !editingDateHadOverride) {
-                      const newSelected = new Set(selectedDates);
-                      newSelected.delete(editingDate);
-                      setSelectedDates(newSelected);
-                    }
-                    setEditingDate(null);
-                  }}>
-                    <Ionicons name="close" size={24} color="#333" />
-                  </TouchableOpacity>
-                </View>
-                <ScrollView style={{ maxHeight: 400 }}>
-                  <View style={{ gap: 12 }}>
-                    {editingSlots.map((slot, idx) => (
-                      <View key={idx} style={{ borderWidth: 1, borderColor: '#eee', borderRadius: 12, padding: 12 }}>
-                        <Text style={{ textAlign: 'right', marginBottom: 8 }}>فترة {idx + 1}</Text>
-                        <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center' }}>
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ textAlign: 'right', marginBottom: 4 }}>البدء</Text>
-                            <DateTimePicker
-                              mode="time"
-                              value={fromMinutes(slot.startMins)}
-                              onChange={(_, d) => d && updateEditingSlot(idx, 'startMins', d)}
-                            />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text style={{ textAlign: 'right', marginBottom: 4 }}>النهاية</Text>
-                            <DateTimePicker
-                              mode="time"
-                              value={fromMinutes(slot.endMins)}
-                              onChange={(_, d) => d && updateEditingSlot(idx, 'endMins', d)}
-                            />
-                          </View>
-                          <TouchableOpacity onPress={() => removeEditingSlot(idx)}>
-                            <Ionicons name="trash-outline" size={20} color="#d32f2f" />
-                          </TouchableOpacity>
-                        </View>
-                      </View>
-                    ))}
-                    <TouchableOpacity
-                      onPress={addSlotToEditing}
-                      style={{
-                        padding: 12,
-                        borderWidth: 1,
-                        borderColor: '#ddd',
-                        borderRadius: 12,
-                        alignItems: 'center',
-                      }}
-                    >
-                      <Text style={{ textAlign: 'right' }}>+ إضافة فترة</Text>
-                    </TouchableOpacity>
-                  </View>
-                </ScrollView>
-                {selectedDates.size > 1 && (
-                  <TouchableOpacity
-                    onPress={() => editingDate && saveDateOverride(editingDate, true)}
-                    style={{
-                      padding: 12,
-                      backgroundColor: '#e8f5e9',
-                      borderRadius: 12,
-                      alignItems: 'center',
-                      marginBottom: 12,
-                    }}
-                  >
-                    <Text style={{ color: '#2e7d32', fontWeight: '600' }}>
-                      تطبيق على جميع التواريخ المحددة ({selectedDates.size} تاريخ)
-                    </Text>
-                  </TouchableOpacity>
-                )}
-                <View style={styles.modalActions}>
-                  <TouchableOpacity
-                    onPress={() => {
-                      // إذا كان التاريخ جديد (ليس له override مسبق)، أزلّه من القائمة المحددة
-                      if (editingDate && !editingDateHadOverride) {
-                        const newSelected = new Set(selectedDates);
-                        newSelected.delete(editingDate);
-                        setSelectedDates(newSelected);
-                      }
-                      setEditingDate(null);
-                    }}
-                    style={[styles.modalButton, { backgroundColor: '#f0f0f0' }]}
-                  >
-                    <Text style={{ color: '#333' }}>إلغاء</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    onPress={() => editingDate && saveDateOverride(editingDate)}
-                    style={[styles.modalButton, { backgroundColor: '#b499f2' }]}
-                  >
-                    <Text style={{ color: '#fff', fontWeight: '600' }}>حفظ</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          </Modal>
-
-        </>
+        </View>
       )}
     </ScrollView>
 
@@ -1177,10 +812,10 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>اختر التاريخ القصوى</Text>
             <TouchableOpacity onPress={() => setShowMaxBookingDatePicker(false)}>
-              <Ionicons name="close" size={24} color="#333" />
+              <Ionicons name="close" size={24} color={DS.textPrimary} />
             </TouchableOpacity>
           </View>
-          <View style={styles.rangePickerContainer}>
+          <View style={[styles.rangePickerContainer, styles.pickerWrap]}>
             <DateTimePicker
               mode="date"
               display={Platform.OS === 'ios' ? 'spinner' : 'default'}
@@ -1200,15 +835,15 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
             <View style={styles.modalActions}>
               <TouchableOpacity
                 onPress={() => setShowMaxBookingDatePicker(false)}
-                style={[styles.modalButton, { backgroundColor: '#f0f0f0' }]}
+                style={[styles.modalButton, styles.modalButtonCancel]}
               >
-                <Text style={{ color: '#333' }}>إلغاء</Text>
+                <Text style={styles.modalButtonCancelText}>إلغاء</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => setShowMaxBookingDatePicker(false)}
-                style={[styles.modalButton, { backgroundColor: '#b499f2' }]}
+                style={[styles.modalButton, styles.modalButtonConfirm]}
               >
-                <Text style={{ color: '#fff', fontWeight: '600' }}>تأكيد</Text>
+                <Text style={styles.modalButtonConfirmText}>تأكيد</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -1223,11 +858,385 @@ export default function WorkingHoursView({ employeeId: initialEmployeeId }: { em
 }
 
 const styles = StyleSheet.create({
-  calendarContainer: {
+  screenScroll: {
+    flex: 1,
+    backgroundColor: '#ffffff',
+  },
+  screen: {
+    padding: 16,
+    paddingBottom: 32,
+    backgroundColor: '#ffffff',
+    alignItems: 'stretch',
+  },
+  screenTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    marginBottom: 16,
+    alignSelf: 'stretch',
+    color: '#241b49',
+    ...Rtl.headerText,
+  },
+  section: {
+    marginBottom: 16,
+  },
+  sectionLabel: {
+    fontSize: 14,
+    fontWeight: '500',
+    marginBottom: 8,
+    alignSelf: 'stretch',
+    color: DS.textPrimary,
+    ...Rtl.text,
+  },
+  card: {
     backgroundColor: '#fff',
-    borderRadius: 12,
+    borderRadius: 16,
     padding: 16,
     marginBottom: 16,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 1,
+  },
+  cardTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    marginBottom: 8,
+    alignSelf: 'stretch',
+    color: DS.textPrimary,
+    ...Rtl.text,
+  },
+  cardHint: {
+    fontSize: 12,
+    color: DS.textSecondary,
+    marginBottom: 16,
+    lineHeight: 18,
+    alignSelf: 'stretch',
+    ...Rtl.text,
+  },
+  selectWrap: {
+    position: 'relative',
+  },
+  selectTrigger: {
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: CHIP_IDLE_BORDER,
+    backgroundColor: '#fff',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  selectTriggerMuted: {
+    backgroundColor: CHIP_IDLE_BG,
+  },
+  selectTriggerText: {
+    flex: 1,
+    color: DS.textPrimary,
+    fontSize: 16,
+    ...Rtl.text,
+  },
+  dropdown: {
+    position: 'absolute',
+    top: '100%',
+    right: 0,
+    left: 0,
+    marginTop: 4,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    maxHeight: 200,
+    zIndex: 1000,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 5,
+  },
+  dropdownItem: {
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: CARD_BORDER,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#fff',
+  },
+  dropdownItemSelected: {
+    backgroundColor: SUBTLE_FILL,
+  },
+  dropdownItemText: {
+    flex: 1,
+    color: DS.textPrimary,
+    fontWeight: '400',
+    fontSize: 16,
+    ...Rtl.text,
+  },
+  dropdownItemTextSelected: {
+    color: ACCENT,
+    fontWeight: '600',
+  },
+  backdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 999,
+  },
+  segmentRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 16,
+  },
+  segment: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: CHIP_IDLE_BORDER,
+    backgroundColor: '#fff',
+    alignItems: 'flex-end',
+  },
+  segmentActive: {
+    backgroundColor: ACCENT,
+    borderColor: ACCENT,
+  },
+  segmentText: {
+    color: '#463a8d',
+    fontWeight: '500',
+    fontSize: 14,
+    alignSelf: 'stretch',
+    ...Rtl.text,
+  },
+  segmentTextActive: {
+    color: '#fff',
+    fontWeight: '600',
+    alignSelf: 'stretch',
+    ...Rtl.text,
+  },
+  timezoneText: {
+    marginBottom: 12,
+    alignSelf: 'stretch',
+    color: DS.textSecondary,
+    fontSize: 13,
+    ...Rtl.text,
+  },
+  dayChipsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    flexWrap: 'wrap',
+    marginBottom: 12,
+    justifyContent: 'flex-start',
+    alignItems: 'flex-start',
+  },
+  dayChip: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: CHIP_IDLE_BORDER,
+    backgroundColor: CHIP_IDLE_BG,
+  },
+  dayChipActive: {
+    backgroundColor: ACCENT,
+    borderColor: ACCENT,
+  },
+  dayChipText: {
+    color: '#463a8d',
+    fontSize: 13,
+    ...Rtl.text,
+  },
+  dayChipTextActive: {
+    color: '#fff',
+    fontWeight: '600',
+    ...Rtl.text,
+  },
+  dayOffToggle: {
+    padding: 12,
+    borderWidth: 1,
+    borderRadius: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderColor: CARD_BORDER,
+    backgroundColor: '#f7f5fb',
+  },
+  dayOffToggleActive: {
+    borderColor: SUBTLE_BORDER,
+    backgroundColor: SUBTLE_FILL,
+  },
+  dayOffTitle: {
+    flex: 1,
+    color: DS.textPrimary,
+    fontWeight: '600',
+    ...Rtl.text,
+  },
+  dayOffTitleMuted: {
+    color: DS.textSecondary,
+  },
+  dayOffHint: {
+    fontSize: 12,
+    color: DS.textTertiary,
+    ...Rtl.text,
+  },
+  weeklyBlock: {
+    gap: 12,
+  },
+  intervalCard: {
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    borderRadius: 12,
+    padding: 12,
+    backgroundColor: '#fff',
+  },
+  intervalLabel: {
+    alignSelf: 'stretch',
+    color: DS.textPrimary,
+    fontWeight: '600',
+    marginBottom: 4,
+    ...Rtl.text,
+  },
+  intervalRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 8,
+    alignItems: 'flex-end',
+    justifyContent: 'flex-start',
+    alignSelf: 'stretch',
+  },
+  intervalCol: {
+    flex: 1,
+    alignItems: 'flex-end',
+    alignSelf: 'stretch',
+  },
+  intervalColLabel: {
+    alignSelf: 'stretch',
+    color: DS.textSecondary,
+    fontSize: 13,
+    marginBottom: 4,
+    ...Rtl.text,
+  },
+  pickerWrap: {
+    alignSelf: 'stretch',
+    alignItems: 'flex-end',
+    width: '100%',
+  },
+  iconBtn: {
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: CHIP_IDLE_BG,
+    borderWidth: 1,
+    borderColor: CHIP_IDLE_BORDER,
+  },
+  outlineBtn: {
+    padding: 12,
+    borderWidth: 1,
+    borderColor: CHIP_IDLE_BORDER,
+    borderRadius: 12,
+    alignItems: 'flex-end',
+    alignSelf: 'stretch',
+    backgroundColor: '#fff',
+  },
+  outlineBtnAlignEnd: {
+    alignSelf: 'stretch',
+  },
+  actionRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 8,
+    justifyContent: 'flex-start',
+    alignSelf: 'stretch',
+  },
+  primaryBtn: {
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    backgroundColor: ACCENT,
+    alignItems: 'flex-end',
+    alignSelf: 'stretch',
+  },
+  primaryBtnText: {
+    color: '#fff',
+    fontWeight: '600',
+    fontSize: 15,
+    alignSelf: 'stretch',
+    ...Rtl.text,
+  },
+  secondaryBtnText: {
+    color: DS.textPrimary,
+    fontSize: 14,
+    alignSelf: 'stretch',
+    ...Rtl.text,
+  },
+  fieldBtn: {
+    padding: 12,
+    borderWidth: 1,
+    borderColor: CHIP_IDLE_BORDER,
+    borderRadius: 12,
+    backgroundColor: '#fff',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  fieldBtnText: {
+    color: DS.textPrimary,
+    flex: 1,
+    ...Rtl.text,
+  },
+  hintText: {
+    marginTop: 12,
+    marginBottom: 8,
+    color: DS.textSecondary,
+    fontSize: 13,
+    lineHeight: 18,
+    alignSelf: 'stretch',
+    ...Rtl.text,
+  },
+  vacationListTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    marginBottom: 12,
+    alignSelf: 'stretch',
+    color: DS.textPrimary,
+    ...Rtl.text,
+  },
+  vacationItem: {
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#fff',
+  },
+  vacationItemText: {
+    fontWeight: '500',
+    flex: 1,
+    color: DS.textPrimary,
+    ...Rtl.text,
+  },
+  emptyText: {
+    color: DS.textTertiary,
+    padding: 20,
+    alignSelf: 'stretch',
+    ...Rtl.text,
+  },
+  calendarContainer: {
+    backgroundColor: '#fff',
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
   },
   calendarHeader: {
     flexDirection: 'row',
@@ -1238,7 +1247,9 @@ const styles = StyleSheet.create({
   calendarMonthText: {
     fontSize: 18,
     fontWeight: '600',
-    color: '#333',
+    color: DS.textPrimary,
+    flex: 1,
+    ...Rtl.text,
   },
   weekdayRow: {
     flexDirection: 'row',
@@ -1252,7 +1263,7 @@ const styles = StyleSheet.create({
   weekdayLabel: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#666',
+    color: DS.textSecondary,
   },
   calendarGrid: {
     flexDirection: 'row',
@@ -1268,29 +1279,32 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   calendarDayOtherMonth: {
-    opacity: 0.3,
+    opacity: 0.35,
   },
   calendarDaySelected: {
-    backgroundColor: '#f0ecff',
-    borderWidth: 2,
-    borderColor: '#b499f2',
+    backgroundColor: SUBTLE_FILL,
+    borderWidth: 1,
+    borderColor: ACCENT,
   },
   calendarDayToday: {
-    backgroundColor: '#fff3cd',
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
+    backgroundColor: CHIP_IDLE_BG,
   },
   calendarDayText: {
     fontSize: 14,
-    color: '#333',
+    color: DS.textPrimary,
+    ...Rtl.textCenter,
   },
   calendarDayTextOtherMonth: {
-    color: '#999',
+    color: DS.textTertiary,
   },
   calendarDayTextSelected: {
-    color: '#b499f2',
+    color: ACCENT,
     fontWeight: '600',
   },
   calendarDayTextToday: {
-    color: '#856404',
+    color: DS.textPrimary,
     fontWeight: '600',
   },
   overrideIndicator: {
@@ -1299,7 +1313,7 @@ const styles = StyleSheet.create({
     width: 4,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#b499f2',
+    backgroundColor: ACCENT,
   },
   modalOverlay: {
     flex: 1,
@@ -1313,6 +1327,8 @@ const styles = StyleSheet.create({
     padding: 20,
     width: '90%',
     maxWidth: 400,
+    borderWidth: 1,
+    borderColor: CARD_BORDER,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1323,28 +1339,51 @@ const styles = StyleSheet.create({
   modalTitle: {
     fontSize: 18,
     fontWeight: '600',
-    color: '#333',
+    color: DS.textPrimary,
+    flex: 1,
+    ...Rtl.text,
   },
   rangePickerContainer: {
     gap: 16,
     marginBottom: 20,
+    alignSelf: 'stretch',
   },
   rangeLabel: {
     fontSize: 14,
     fontWeight: '500',
     marginBottom: 8,
-    textAlign: 'right',
-    color: '#333',
+    alignSelf: 'stretch',
+    color: DS.textPrimary,
+    ...Rtl.text,
   },
   modalActions: {
     flexDirection: 'row',
     gap: 12,
     marginTop: 20,
+    alignSelf: 'stretch',
+    justifyContent: 'flex-start',
   },
   modalButton: {
     flex: 1,
     paddingVertical: 12,
     borderRadius: 12,
-    alignItems: 'center',
+    alignItems: 'flex-end',
+  },
+  modalButtonCancel: {
+    backgroundColor: CHIP_IDLE_BG,
+  },
+  modalButtonConfirm: {
+    backgroundColor: ACCENT,
+  },
+  modalButtonCancelText: {
+    color: DS.textPrimary,
+    alignSelf: 'stretch',
+    ...Rtl.text,
+  },
+  modalButtonConfirmText: {
+    color: '#fff',
+    fontWeight: '600',
+    alignSelf: 'stretch',
+    ...Rtl.text,
   },
 });

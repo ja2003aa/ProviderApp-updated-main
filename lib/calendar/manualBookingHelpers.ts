@@ -147,6 +147,25 @@ function isCancelledStatus(s?: string): boolean {
   return s === "cancelled_by_user" || s === "cancelled_by_provider";
 }
 
+/** Earliest booking that has not ended yet (excludes cancelled). */
+export function getNextUpcomingBooking<T extends BookingLike>(
+  appointments: T[]
+): T | null {
+  const now = Date.now();
+  const upcoming = appointments.filter((apt) => {
+    if (!apt?.start) return false;
+    if (isCancelledStatus(apt.bookingStatus)) return false;
+    const endMs = apt.end
+      ? new Date(apt.end).getTime()
+      : new Date(apt.start).getTime();
+    return endMs > now;
+  });
+  upcoming.sort(
+    (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime()
+  );
+  return upcoming[0] ?? null;
+}
+
 function sameLocalDay(a: Date, b: Date): boolean {
   return (
     a.getFullYear() === b.getFullYear() &&

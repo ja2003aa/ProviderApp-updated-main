@@ -141,6 +141,51 @@ function clientDocToProfile(docId: string, docData: ClientDocument): ClientProfi
   } as ClientProfile & { userId?: string | null; source?: 'manual' | 'registered'; stylistId?: string };
 }
 
+const CANCELLED_BOOKING_STATUSES = new Set([
+  'cancelled_by_user',
+  'cancelled_by_provider',
+]);
+
+/** Provider manual bookings store `clients/{stylistId_phone}` in userId — not app users. */
+function isProviderManualBookingUserId(userId: string, stylistId: string): boolean {
+  return userId.startsWith(`${stylistId}_`);
+}
+
+function applyClientListFilters(
+  clients: ClientProfile[],
+  queryParams: ClientListQuery
+): ClientProfile[] {
+  const { query: search = '', tag = 'all' } = queryParams;
+  const normalized = search.trim().toLowerCase();
+  let results = clients;
+
+  if (normalized.length > 0) {
+    results = results.filter((client) => {
+      const haystack = [
+        client.name,
+        client.phone,
+        client.city ?? '',
+        client.district ?? '',
+        client.tags.join(' '),
+        client.notes.map((n) => n.content).join(' '),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(normalized);
+    });
+  }
+
+  if (tag !== 'all') {
+    if (tag === 'new' || tag === 'active' || tag === 'at_risk' || tag === 'dormant') {
+      // lifecycle filter not implemented for Firestore list yet
+    } else {
+      results = results.filter((client) => client.tags.includes(tag));
+    }
+  }
+
+  return results;
+}
+
 /**
  * Clients API using Firestore
  */
@@ -194,44 +239,95 @@ export const clientsFirebaseApi = {
         clients.push(clientDocToProfile(docSnap.id, data));
       });
 
-      // Sort by nameSnapshot / name in memory
       clients.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
-
-      // Apply search filter in memory
-      const { query: search = '', tag = 'all' } = queryParams;
-      const normalized = search.trim().toLowerCase();
-
-      if (normalized.length > 0) {
-        clients = clients.filter((client) => {
-          const haystack = [
-            client.name,
-            client.phone,
-            client.city ?? '',
-            client.district ?? '',
-            client.tags.join(' '),
-            client.notes.map((n) => n.content).join(' '),
-          ]
-            .join(' ')
-            .toLowerCase();
-          return haystack.includes(normalized);
-        });
-      }
-
-      // Filter by tag
-      if (tag !== 'all') {
-        if (tag === 'new' || tag === 'active' || tag === 'at_risk' || tag === 'dormant') {
-          // Filter by lifecycle stage (would need to compute this)
-          // For now, skip this filter or compute it
-        } else {
-          clients = clients.filter((client) => client.tags.includes(tag));
-        }
-      }
-
-      return clients;
+      return applyClientListFilters(clients, queryParams);
     } catch (error) {
       console.error('Error listing clients:', error);
       throw error;
     }
+  },
+
+  /**
+   * List clients who booked via the customer app (Firestore `bookings.userId` = auth uid).
+   * Excludes provider manual bookings and demo/manual `clients` rows without app bookings.
+   */
+  async listClientsFromClientAppBookings(
+    stylistId: string,
+    queryParams: ClientListQuery = {}
+  ): Promise<ClientProfile[]> {
+    if (!stylistId) {
+      throw new Error('stylistId is required');
+    }
+
+    const bookingsRef = collection(db, 'bookings');
+    const snapshot = await getDocs(
+      query(bookingsRef, where('stylistId', '==', stylistId))
+    );
+
+    const userIds = new Set<string>();
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as {
+        userId?: string;
+        bookingStatus?: string;
+      };
+      const uid = (data.userId || '').trim();
+      if (!uid || isProviderManualBookingUserId(uid, stylistId)) {
+        return;
+      }
+      if (data.bookingStatus && CANCELLED_BOOKING_STATUSES.has(data.bookingStatus)) {
+        return;
+      }
+      userIds.add(uid);
+    });
+
+    console.log(
+      '👤 listClientsFromClientAppBookings():',
+      userIds.size,
+      'unique app users for stylistId',
+      stylistId
+    );
+
+    const profiles: ClientProfile[] = [];
+
+    for (const userId of userIds) {
+      try {
+        const userRef = doc(db, 'users', userId);
+        const userSnap = await getDoc(userRef);
+        if (!userSnap.exists()) {
+          console.warn('⚠️ Booking userId not in users collection:', userId);
+          continue;
+        }
+        const userData = userSnap.data();
+        const phone = String(userData.phone || userData.phoneNumber || '').trim();
+        if (!phone) {
+          console.warn('⚠️ App user missing phone:', userId);
+          continue;
+        }
+
+        const profile = await this.upsertClient(
+          stylistId,
+          phone,
+          {
+            name:
+              userData.name ||
+              userData.displayName ||
+              'عميلة',
+            phone,
+            email: userData.email || null,
+            city: userData.city || null,
+            district: userData.district || userData.area || null,
+          },
+          userId,
+          'registered'
+        );
+        profiles.push(profile);
+      } catch (err) {
+        console.warn('⚠️ Could not resolve client for booking user:', userId, err);
+      }
+    }
+
+    profiles.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
+    return applyClientListFilters(profiles, queryParams);
   },
 
   /**
@@ -335,7 +431,7 @@ export const clientsFirebaseApi = {
         preferences: clientData.preferences || existingData?.preferences || [],
         lastVisit: existingData?.lastVisit || null,
         visitHistory: existingData?.visitHistory || [],
-        upcomingAppointment: existingData?.upcomingAppointment || null,
+        upcomingAppointment: null,
         loyaltyPoints: existingData?.loyaltyPoints || 0,
         totalVisits: existingData?.totalVisits || 0,
         totalMoneySpent: existingData?.totalMoneySpent || 0,

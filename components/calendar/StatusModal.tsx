@@ -14,6 +14,13 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import type { CalendarEvent, BookingStatus } from '../../types/calendar';
 import { updateBookingStatus, updateBookingFinalPrice } from '../../lib/calendar/firebase';
+import {
+  BOOKING_CANCEL_FORBIDDEN_MESSAGE,
+  bookingStatusChangeLockedMessage,
+  isBookingCancellationLocked,
+  isBookingStatusChangeLocked,
+  isCancellationBookingStatus,
+} from '../../lib/calendar/bookingStatusGuards';
 import { usePermissions } from '../../hooks/usePermissions';
 
 export type StatusModalProps = {
@@ -75,6 +82,40 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   }
 
   const currentStatus = event.bookingStatus || 'confirmed';
+
+  if (isBookingStatusChangeLocked(currentStatus)) {
+    return (
+      <Modal visible={visible} transparent={true} animationType="slide" onRequestClose={onClose}>
+        <TouchableWithoutFeedback onPress={onClose}>
+          <View style={styles.overlay}>
+            <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
+              <View style={styles.content}>
+                <View style={styles.header}>
+                  <Text style={styles.title}>حالة الموعد</Text>
+                  <TouchableOpacity onPress={onClose}>
+                    <Ionicons name="close" size={24} color="#666" />
+                  </TouchableOpacity>
+                </View>
+                <View style={{ padding: 20 }}>
+                  <Text
+                    style={{
+                      textAlign: 'center',
+                      color: '#666',
+                      fontFamily: 'NotoNaskhArabic_500Medium',
+                      lineHeight: 22,
+                    }}
+                  >
+                    {bookingStatusChangeLockedMessage(currentStatus)}
+                  </Text>
+                </View>
+              </View>
+            </TouchableWithoutFeedback>
+          </View>
+        </TouchableWithoutFeedback>
+      </Modal>
+    );
+  }
+
   const isRangePriceBooking = event.priceTypeSnapshot === 'range';
   const isManualBooking =
     !event.orderFirestoreId &&
@@ -93,7 +134,8 @@ export const StatusModal: React.FC<StatusModalProps> = ({
   const isToday = !isPastDay && !isFutureDay;
   const isPastTime = appointmentEnd < now;
 
-  // Manual bookings: keep flow simple (completed or cancelled only).
+  const cancelLocked = isBookingCancellationLocked(currentStatus);
+
   const availableStatuses: { status: BookingStatus; label: string; icon: string; enabled: boolean; reason?: string }[] =
     isManualBooking
       ? [
@@ -107,16 +149,6 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             reason:
               currentStatus === 'cancelled_by_provider'
                 ? 'الحجز ملغي - لا يمكن تحويله إلى مكتمل'
-                : undefined,
-          },
-          {
-            status: 'cancelled_by_provider',
-            label: 'حذف الموعد',
-            icon: 'trash-outline',
-            enabled: currentStatus !== 'cancelled_by_provider',
-            reason:
-              currentStatus === 'cancelled_by_provider'
-                ? 'الحجز محذوف/ملغي بالفعل'
                 : undefined,
           },
         ]
@@ -182,13 +214,6 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                     ? 'الحجز ملغي'
                     : undefined),
           },
-          {
-            status: 'cancelled_by_provider',
-            label: 'إلغاء',
-            icon: 'ban',
-            enabled: isAdmin ? true : (currentStatus !== 'cancelled_by_provider'),
-            reason: isAdmin ? undefined : (currentStatus === 'cancelled_by_provider' ? 'الحجز ملغي بالفعل' : undefined),
-          },
         ];
 
   const handleStatusChange = async (statusOption: typeof availableStatuses[0]) => {
@@ -196,6 +221,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       if (statusOption.reason) {
         Alert.alert('غير متاح', statusOption.reason);
       }
+      return;
+    }
+
+    if (isCancellationBookingStatus(statusOption.status) && cancelLocked) {
+      Alert.alert('غير متاح', BOOKING_CANCEL_FORBIDDEN_MESSAGE);
       return;
     }
 
@@ -222,7 +252,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
                 Alert.alert('نجح', 'تم تحديث الحالة');
               } catch (error) {
                 console.error('Error updating status:', error);
-                Alert.alert('خطأ', 'فشل تحديث الحالة');
+                const message =
+                  error instanceof Error && error.message === BOOKING_CANCEL_FORBIDDEN_MESSAGE
+                    ? BOOKING_CANCEL_FORBIDDEN_MESSAGE
+                    : 'فشل تحديث الحالة';
+                Alert.alert('خطأ', message);
               }
             },
           },
@@ -241,7 +275,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         Alert.alert('نجح', `تم تحديث الحالة إلى "${statusOption.label}"`);
       } catch (error) {
         console.error('Error updating status:', error);
-        Alert.alert('خطأ', 'فشل تحديث الحالة');
+        const message =
+          error instanceof Error && error.message === BOOKING_CANCEL_FORBIDDEN_MESSAGE
+            ? BOOKING_CANCEL_FORBIDDEN_MESSAGE
+            : 'فشل تحديث الحالة';
+        Alert.alert('خطأ', message);
       }
     }
   };

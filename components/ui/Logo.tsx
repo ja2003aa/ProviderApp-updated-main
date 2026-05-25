@@ -12,12 +12,11 @@ interface LogoProps {
 
 export function Logo({ size = 32, color, showText = false, style }: LogoProps) {
   const logoColor = color || DesignSystem.colors.primary;
-  const strokeWidth = size / 20; // Proportional stroke width
+  const strokeWidth = size / 20;
 
   return (
     <View style={[styles.container, style]}>
       <Svg width={size} height={size} viewBox="0 0 100 100">
-        {/* Four-petal flower symbol */}
         <Path
           d="M 50 50 
           C 50 35, 35 25, 25 30
@@ -73,5 +72,3 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
 });
-
-

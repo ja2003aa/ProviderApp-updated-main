@@ -3,7 +3,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { TouchableOpacity, View } from 'react-native';
 import { usePermissions } from '../../hooks/usePermissions';
 import { ActivationGate } from '../../components/onboarding/ActivationGate';
-import { Logo } from '../../components/ui';
 import { DesignSystem } from '../../utils/designSystem';
 
 /**
@@ -26,6 +25,9 @@ export default function TabsLayout() {
           case 'home':
             iconName = 'home-outline';
             break;
+          case 'calendar':
+            iconName = 'calendar-outline';
+            break;
           case 'clients':
             iconName = 'people-outline';
             break;
@@ -42,12 +44,9 @@ export default function TabsLayout() {
           tabBarStyle: { backgroundColor: DesignSystem.colors.background },
           tabBarActiveTintColor: '#9884b4',
           tabBarInactiveTintColor: 'gray',
-          tabBarIcon: ({ color, size }) =>
-            route.name === 'calendar' ? (
-              <Logo size={Math.round(size * 1.2)} color={color} />
-            ) : (
-              <Ionicons name={iconName} size={size} color={color} />
-            ),
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name={iconName} size={size} color={color} />
+          ),
         };
       }}
     >

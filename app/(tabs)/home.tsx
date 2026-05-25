@@ -19,14 +19,19 @@ import {
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from "@expo-google-fonts/noto-naskh-arabic";
 import { Ionicons } from "@expo/vector-icons";
 import { router, useFocusEffect } from "expo-router";
-import { BarChart } from "react-native-chart-kit";
+import { WeeklyEarningsChart } from "../../components/home/WeeklyEarningsChart";
 import { providerFirebaseApi as providerApi } from "../../lib/provider/firebase-provider-api";
-import { homeApi } from "../../lib/home/mock";
+import {
+  getTodayEarnings,
+  getWeeklyEarnings,
+} from "../../lib/home/earnings-firebase";
 import { updateBookingStatus } from "../../lib/calendar/firebase";
 import { useBookings } from "../../lib/calendar/useBookings";
+import { getNextUpcomingBooking } from "../../lib/calendar/manualBookingHelpers";
 import type { BookingStatus } from "../../types/calendar";
 import { StatusModal } from "../../components/calendar/StatusModal";
 import { AppointmentCard } from "../../components/calendar/AppointmentCard";
+import { canOpenBookingStatusModal } from "../../lib/calendar/bookingStatusGuards";
 import type { ProviderProfile } from "../../lib/provider/types";
 import type { CalendarEvent } from "../../types/calendar";
 import { AppHeader } from "../../components/ui";
@@ -41,6 +46,8 @@ import { pickImage, uploadImage, validateImageSize, formatFileSize } from "../..
 import { doc, getDoc, updateDoc, collection, query, getDocs, orderBy } from "firebase/firestore";
 import { db } from "../../lib/firebase";
 import { getAllServices } from "../../lib/services/firebase-service";
+import { OrderClientReviewModal } from "../../components/reviews/OrderClientReviewModal";
+import { useProviderClientReviewPrompt } from "../../hooks/useProviderClientReviewPrompt";
 
 const ACCENT = DesignSystem.colors.primary;
 
@@ -95,7 +102,12 @@ export default function HomePage() {
 
   const [profile, setProfile] = useState<ProviderProfile | null>(null);
   const [employeeData, setEmployeeData] = useState<StylistTeamMember | null>(null);
-  const { todayEvents: todayAppointments, loading: todayAppointmentsLoading } = useBookings({ filterToday: true });
+  const {
+    todayEvents: todayAppointments,
+    events: allBookings,
+    loading: todayAppointmentsLoading,
+  } = useBookings({ filterToday: false });
+  const clientReview = useProviderClientReviewPrompt();
   const [todayEarnings, setTodayEarnings] = useState<{ today: number; yesterday: number } | null>(null);
   const [weeklyEarnings, setWeeklyEarnings] = useState<{ thisWeek: number[]; lastWeek: number[] } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -233,6 +245,7 @@ export default function HomePage() {
   const loadData = useCallback(async () => {
     // Don't load data if auth is still loading or user is not authenticated
     if (authLoading || !firebaseUser || !user) {
+      setLoading(false);
       return;
     }
 
@@ -262,8 +275,8 @@ export default function HomePage() {
         // Admin/expert: load full profile
         const [profileData, earnings, weekly] = await Promise.all([
           providerApi.getProfile(),
-          homeApi.getTodayEarnings(),
-          homeApi.getWeeklyEarnings(),
+          getTodayEarnings(),
+          getWeeklyEarnings(),
         ]);
         setProfile(profileData);
         setTodayEarnings(earnings);
@@ -732,14 +745,6 @@ export default function HomePage() {
         memberData.photo = editingPhoto;
       }
       
-      if (Object.keys(editingSchedule).length > 0) {
-        memberData.scheduleTemplate = editingSchedule;
-      }
-      
-      if (editingOffPeriods.length > 0) {
-        memberData.offPeriods = editingOffPeriods;
-      }
-      
       if (editingServiceTags.length > 0) {
         memberData.serviceTags = editingServiceTags;
       }
@@ -944,8 +949,13 @@ export default function HomePage() {
       // CRITICAL: Ensure updatedMember.employeeRole is "employee" (never admin)
       updatedMember.employeeRole = "employee";
       
-      // Update ONLY the found member at the specific index
-      updatedTeam[foundMemberIndex] = updatedMember;
+      // Merge so we don't drop fields; always persist schedule + off periods explicitly
+      const mergedMember: StylistTeamMember = {
+        ...foundMember,
+        ...updatedMember,
+      };
+
+      updatedTeam[foundMemberIndex] = mergedMember;
       
       // CRITICAL SAFETY CHECK: Verify all admin members are still intact
       const adminMembersAfter = updatedTeam
@@ -1098,12 +1108,7 @@ export default function HomePage() {
   const weeklyDelta = thisWeekTotal - lastWeekTotal;
   const nextAppointment = todayAppointmentsLoading
     ? null
-    : [...todayAppointments]
-        .filter((apt: any) => apt?.start)
-        .sort(
-          (a: any, b: any) =>
-            new Date(a.start).getTime() - new Date(b.start).getTime()
-        )[0] || null;
+    : getNextUpcomingBooking(allBookings);
   const nextAppointmentClient =
     (nextAppointment as any)?.clientName ||
     (nextAppointment as any)?.title ||
@@ -1252,6 +1257,7 @@ export default function HomePage() {
                   const eventEmpId = String(apt.employeeId || '');
                   const currentEmpId = String(user?.employeeId || '');
                   const canUpdate = isAdmin || (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
+                  const canChangeStatus = canOpenBookingStatusModal(apt.bookingStatus, canUpdate);
                   
                   // Use bookingDocumentId as key for unique identification (not orderId)
                   const uniqueKey = (apt as any).bookingDocumentId || apt.id;
@@ -1261,7 +1267,7 @@ export default function HomePage() {
                       key={uniqueKey}
                       event={apt}
                       employeeName={employeeName}
-                      canUpdateStatus={canUpdate}
+                      canUpdateStatus={canChangeStatus}
                       onPress={() => router.push("/calendar")}
                       onStatusPress={(event) => {
                         setSelectedEventForStatus(event);
@@ -1314,52 +1320,12 @@ export default function HomePage() {
                 </View>
               </View>
               <View style={styles.chartContainer}>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <BarChart
-                    data={{
-                      labels: dayLabels,
-                      datasets: [
-                        {
-                          data: weeklyEarnings.thisWeek,
-                        },
-                        {
-                          data: weeklyEarnings.lastWeek,
-                        },
-                      ],
-                    }}
-                    width={Math.max(Dimensions.get("window").width - 64, 350)}
-                    height={220}
-                    fromZero
-                    showValuesOnTopOfBars
-                    chartConfig={{
-                      backgroundGradientFrom: "#fff",
-                      backgroundGradientTo: "#fff",
-                      decimalPlaces: 0,
-                      barPercentage: 0.6,
-                      categoryPercentage: 0.7,
-                      color: (opacity = 1, dataIndex = 0) => {
-                        // First dataset (this week) - full color
-                        if (dataIndex === 0) return ACCENT;
-                        // Second dataset (last week) - lighter color
-                        return "rgba(152, 132, 180, 0.5)";
-                      },
-                      labelColor: (opacity = 1) => "#666",
-                      propsForLabels: {
-                        fontSize: 11,
-                        fontFamily: "NotoNaskhArabic_400Regular",
-                      },
-                      propsForBackgroundLines: {
-                        strokeDasharray: "",
-                        stroke: "#e8e8e8",
-                        strokeWidth: 1,
-                      },
-                    }}
-                    style={{
-                      marginVertical: 8,
-                      borderRadius: 12,
-                    }}
-                  />
-                </ScrollView>
+                <WeeklyEarningsChart
+                  labels={dayLabels}
+                  thisWeek={weeklyEarnings.thisWeek}
+                  lastWeek={weeklyEarnings.lastWeek}
+                  accentColor={ACCENT}
+                />
               </View>
               <View style={styles.chartLegend}>
                 <View style={styles.legendItem}>
@@ -1534,195 +1500,10 @@ export default function HomePage() {
                       )}
                     </View>
 
-                    {/* Working Hours */}
                     <View style={[styles.employeeField, { marginTop: 24 }]}>
-                      <Text style={styles.employeeLabel}>ساعات العمل</Text>
-                      <Text style={[styles.employeeHint, { marginBottom: 16 }]}>حددي أيام العمل وساعات العمل لكل يوم</Text>
-                      
-                      {/* Apply to All Checkbox */}
-                      {enabledDays.size > 0 && (
-                        <View style={styles.applyToAllRow}>
-                          <TouchableOpacity
-                            style={styles.checkboxContainer}
-                            onPress={() => {
-                              const newApplyToAll = !applyToAll;
-                              setApplyToAll(newApplyToAll);
-                              
-                              if (newApplyToAll) {
-                                // Get the first enabled day's times as default, or use defaults
-                                const firstEnabledDay = enabledDays.size > 0 
-                                  ? Array.from(enabledDays)[0] 
-                                  : "sunday";
-                                const firstStart = parseTime(editingSchedule[firstEnabledDay]?.start || "09:00");
-                                const firstEnd = parseTime(editingSchedule[firstEnabledDay]?.end || "18:00");
-                                setApplyToAllStartTime(firstStart);
-                                setApplyToAllEndTime(firstEnd);
-                                
-                                // Apply to ALL 7 days of the week, not just enabled ones
-                                const newSchedule = { ...editingSchedule };
-                                const startTimeStr = formatTime(firstStart.hour, firstStart.minute);
-                                const endTimeStr = formatTime(firstEnd.hour, firstEnd.minute);
-                                const allDays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-                                
-                                // Enable all days and set their times
-                                const allEnabledDays = new Set(allDays);
-                                setEnabledDays(allEnabledDays);
-                                
-                                allDays.forEach(day => {
-                                  newSchedule[day] = {
-                                    start: startTimeStr,
-                                    end: endTimeStr,
-                                  };
-                                });
-                                setEditingSchedule(newSchedule);
-                              }
-                            }}
-                          >
-                            <View style={[styles.checkbox, applyToAll && styles.checkboxChecked]}>
-                              {applyToAll && <Ionicons name="checkmark" size={16} color="#fff" />}
-                            </View>
-                            <Text style={styles.checkboxLabel}>تطبيق على جميع الأيام</Text>
-                          </TouchableOpacity>
-                        </View>
-                      )}
-                      
-                      {days.map((day) => {
-                        const isEnabled = enabledDays.has(day.key);
-                        const schedule = editingSchedule[day.key];
-                        const startTime = parseTime(schedule?.start || "09:00");
-                        const endTime = parseTime(schedule?.end || "18:00");
-                        
-                        return (
-                          <View key={day.key} style={styles.scheduleDayRow}>
-                            <View style={styles.scheduleDayHeader}>
-                              <Text style={styles.scheduleDayLabel}>{day.label}</Text>
-                              <TouchableOpacity
-                                onPress={() => toggleDay(day.key)}
-                                style={styles.dayToggleContainer}
-                              >
-                                <View style={[styles.dayToggle, isEnabled && styles.dayToggleActive]}>
-                                  <View style={[styles.dayToggleCircle, isEnabled && styles.dayToggleCircleActive]} />
-                                </View>
-                              </TouchableOpacity>
-                            </View>
-                            
-                            {isEnabled && (
-                              <View style={styles.scheduleTimeInputs}>
-                                {/* Start Time - First */}
-                                <View style={styles.scheduleTimeInput}>
-                                  <Text style={styles.scheduleTimeLabel}>من</Text>
-                                  <TouchableOpacity
-                                    style={styles.timeButton}
-                                    onPress={() => {
-                                      const currentTime = applyToAll ? applyToAllStartTime : startTime;
-                                      setTempHour(currentTime.hour);
-                                      setTempMinute(currentTime.minute);
-                                      setEditingTime({ day: day.key, field: "start" });
-                                      setShowTimePickerModal(true);
-                                    }}
-                                  >
-                                    <Text style={styles.timeButtonText}>
-                                      {formatTime(
-                                        applyToAll ? applyToAllStartTime.hour : startTime.hour,
-                                        applyToAll ? applyToAllStartTime.minute : startTime.minute
-                                      )}
-                                    </Text>
-                                    <Ionicons name="time-outline" size={20} color={ACCENT} />
-                                  </TouchableOpacity>
-                                </View>
-                                
-                                {/* End Time - Second */}
-                                <View style={styles.scheduleTimeInput}>
-                                  <Text style={styles.scheduleTimeLabel}>إلى</Text>
-                                  <TouchableOpacity
-                                    style={styles.timeButton}
-                                    onPress={() => {
-                                      const currentTime = applyToAll ? applyToAllEndTime : endTime;
-                                      setTempHour(currentTime.hour);
-                                      setTempMinute(currentTime.minute);
-                                      setEditingTime({ day: day.key, field: "end" });
-                                      setShowTimePickerModal(true);
-                                    }}
-                                  >
-                                    <Text style={styles.timeButtonText}>
-                                      {formatTime(
-                                        applyToAll ? applyToAllEndTime.hour : endTime.hour,
-                                        applyToAll ? applyToAllEndTime.minute : endTime.minute
-                                      )}
-                                    </Text>
-                                    <Ionicons name="time-outline" size={20} color={ACCENT} />
-                                  </TouchableOpacity>
-                                </View>
-                              </View>
-                            )}
-                          </View>
-                        );
-                      })}
-                    </View>
-
-                    {/* Off Periods */}
-                    <View style={[styles.employeeField, { marginTop: 24 }]}>
-                      <View style={styles.offPeriodsHeader}>
-                        <Text style={styles.employeeLabel}>الإجازات</Text>
-                        <TouchableOpacity
-                          style={styles.addOffPeriodIconBtn}
-                          onPress={() => {
-                            console.log("🔓 Add vacation button pressed");
-                            console.log("🔓 Current showOffPeriodModal:", showOffPeriodModal);
-                            openAddOffPeriodModal();
-                            console.log("🔓 After calling openAddOffPeriodModal");
-                          }}
-                        >
-                          <Ionicons name="add-circle" size={24} color={ACCENT} />
-                        </TouchableOpacity>
-                      </View>
-                      
-                      {editingOffPeriods.length === 0 ? (
-                        <View style={styles.emptyOffPeriods}>
-                          <Ionicons name="calendar-outline" size={40} color="#ccc" />
-                          <Text style={styles.emptyOffPeriodsText}>لا توجد إجازات محددة</Text>
-                        </View>
-                      ) : (
-                        <View style={styles.offPeriodsList}>
-                          {editingOffPeriods.map((period, index) => (
-                            <TouchableOpacity 
-                              key={index} 
-                              style={styles.offPeriodItem}
-                              onPress={() => openEditOffPeriodModal(index)}
-                              activeOpacity={0.7}
-                            >
-                              <View style={styles.offPeriodItemRight}>
-                                <Ionicons name="calendar-outline" size={18} color={ACCENT} />
-                                <Text style={styles.offPeriodItemText}>
-                                  {"date" in period
-                                    ? new Date(period.date + "T00:00:00").toLocaleDateString('en-US')
-                                    : `${new Date(period.startDate + "T00:00:00").toLocaleDateString('en-US')} - ${new Date(period.endDate + "T00:00:00").toLocaleDateString('en-US')}`}
-                                </Text>
-                              </View>
-                              <View style={styles.offPeriodItemActions}>
-                                <TouchableOpacity
-                                  style={styles.offPeriodIconButton}
-                                  onPress={(event) => {
-                                    event.stopPropagation();
-                                    openEditOffPeriodModal(index);
-                                  }}
-                                >
-                                  <Ionicons name="create-outline" size={18} color={ACCENT} />
-                                </TouchableOpacity>
-                                <TouchableOpacity
-                                  style={styles.offPeriodIconButton}
-                                  onPress={(event) => {
-                                    event.stopPropagation();
-                                    deleteOffPeriod(index);
-                                  }}
-                                >
-                                  <Ionicons name="trash-outline" size={18} color="#e74c3c" />
-                                </TouchableOpacity>
-                              </View>
-                            </TouchableOpacity>
-                          ))}
-                        </View>
-                      )}
+                      <Text style={[styles.employeeHint, { textAlign: 'right' }]}>
+                        ساعات العمل والإجازات تُعدَّل من أيقونة الساعة في التقويم.
+                      </Text>
                     </View>
 
                     {/* Save Button */}
@@ -2174,6 +1955,16 @@ export default function HomePage() {
         onClose={() => setStatusModalVisible(false)}
         formatEventDate={formatEventDate}
         formatTimeRange={formatTimeRange}
+      />
+
+      <OrderClientReviewModal
+        visible={clientReview.modalVisible}
+        clientName={clientReview.prompt?.clientName}
+        serviceSummary={clientReview.prompt?.serviceSummary}
+        submitting={clientReview.submitting}
+        onClose={clientReview.dismiss}
+        onLater={clientReview.dismiss}
+        onSubmit={clientReview.submit}
       />
     </SafeAreaView>
   );

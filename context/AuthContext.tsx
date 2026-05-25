@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from "react";
 import { Alert } from "react-native";
 import { firebaseAuthApi } from "../lib/auth/firebase-auth";
-import { authApi } from "../lib/auth/mock";
+import { NotificationService } from "../lib/services/NotificationService";
 import type { User } from "../lib/auth/types";
 
 type AuthContextType = {
@@ -14,7 +14,6 @@ type AuthContextType = {
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshUser: () => Promise<User | null>;
-  setUser: (userId: string) => void; // For development: switch users using mock API
 };
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -47,6 +46,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       setUserState(userData);
+      if (userData?.id) {
+        NotificationService.getInstance()
+          .persistPushTokenForUser(userData.id)
+          .catch((err) => console.warn('Push token save failed:', err));
+      }
       return userData;
     } catch (error: any) {
       console.error("Error loading user data:", error);
@@ -86,22 +90,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    // Listen to Firebase Auth state changes
+    let settled = false;
+    const finishInitialLoad = () => {
+      if (!settled) {
+        settled = true;
+        setLoading(false);
+      }
+    };
+
+    // If Firebase Auth never fires (network / persistence), don't block the UI forever.
+    const authTimeout = setTimeout(() => {
+      console.warn("⚠️ Auth: onAuthStateChanged did not settle in time — unblocking UI");
+      finishInitialLoad();
+    }, 12000);
+
     const unsubscribe = firebaseAuthApi.onAuthStateChanged(async (authUser) => {
       setFirebaseUser(authUser);
-      
-      if (authUser) {
-        // User is logged in - load user data from Firestore
-        await loadUserData(authUser.uid);
-      } else {
-        // User is logged out
-        setUserState(null);
-        setLoading(false);
-        setProviderRegistrationInProgress(false);
+
+      try {
+        if (authUser) {
+          await loadUserData(authUser.uid);
+        } else {
+          setUserState(null);
+          setProviderRegistrationInProgress(false);
+          finishInitialLoad();
+        }
+      } catch (e) {
+        console.error("Auth state handler error:", e);
+        finishInitialLoad();
+      } finally {
+        clearTimeout(authTimeout);
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      settled = true;
+      clearTimeout(authTimeout);
+      unsubscribe();
+    };
   }, []);
 
   const refreshUser = async (): Promise<User | null> => {
@@ -133,16 +159,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Auth state change listener will handle clearing user data
   };
 
-  // For development: switch users using mock API
-  const setUser = (userId: string) => {
-    try {
-      const switchedUser = authApi.setCurrentUser(userId);
-      setUserState(switchedUser);
-    } catch (error) {
-      console.error("Error switching user:", error);
-    }
-  };
-
   return (
     <AuthContext.Provider
       value={{
@@ -154,7 +170,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signIn,
         signOut,
         refreshUser,
-        setUser,
       }}
     >
       {children}

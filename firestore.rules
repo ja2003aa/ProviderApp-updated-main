@@ -1,64 +1,45 @@
 rules_version = '2';
 
+// Canonical rules for jana-algurashi (user app + provider app).
+// Deploy from either project after editing this file: firebase deploy --only firestore:rules
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // ============================================
-    // PUBLIC DATA (No authentication required)
-    // =============================================
-    
-    // Stylists are public - anyone can read them (like a business directory)
+
     match /stylists/{stylistId} {
-      // Allow anyone to read stylists (public business listings)
       allow read: if true;
-      // Only authenticated users can write (admin/development)
       allow write: if request.auth != null;
-      
-      // Services subcollection - also public (part of stylist info)
+
       match /services/{serviceId} {
         allow read: if true;
         allow write: if request.auth != null;
       }
-      
-      // Reviews subcollection - public read, authenticated write
+
       match /reviews/{reviewId} {
-        // Anyone can read reviews (public feedback)
         allow read: if true;
-        // Only authenticated users can create reviews
         allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
-        // Users can only update/delete their own reviews
         allow update, delete: if request.auth != null && request.auth.uid == resource.data.userId;
       }
     }
-    
-    // Top-level `services` collection (must stay inside `match /databases/.../documents`).
-    // (Separate from `stylists/{id}/services/{id}`.)
+
     match /services/{serviceId} {
-      // Anyone can read services (public listing)
       allow read: if true;
-      // Authenticated users can create their own services
       allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
-      // Users can update/delete their own services
       allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
     }
-    
-    // ============================================
-    // USER DATA (Authentication required)
-    // ============================================
-    
-    // User profiles - users can only read/write their own data
-    match /users/{userId} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow write: if request.auth != null && request.auth.uid == userId;
+
+    function isSalonStaffForStylist(stylistId) {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.stylistId == stylistId;
     }
-    
+
     function isAdminUser() {
       return request.auth != null &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
-    /** Provider app: staff creating a booking for a client (userId = client uid) */
     function isProviderStaffCreatingBooking() {
       return request.auth != null &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -67,12 +48,10 @@ service cloud.firestore {
          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeRole == 'employee');
     }
 
-    /** Provider app: same Firebase uid as booking.stylistId */
     function isBookingStylist() {
       return request.auth != null && request.auth.uid == resource.data.stylistId;
     }
 
-    /** Provider app: users/{uid}.stylistId must equal orders.providerId (e.g. team_1770…) */
     function isOrderSalonProvider() {
       return request.auth != null &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -80,14 +59,59 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.stylistId == resource.data.providerId;
     }
 
-    /** Assigned stylist (Auth uid on the order doc, same as bookings.stylistId) */
     function isOrderAssignedStylist() {
       return request.auth != null &&
         resource.data.stylistId != null &&
         request.auth.uid == resource.data.stylistId;
     }
 
-    // Bookings - client, assigned stylist, or admin
+    function isCancellationBookingStatus(status) {
+      return status == 'cancelled_by_user' || status == 'cancelled_by_provider';
+    }
+
+    function bookingBlocksCancellation(status) {
+      return status == 'confirmed'
+        || status == 'in_progress'
+        || status == 'completed'
+        || status == 'no_show'
+        || status == 'rescheduled'
+        || status == 'cancelled_by_user'
+        || status == 'cancelled_by_provider';
+    }
+
+    function bookingUpdateAllowed() {
+      return request.auth != null && (
+        request.auth.uid == resource.data.userId ||
+        isBookingStylist() ||
+        isAdminUser()
+      ) && !(
+        isCancellationBookingStatus(request.resource.data.bookingStatus) &&
+        bookingBlocksCancellation(resource.data.bookingStatus)
+      );
+    }
+
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if request.auth != null && request.auth.uid == userId;
+
+      match /providerReviews/{reviewId} {
+        allow read: if request.auth != null && (
+          request.auth.uid == userId ||
+          isSalonStaffForStylist(resource.data.stylistId)
+        );
+        allow create: if request.auth != null
+          && request.resource.data.clientUserId == userId
+          && request.resource.data.orderId is string
+          && request.resource.data.stylistId is string
+          && isSalonStaffForStylist(request.resource.data.stylistId)
+          && request.resource.data.authorId == request.auth.uid
+          && request.resource.data.rating is number
+          && request.resource.data.rating >= 1
+          && request.resource.data.rating <= 5;
+        allow update, delete: if false;
+      }
+    }
+
     match /bookings/{bookingId} {
       allow read: if request.auth != null && (
         request.auth.uid == resource.data.userId ||
@@ -98,14 +122,10 @@ service cloud.firestore {
         request.auth.uid == request.resource.data.userId ||
         isProviderStaffCreatingBooking()
       );
-      allow update, delete: if request.auth != null && (
-        request.auth.uid == resource.data.userId ||
-        isBookingStylist() ||
-        isAdminUser()
-      );
+      allow update: if bookingUpdateAllowed();
+      allow delete: if false;
     }
 
-    // Orders - client or salon (provider team) so stylist can read/update for booking→order sync
     match /orders/{orderId} {
       allow read: if request.auth != null && (
         request.auth.uid == resource.data.userId ||
@@ -121,35 +141,93 @@ service cloud.firestore {
         isAdminUser()
       );
     }
-    
-    // ============================================
-    // ADMIN WALLET (Admin only)
-    // ============================================
-    
-    // Admin wallet - only admin can access their own wallet
+
     match /admin_wallet/{adminId} {
-      // Admin can only read/write their own wallet
       allow read, write: if request.auth != null && request.auth.uid == adminId;
     }
-    
-    // Admin wallet transactions - only admin can access their own transactions
+
     match /admin_wallet_transactions/{transactionId} {
-      // Admin can read their own transactions
       allow read: if request.auth != null && request.auth.uid == resource.data.adminId;
-      // Admin can create transactions for themselves
       allow create: if request.auth != null && request.auth.uid == request.resource.data.adminId;
-      // Transactions are immutable after creation (only system can update)
-      allow update: if false; // Prevent manual updates - only Cloud Functions should update
+      allow update: if false;
     }
-    
-    // ============================================
-    // FALLBACK (Development only - remove in production)
-    // ============================================
-    // This catch-all allows reads for any other collections during development
-    // Remove this in production and add specific rules for each collection
+
+    function isSalonAdminForStylist(stylistId) {
+      return request.auth != null &&
+        stylistId is string &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.stylistId == stylistId &&
+        (
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeRole == 'admin' ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        );
+    }
+
+    function canReadBookingChat() {
+      return request.auth != null && (
+        isAdminUser() ||
+        isSalonAdminForStylist(resource.data.stylistId) ||
+        (request.auth.uid == resource.data.userId && resource.data.hiddenForUser != true)
+      );
+    }
+
+    function canWriteBookingChat() {
+      return request.auth != null && (
+        isAdminUser() ||
+        isSalonAdminForStylist(resource.data.stylistId) ||
+        request.auth.uid == resource.data.userId
+      );
+    }
+
+    function bookingChatStillActive() {
+      return resource.data.expiresAt > request.time;
+    }
+
+    match /bookingChats/{bookingId} {
+      allow read: if canReadBookingChat();
+      allow create: if request.auth != null && (
+        request.auth.uid == request.resource.data.userId ||
+        isSalonAdminForStylist(request.resource.data.stylistId) ||
+        isAdminUser()
+      );
+      allow update: if canWriteBookingChat() && (
+        isAdminUser() ||
+        isSalonAdminForStylist(resource.data.stylistId) ||
+        bookingChatStillActive()
+      );
+      allow delete: if isAdminUser();
+
+      match /messages/{messageId} {
+        function parentChat() {
+          return get(/databases/$(database)/documents/bookingChats/$(bookingId)).data;
+        }
+
+        function canAccessParentChat() {
+          return request.auth != null && (
+            isAdminUser() ||
+            isSalonAdminForStylist(parentChat().stylistId) ||
+            (request.auth.uid == parentChat().userId && parentChat().hiddenForUser != true)
+          );
+        }
+
+        allow read: if canAccessParentChat();
+        allow create: if canAccessParentChat() &&
+          parentChat().expiresAt > request.time &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.senderRole in ['client', 'admin'] &&
+          request.resource.data.type in ['text', 'image', 'audio'];
+        allow update: if canAccessParentChat() &&
+          request.resource.data.senderId == resource.data.senderId &&
+          request.resource.data.type == resource.data.type &&
+          request.resource.data.text == resource.data.text &&
+          request.resource.data.mediaUrl == resource.data.mediaUrl;
+        allow delete: if false;
+      }
+    }
+
     match /{document=**} {
-      allow read: if true; // Allow public reads for development
-      allow write: if request.auth != null; // Only authenticated writes
+      allow read: if true;
+      allow write: if request.auth != null;
     }
   }
 }

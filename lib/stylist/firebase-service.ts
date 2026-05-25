@@ -329,17 +329,25 @@ export const stylistFirebaseService = {
       
       // Handle team members
       if (updates.team !== undefined) {
-        stylistUpdates.team = updates.team.map(member => ({
-          id: member.id,
-          name: member.name,
-          role: member.role,
-          employeeRole: member.employeeRole || undefined,
-          photo: member.photo || undefined,
-          scheduleTemplate: member.scheduleTemplate || undefined,
-          serviceTags: member.serviceTags || undefined,
-          offPeriods: (member.offPeriods && member.offPeriods.length > 0) ? member.offPeriods : undefined,
-          inviteCredentials: member.inviteCredentials || undefined,
-        }));
+        stylistUpdates.team = updates.team.map((member) => {
+          const m = member as Record<string, unknown>;
+          return {
+            id: member.id,
+            name: member.name,
+            role: member.role,
+            employeeRole: member.employeeRole || undefined,
+            photo: member.photo || undefined,
+            scheduleTemplate: member.scheduleTemplate || undefined,
+            serviceTags: member.serviceTags || undefined,
+            offPeriods:
+              member.offPeriods && member.offPeriods.length > 0
+                ? member.offPeriods
+                : undefined,
+            inviteCredentials: member.inviteCredentials || undefined,
+            firebaseUid:
+              typeof m.firebaseUid === 'string' ? m.firebaseUid : undefined,
+          };
+        });
       }
       
       // Handle isFreelancer

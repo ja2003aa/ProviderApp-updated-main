@@ -29,8 +29,9 @@ function RootLayoutNav() {
     if (loading) return;
 
     const root = segments[0] as string | undefined;
-    /** Wait until Expo Router has a segment; empty array would wrongly send users away from e.g. /provider-register */
+    /** Expo Router can briefly have no segment after bundle — show welcome instead of a blank Stack */
     if (root === undefined) {
+      router.replace('/welcome');
       return;
     }
 

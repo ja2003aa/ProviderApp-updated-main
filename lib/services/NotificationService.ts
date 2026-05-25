@@ -2,6 +2,8 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { db } from '../firebase';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
@@ -305,6 +307,23 @@ export class NotificationService {
 
   getPushToken(): string | null {
     return this.expoPushToken;
+  }
+
+  async persistPushTokenForUser(userId: string): Promise<void> {
+    if (!userId) return;
+    if (!this.expoPushToken) {
+      await this.initialize();
+    }
+    if (!this.expoPushToken) return;
+    await setDoc(
+      doc(db, 'users', userId),
+      {
+        expoPushToken: this.expoPushToken,
+        expoPushTokenUpdatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
   }
 
   // Get available notification sounds (platform-specific)

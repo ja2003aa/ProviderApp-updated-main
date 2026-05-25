@@ -39,6 +39,10 @@ export interface CalendarEvent {
 
   // الموظّف المسئول عن الموعد
   employeeId: string;
+  /** معرّف وثيقة الصالون في Firestore (`stylists/{id}`) */
+  stylistId?: string;
+  /** معرّف عضو الفريق من الحجز (قد يكون team_* أو stylistId_teamMemberId من تطبيق العميلة) */
+  providerId?: string;
 
   // إشعارات
   notificationId?: string; // لتتبّع إشعارات Expo المرتبطة بهذا الموعد
