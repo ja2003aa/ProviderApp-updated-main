@@ -16,11 +16,12 @@ export const Colors = {
   // الألوان المحايدة
   white: '#ffffff',
   black: '#000000',
-  background: '#ffffff',     // خلفية الصفحة (أبيض موحّد)
   backgroundLight: '#ffffff', // خلفية البطاقات
+  /** خلفية صفحات المزيد والقوائم المتداخلة (نمط iOS grouped) */
+  screenGrouped: '#f2f2f7',
   
   // الألوان النصية
-  textPrimary: '#1f153b',    // نص رئيسي
+  textPrimary: '#333333',    // نص رئيسي — رصاصي غامق
   textSecondary: '#666666',  // نص ثانوي
   textTertiary: '#999999',   // نص ثالثي
   textLight: '#bbbbbb',      // نص فاتح
@@ -45,17 +46,19 @@ export const Colors = {
   shadowColor: '#000000',
 
   /** شاشة الجدول — محايدة مثل Google Calendar (عناوين، فواصل، أيقونات) */
-  calendarChrome: '#ffffff',
-  calendarTrack: '#e8eaed',
-  calendarHairline: '#e8eaed',
-  calendarTitle: '#3c4043',
+  calendarChrome: '#f2f2f7',
+  calendarTrack: '#d0d0d0',
+  calendarHairline: '#adadad',
+  calendarTitle: '#333333',
   calendarSecondary: '#5f6368',
   /** خط الوقت الحالي */
   calendarNow: '#ea4335',
   /** خلفية بطاقة موعد في الجدول (نص داكن فوقها) */
   calendarEventFill: '#f3eff9',
-  /** خانة الساعة خارج أوقات العمل / غير قابلة للحجز — يبقى رمادياً حتى تكون خلفية التطبيق بيضاء */
-  calendarNonWorkingSlot: '#f1f3f4',
+  /** خلفية خانة الساعة المتاحة للحجز (داخل وقت الدوام) */
+  calendarWorkingSlot: '#ffffff',
+  /** خانة الساعة خارج أوقات العمل / غير قابلة للحجز */
+  calendarNonWorkingSlot: '#e5e5ea',
 };
 
 // ==================== الخطوط ====================
@@ -94,6 +97,12 @@ export const Typography = {
     tight: 1.2,
     normal: 1.5,
     relaxed: 1.8,
+  },
+
+  /** Applied globally to Text/TextInput — use for StyleSheet parity when needed */
+  textDefault: {
+    textAlign: 'right' as const,
+    writingDirection: 'rtl' as const,
   },
 };
 
@@ -146,6 +155,24 @@ export const Shadows = {
     shadowOpacity: 0.25,
     shadowRadius: 12,
     elevation: 6,
+  },
+  
+  // الظل الجديد الموحد للبطاقات (ضيق وخفيف)
+  card: {
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  
+  // ظل النوافذ المنبثقة (أغمق وأوسع قليلاً)
+  modal: {
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 8,
   },
 };
 
@@ -220,7 +247,7 @@ export const Surfaces = {
     backgroundColor: 'transparent',
   },
   listHeader: {
-    backgroundColor: Colors.background,
+    backgroundColor: Colors.screenGrouped,
   },
   appointmentCard: {
     backgroundColor: Colors.calendarChrome,

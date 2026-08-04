@@ -9,6 +9,8 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { normalizeAvatarColorIndex } from '../avatar/personAvatar';
+import { resolveChatClientAvatarColorIndex } from '../avatar/clientAvatarFirestore';
 
 export const REVIEW_WINDOW_DAYS = 1;
 const REVIEW_WINDOW_MS = REVIEW_WINDOW_DAYS * 24 * 60 * 60 * 1000;
@@ -31,6 +33,14 @@ const dateFromBooking = (booking: Record<string, unknown>) => {
   );
 };
 
+const avatarFromBooking = (booking: Record<string, unknown>) => ({
+  clientAvatarUrl:
+    typeof booking.clientAvatarUrl === 'string' && booking.clientAvatarUrl.trim()
+      ? booking.clientAvatarUrl.trim()
+      : null,
+  clientAvatarColorIndex: normalizeAvatarColorIndex(booking.clientAvatarColorIndex),
+});
+
 export const getOrderBookingsForStylist = async (orderId: string, stylistId: string) => {
   const bookingsRef = collection(db, 'bookings');
   const q = query(bookingsRef, where('orderId', '==', orderId), where('stylistId', '==', stylistId));
@@ -40,10 +50,18 @@ export const getOrderBookingsForStylist = async (orderId: string, stylistId: str
   >;
 };
 
-export const getExistingClientOrderReview = async (clientUserId: string, orderId: string) => {
-  if (!clientUserId || !orderId) return null;
+export const getExistingClientOrderReview = async (
+  clientUserId: string,
+  orderId: string,
+  stylistId: string
+) => {
+  if (!clientUserId || !orderId || !stylistId) return null;
   const reviewsRef = collection(db, 'users', clientUserId, 'providerReviews');
-  const q = query(reviewsRef, where('orderId', '==', orderId));
+  const q = query(
+    reviewsRef,
+    where('orderId', '==', orderId),
+    where('stylistId', '==', stylistId)
+  );
   const snap = await getDocs(q);
   if (snap.empty) return null;
   const docSnap = snap.docs[0];
@@ -58,6 +76,8 @@ export type ProviderOrderReviewState = {
   alreadyReviewed: boolean;
   clientUserId: string | null;
   clientName: string | null;
+  clientAvatarUrl: string | null;
+  clientAvatarColorIndex: number | null;
 };
 
 export const getProviderOrderReviewState = async (
@@ -72,6 +92,8 @@ export const getProviderOrderReviewState = async (
     alreadyReviewed: false,
     clientUserId: null,
     clientName: null,
+    clientAvatarUrl: null,
+    clientAvatarColorIndex: null,
   };
 
   if (!orderId || !stylistId) return empty;
@@ -85,9 +107,26 @@ export const getProviderOrderReviewState = async (
   const clientName = String(
     bookings[0].clientNameSnapshot || bookings[0].clientName || 'عميلة'
   );
+  const bookingAvatar = avatarFromBooking(bookings[0]);
+  const clientAvatarUrl = bookingAvatar.clientAvatarUrl;
+  const clientAvatarColorIndex =
+    bookingAvatar.clientAvatarColorIndex !== null
+      ? bookingAvatar.clientAvatarColorIndex
+      : normalizeAvatarColorIndex(
+          await resolveChatClientAvatarColorIndex({
+            stylistId,
+            userId: clientUserId,
+          })
+        );
+  const clientIdentity = {
+    clientUserId,
+    clientName,
+    clientAvatarUrl,
+    clientAvatarColorIndex,
+  };
 
   const existing = clientUserId
-    ? await getExistingClientOrderReview(clientUserId, orderId)
+    ? await getExistingClientOrderReview(clientUserId, orderId, stylistId)
     : null;
   if (existing) {
     return {
@@ -96,8 +135,7 @@ export const getProviderOrderReviewState = async (
       bookings,
       expiresAt: null,
       alreadyReviewed: true,
-      clientUserId,
-      clientName,
+      ...clientIdentity,
     };
   }
 
@@ -114,8 +152,7 @@ export const getProviderOrderReviewState = async (
       bookings,
       expiresAt: null,
       alreadyReviewed: false,
-      clientUserId,
-      clientName,
+      ...clientIdentity,
     };
   }
 
@@ -127,8 +164,7 @@ export const getProviderOrderReviewState = async (
       bookings,
       expiresAt: null,
       alreadyReviewed: false,
-      clientUserId,
-      clientName,
+      ...clientIdentity,
     };
   }
 
@@ -141,8 +177,7 @@ export const getProviderOrderReviewState = async (
       bookings,
       expiresAt,
       alreadyReviewed: false,
-      clientUserId,
-      clientName,
+      ...clientIdentity,
     };
   }
 
@@ -152,8 +187,7 @@ export const getProviderOrderReviewState = async (
     bookings,
     expiresAt,
     alreadyReviewed: false,
-    clientUserId,
-    clientName,
+    ...clientIdentity,
   };
 };
 
@@ -177,7 +211,7 @@ export const createClientOrderReview = async (input: CreateClientReviewInput) =>
     throw new Error('Rating must be between 1 and 5');
   }
 
-  const existing = await getExistingClientOrderReview(clientUserId, orderId);
+  const existing = await getExistingClientOrderReview(clientUserId, orderId, stylistId);
   if (existing) {
     throw new Error('ORDER_ALREADY_REVIEWED');
   }

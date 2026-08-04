@@ -2,23 +2,25 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
-  TextInput,
   ScrollView,
   StyleSheet,
   TouchableOpacity,
-  SafeAreaView,
   Alert,
   Modal,
-  Image,
   ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from '@expo-google-fonts/noto-naskh-arabic';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { AppHeader } from '../../../components/ui';
+import { useRouter } from 'expo-router';
+import { AppHeader, MoreSubpageHeader, ACCOUNT_SETUP_HREF, SarAmount, SarAmountRange } from '../../../components/ui';
+import { CustomTextInput } from '../../../components/ui/CustomTextInput';
 import { DesignSystem } from '../../../utils/designSystem';
-import { pickImage, uploadImage, validateImageSize, formatFileSize } from '../../../lib/storage/image-upload';
+import { goBackOrReplace } from '../../../lib/navigation/goBackOrReplace';
+import { useTabScreenBottomPadding } from '../../../hooks/useTabScreenBottomPadding';
 import {
   getAllServices,
   createService,
@@ -29,10 +31,33 @@ import {
   applyDiscountToRangeBounds,
 } from '../../../lib/services/firebase-service';
 import type { ServiceDocument } from '../../../lib/services/types';
+import { formatSar, formatSarRange, SAR_IN_PARENS } from '../../../lib/currency/sar';
 
 const ACCENT = DesignSystem.colors.primary;
+const CARD_ROW_LTR = { direction: 'ltr' as const };
+const TEXT_RTL = { textAlign: 'right' as const, writingDirection: 'rtl' as const };
+const DS = DesignSystem.colors;
+
+function ModalSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <View style={[modalStyles.section, CARD_ROW_LTR]}>
+      <Text style={modalStyles.sectionTitle}>{title}</Text>
+      <View style={[modalStyles.sectionCard, CARD_ROW_LTR]}>{children}</View>
+    </View>
+  );
+}
+
+function FieldLabel({ children }: { children: string }) {
+  return (
+    <Text style={modalStyles.label} numberOfLines={2}>
+      {children}
+    </Text>
+  );
+}
 
 export default function ServicesPage() {
+  const tabBottomPadding = useTabScreenBottomPadding();
+  const router = useRouter();
   const [fontsLoaded] = useFonts({
     NotoNaskhArabic_400Regular,
     NotoNaskhArabic_500Medium,
@@ -45,18 +70,15 @@ export default function ServicesPage() {
   const [showServiceModal, setShowServiceModal] = useState(false);
   const [serviceSaveMode, setServiceSaveMode] = useState<'create' | 'update'>('create');
   const [editingService, setEditingService] = useState<ServiceDocument | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
 
   // Service form state
   const [name, setName] = useState('');
   const [priceType, setPriceType] = useState<'fixed' | 'range'>('fixed');
-  const [priceTypeOpen, setPriceTypeOpen] = useState(false);
   const [price, setPrice] = useState('');
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
   const [group, setGroup] = useState('');
   const [duration, setDuration] = useState('');
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
   
   // Discount state
   const [discountStartDate, setDiscountStartDate] = useState<Date | null>(null);
@@ -115,13 +137,11 @@ export default function ServicesPage() {
   const resetForm = () => {
     setName('');
     setPriceType('fixed');
-    setPriceTypeOpen(false);
     setPrice('');
     setMinPrice('');
     setMaxPrice('');
     setGroup('');
     setDuration('');
-    setImageUrl(null);
     setDiscountStartDate(null);
     setDiscountEndDate(null);
     setDiscountPercentage('');
@@ -145,7 +165,6 @@ export default function ServicesPage() {
     }
     setGroup(service.group);
     setDuration(service.duration.toString());
-    setImageUrl(service.image || null);
     
     if (service.discountStartDate) {
       setDiscountStartDate(new Date(service.discountStartDate));
@@ -167,30 +186,6 @@ export default function ServicesPage() {
     }
     
     setShowServiceModal(true);
-  };
-
-  const handleImageUpload = async () => {
-    try {
-      const uri = await pickImage(true, [1, 1]);
-      if (!uri) return;
-
-      const validation = await validateImageSize(uri);
-      if (!validation.valid) {
-        Alert.alert(
-          'حجم الصورة كبير جداً',
-          `حجم الصورة ${formatFileSize(validation.size)} يتجاوز الحد الأقصى ${formatFileSize(validation.maxSize)}`
-        );
-        return;
-      }
-
-      setUploadingImage(true);
-      const uploadedUrl = await uploadImage(uri, 'services');
-      setImageUrl(uploadedUrl);
-    } catch (error: any) {
-      Alert.alert('خطأ', error.message || 'تعذّر رفع الصورة');
-    } finally {
-      setUploadingImage(false);
-    }
   };
 
   // Auto-calculate discount percentage when discounted price changes
@@ -290,7 +285,7 @@ export default function ServicesPage() {
         priceType: priceType,
         group: group.trim(),
         duration: durationValue,
-        image: imageUrl || null,
+        image: null,
       };
 
       // Add price fields based on priceType
@@ -370,7 +365,7 @@ export default function ServicesPage() {
   const handleDelete = async (serviceId: string, serviceName: string) => {
     Alert.alert(
       'تأكيد الحذف',
-      `هل أنت متأكدة من حذف الخدمة "${serviceName}"؟`,
+      `هل أنتِ متأكدة من حذف الخدمة "${serviceName}"؟`,
       [
         { text: 'إلغاء', style: 'cancel' },
         {
@@ -395,24 +390,24 @@ export default function ServicesPage() {
   }
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['left', 'right']}>
       <AppHeader />
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-forward" size={24} color="#241b49" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>إدارة الخدمات</Text>
-        <TouchableOpacity
-          style={styles.addBtn}
-          onPress={() => {
-            setServiceSaveMode('create');
-            resetForm();
-            setShowServiceModal(true);
-          }}
-        >
-          <Ionicons name="add-circle" size={28} color={ACCENT} />
-        </TouchableOpacity>
-      </View>
+      <MoreSubpageHeader
+        title="إدارة الخدمات"
+        onBack={() => goBackOrReplace(router, ACCOUNT_SETUP_HREF)}
+        leftAction={
+          <TouchableOpacity
+            style={styles.addBtn}
+            onPress={() => {
+              setServiceSaveMode('create');
+              resetForm();
+              setShowServiceModal(true);
+            }}
+          >
+            <Ionicons name="add-circle" size={28} color={ACCENT} />
+          </TouchableOpacity>
+        }
+      />
 
       {loading ? (
         <View style={styles.loadingContainer}>
@@ -421,62 +416,75 @@ export default function ServicesPage() {
         </View>
       ) : services.length === 0 ? (
         <View style={styles.emptyContainer}>
-          <Ionicons name="construct-outline" size={64} color="#ccc" />
+          <Ionicons name="sparkles-outline" size={64} color="#ccc" />
           <Text style={styles.emptyText}>لا توجد خدمات بعد</Text>
           <Text style={styles.emptyHint}>اضغطي على الزر أعلاه لإضافة خدمة جديدة</Text>
         </View>
       ) : (
-        <ScrollView style={styles.content}>
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={[styles.content, { paddingBottom: tabBottomPadding }]}
+          showsVerticalScrollIndicator={false}
+        >
           {services.map((service) => (
             <View key={service.id} style={styles.serviceCard}>
-              {service.image && (
-                <Image source={{ uri: service.image }} style={styles.serviceImage} />
-              )}
-              <View style={styles.serviceInfo}>
-                <Text style={styles.serviceName}>{service.name}</Text>
-                <Text style={styles.serviceGroup}>{service.group}</Text>
-                <View style={styles.serviceDetails}>
-                  <Text style={styles.serviceDetail}>
-                    <Ionicons name="cash-outline" size={14} color="#666" />{' '}
-                    {service.priceType === 'range'
-                      ? `${service.minPrice || 0} - ${service.maxPrice || 0} ر.س`
-                      : `${service.price || 0} ر.س`}
-                  </Text>
-                  <Text style={styles.serviceDetail}>
-                    <Ionicons name="time-outline" size={14} color="#666" /> {service.duration} دقيقة
-                  </Text>
+              <View style={[styles.serviceCardInner, CARD_ROW_LTR]}>
+                <View style={styles.serviceActions}>
+                  <TouchableOpacity
+                    style={styles.editBtn}
+                    onPress={() => openEditModal(service)}
+                  >
+                    <Ionicons name="create-outline" size={20} color={ACCENT} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.deleteBtn}
+                    onPress={() => handleDelete(service.id, service.name)}
+                  >
+                    <Ionicons name="trash-outline" size={20} color="#e74c3c" />
+                  </TouchableOpacity>
                 </View>
-                {service.priceType === 'range' &&
-                service.discountPercentage != null &&
-                service.discountedMinPrice != null &&
-                service.discountedMaxPrice != null ? (
-                  <View style={styles.discountBadge}>
-                    <Text style={styles.discountText}>
-                      خصم {service.discountPercentage}% — النطاق بعد الخصم: {service.discountedMinPrice} –{' '}
-                      {service.discountedMaxPrice} ر.س
+
+                <View style={styles.serviceInfo}>
+                  <Text style={styles.serviceName}>{service.name}</Text>
+                  <Text style={styles.serviceGroup}>{service.group}</Text>
+                  <View style={[styles.serviceDetails, CARD_ROW_LTR]}>
+                    <View style={styles.serviceDetailPriceRow}>
+                      <Ionicons name="cash-outline" size={14} color="#666" />
+                      {service.priceType === 'range' ? (
+                        <SarAmountRange
+                          min={service.minPrice || 0}
+                          max={service.maxPrice || 0}
+                          style={styles.serviceDetail}
+                          inline
+                        />
+                      ) : (
+                        <SarAmount amount={service.price || 0} style={styles.serviceDetail} inline />
+                      )}
+                    </View>
+                    <Text style={styles.serviceDetail}>
+                      <Ionicons name="time-outline" size={14} color="#666" /> {service.duration} دقيقة
                     </Text>
                   </View>
-                ) : service.discountedPrice != null && service.discountPercentage != null ? (
-                  <View style={styles.discountBadge}>
-                    <Text style={styles.discountText}>
-                      خصم {service.discountPercentage}% — السعر بعد الخصم: {service.discountedPrice} ر.س
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-              <View style={styles.serviceActions}>
-                <TouchableOpacity
-                  style={styles.editBtn}
-                  onPress={() => openEditModal(service)}
-                >
-                  <Ionicons name="create-outline" size={20} color={ACCENT} />
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.deleteBtn}
-                  onPress={() => handleDelete(service.id, service.name)}
-                >
-                  <Ionicons name="trash-outline" size={20} color="#e74c3c" />
-                </TouchableOpacity>
+                  {service.priceType === 'range' &&
+                  service.discountPercentage != null &&
+                  service.discountedMinPrice != null &&
+                  service.discountedMaxPrice != null ? (
+                    <View style={styles.discountBadge}>
+                      <Text style={styles.discountText}>
+                        خصم {service.discountPercentage}% — النطاق بعد الخصم: {formatSarRange(
+                          service.discountedMinPrice!,
+                          service.discountedMaxPrice!
+                        )}
+                      </Text>
+                    </View>
+                  ) : service.discountedPrice != null && service.discountPercentage != null ? (
+                    <View style={styles.discountBadge}>
+                      <Text style={styles.discountText}>
+                        خصم {service.discountPercentage}% — السعر بعد الخصم: {formatSar(service.discountedPrice!)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
               </View>
             </View>
           ))}
@@ -491,8 +499,6 @@ export default function ServicesPage() {
         setName={setName}
         priceType={priceType}
         setPriceType={setPriceType}
-        priceTypeOpen={priceTypeOpen}
-        setPriceTypeOpen={setPriceTypeOpen}
         price={price}
         setPrice={setPrice}
         minPrice={minPrice}
@@ -503,9 +509,6 @@ export default function ServicesPage() {
         setGroup={setGroup}
         duration={duration}
         setDuration={setDuration}
-        imageUrl={imageUrl}
-        onImageUpload={handleImageUpload}
-        uploadingImage={uploadingImage}
         discountStartDate={discountStartDate}
         setDiscountStartDate={setDiscountStartDate}
         discountEndDate={discountEndDate}
@@ -540,8 +543,6 @@ function ServiceModal({
   setName,
   priceType,
   setPriceType,
-  priceTypeOpen,
-  setPriceTypeOpen,
   price,
   setPrice,
   minPrice,
@@ -552,9 +553,6 @@ function ServiceModal({
   setGroup,
   duration,
   setDuration,
-  imageUrl,
-  onImageUpload,
-  uploadingImage,
   discountStartDate,
   setDiscountStartDate,
   discountEndDate,
@@ -579,8 +577,6 @@ function ServiceModal({
   setName: (value: string) => void;
   priceType: 'fixed' | 'range';
   setPriceType: (value: 'fixed' | 'range') => void;
-  priceTypeOpen: boolean;
-  setPriceTypeOpen: (open: boolean) => void;
   price: string;
   setPrice: (value: string) => void;
   minPrice: string;
@@ -591,9 +587,6 @@ function ServiceModal({
   setGroup: (value: string) => void;
   duration: string;
   setDuration: (value: string) => void;
-  imageUrl: string | null;
-  onImageUpload: () => void;
-  uploadingImage: boolean;
   discountStartDate: Date | null;
   setDiscountStartDate: (date: Date | null) => void;
   discountEndDate: Date | null;
@@ -620,342 +613,281 @@ function ServiceModal({
       transparent={true}
       onRequestClose={onCancel}
     >
-      <SafeAreaView style={styles.modalOverlay}>
-        <View style={styles.modalContent}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>
-              {editingService ? 'تعديل الخدمة' : 'إضافة خدمة جديدة'}
-            </Text>
-            <TouchableOpacity onPress={onCancel}>
-              <Ionicons name="close" size={24} color="#666" />
-            </TouchableOpacity>
-          </View>
-          <ScrollView style={styles.modalBody}>
-            {/* Image Upload */}
-          <View style={styles.field}>
-            <Text style={styles.label}>صورة الخدمة (اختياري)</Text>
-            <View style={styles.imageUploadContainer}>
-              {imageUrl ? (
-                <View style={styles.imagePreview}>
-                  <Image source={{ uri: imageUrl }} style={styles.imagePreviewImage} />
-                  <TouchableOpacity
-                    style={styles.imageRemoveBtn}
-                    onPress={() => onImageUpload()}
-                  >
-                    <Ionicons name="close-circle" size={24} color="#e74c3c" />
-                  </TouchableOpacity>
+      <View style={modalStyles.overlay}>
+        <KeyboardAvoidingView
+          style={modalStyles.sheetWrap}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <SafeAreaView edges={['bottom']} style={[modalStyles.sheet, CARD_ROW_LTR]}>
+            <View style={modalStyles.handle} />
+            <View style={[modalStyles.header, CARD_ROW_LTR]}>
+              <TouchableOpacity onPress={onCancel} style={modalStyles.closeBtn} hitSlop={8}>
+                <Ionicons name="close" size={24} color={DS.textSecondary} />
+              </TouchableOpacity>
+              <Text style={modalStyles.title}>
+                {editingService ? 'تعديل الخدمة' : 'إضافة خدمة'}
+              </Text>
+              <View style={modalStyles.headerSide} />
+            </View>
+            <ScrollView
+              style={[modalStyles.body, CARD_ROW_LTR]}
+              contentContainerStyle={[modalStyles.bodyContent, CARD_ROW_LTR]}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <ModalSection title="المعلومات الأساسية">
+                <View style={[modalStyles.field, CARD_ROW_LTR]}>
+                  <FieldLabel>اسم الخدمة *</FieldLabel>
+                  <CustomTextInput
+                    value={name}
+                    onChangeText={setName}
+                    style={modalStyles.input}
+                    placeholder="مثال: مكياج العروس"
+                    placeholderTextColor={DS.textLight}
+                    textAlign="right"
+                  />
                 </View>
-              ) : (
-                <View style={styles.imagePlaceholder}>
-                  <Ionicons name="image-outline" size={40} color="#ccc" />
-                  <Text style={styles.imagePlaceholderText}>لا توجد صورة</Text>
+
+                <View style={[modalStyles.fieldLast, CARD_ROW_LTR]}>
+                  <FieldLabel>المجموعة *</FieldLabel>
+                  <CustomTextInput
+                    value={group}
+                    onChangeText={setGroup}
+                    style={modalStyles.input}
+                    placeholder="مثال: مكياج، شعر، أظافر"
+                    placeholderTextColor={DS.textLight}
+                    textAlign="right"
+                  />
                 </View>
-              )}
-              <TouchableOpacity
-                style={[styles.imageUploadBtn, uploadingImage && styles.imageUploadBtnDisabled]}
-                onPress={onImageUpload}
-                disabled={uploadingImage}
-              >
-                {uploadingImage ? (
-                  <ActivityIndicator size="small" color="#fff" />
+              </ModalSection>
+
+              <ModalSection title="التسعير والمدة">
+                <View style={[modalStyles.field, CARD_ROW_LTR]}>
+                  <FieldLabel>نوع السعر *</FieldLabel>
+                  <View style={[modalStyles.pillRow, CARD_ROW_LTR]}>
+                    {([
+                      { value: 'fixed' as const, label: 'ثابت' },
+                      { value: 'range' as const, label: 'نطاق' },
+                    ]).map((opt) => {
+                      const active = priceType === opt.value;
+                      return (
+                        <TouchableOpacity
+                          key={opt.value}
+                          style={[modalStyles.pill, active && modalStyles.pillActive]}
+                          onPress={() => {
+                            setPriceType(opt.value);
+                            if (opt.value === 'fixed') {
+                              setMinPrice('');
+                              setMaxPrice('');
+                            } else {
+                              setPrice('');
+                            }
+                          }}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={[modalStyles.pillText, active && modalStyles.pillTextActive]}>
+                            {opt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                {priceType === 'fixed' ? (
+                  <View style={[modalStyles.row, CARD_ROW_LTR]}>
+                    <View style={[modalStyles.halfField, CARD_ROW_LTR]}>
+                      <FieldLabel>المدة (دقيقة) *</FieldLabel>
+                      <CustomTextInput
+                        value={duration}
+                        onChangeText={setDuration}
+                        style={modalStyles.input}
+                        placeholder="60"
+                        keyboardType="numeric"
+                        placeholderTextColor={DS.textLight}
+                        textAlign="right"
+                      />
+                    </View>
+                    <View style={[modalStyles.halfField, CARD_ROW_LTR]}>
+                      <FieldLabel>السعر {SAR_IN_PARENS} *</FieldLabel>
+                      <CustomTextInput
+                        value={price}
+                        onChangeText={setPrice}
+                        style={modalStyles.input}
+                        placeholder="200"
+                        keyboardType="decimal-pad"
+                        placeholderTextColor={DS.textLight}
+                        textAlign="right"
+                      />
+                    </View>
+                  </View>
                 ) : (
                   <>
-                    <Ionicons name="cloud-upload-outline" size={20} color="#fff" />
-                    <Text style={styles.imageUploadBtnText}>
-                      {imageUrl ? 'تغيير الصورة' : 'رفع صورة'}
-                    </Text>
+                    <View style={[modalStyles.row, CARD_ROW_LTR]}>
+                      <View style={[modalStyles.halfField, CARD_ROW_LTR]}>
+                        <FieldLabel>السعر الأعلى {SAR_IN_PARENS} *</FieldLabel>
+                        <CustomTextInput
+                          value={maxPrice}
+                          onChangeText={setMaxPrice}
+                          style={modalStyles.input}
+                          placeholder="150"
+                          keyboardType="decimal-pad"
+                          placeholderTextColor={DS.textLight}
+                          textAlign="right"
+                        />
+                      </View>
+                      <View style={[modalStyles.halfField, CARD_ROW_LTR]}>
+                        <FieldLabel>السعر الأدنى {SAR_IN_PARENS} *</FieldLabel>
+                        <CustomTextInput
+                          value={minPrice}
+                          onChangeText={setMinPrice}
+                          style={modalStyles.input}
+                          placeholder="50"
+                          keyboardType="decimal-pad"
+                          placeholderTextColor={DS.textLight}
+                          textAlign="right"
+                        />
+                      </View>
+                    </View>
+                    <View style={[modalStyles.fieldLast, CARD_ROW_LTR]}>
+                      <FieldLabel>المدة (دقيقة) *</FieldLabel>
+                      <CustomTextInput
+                        value={duration}
+                        onChangeText={setDuration}
+                        style={modalStyles.input}
+                        placeholder="60"
+                        keyboardType="numeric"
+                        placeholderTextColor={DS.textLight}
+                        textAlign="right"
+                      />
+                    </View>
                   </>
                 )}
+              </ModalSection>
+
+              <ModalSection title="الخصم (اختياري)">
+                <Text style={modalStyles.sectionHint}>يمكنكِ إضافة خصم على الخدمة</Text>
+
+                <View style={[modalStyles.row, CARD_ROW_LTR]}>
+                  <View style={[modalStyles.halfField, CARD_ROW_LTR]}>
+                    <FieldLabel>تاريخ النهاية</FieldLabel>
+                    <TouchableOpacity
+                      style={[modalStyles.dateButton, CARD_ROW_LTR]}
+                      onPress={() => setShowEndDatePicker(true)}
+                    >
+                      <Ionicons name="calendar-outline" size={20} color={ACCENT} />
+                      <Text style={modalStyles.dateButtonText} numberOfLines={1}>
+                        {discountEndDate
+                          ? discountEndDate.toLocaleDateString('ar-SA-u-nu-latn')
+                          : 'اختاري التاريخ'}
+                      </Text>
+                    </TouchableOpacity>
+                    {showEndDatePicker && (
+                      <DateTimePicker
+                        value={discountEndDate || new Date()}
+                        mode="date"
+                        display="default"
+                        onChange={(event, selectedDate) => {
+                          setShowEndDatePicker(false);
+                          if (selectedDate) setDiscountEndDate(selectedDate);
+                        }}
+                      />
+                    )}
+                  </View>
+                  <View style={[modalStyles.halfField, CARD_ROW_LTR]}>
+                    <FieldLabel>تاريخ البداية</FieldLabel>
+                    <TouchableOpacity
+                      style={[modalStyles.dateButton, CARD_ROW_LTR]}
+                      onPress={() => setShowStartDatePicker(true)}
+                    >
+                      <Ionicons name="calendar-outline" size={20} color={ACCENT} />
+                      <Text style={modalStyles.dateButtonText} numberOfLines={1}>
+                        {discountStartDate
+                          ? discountStartDate.toLocaleDateString('ar-SA-u-nu-latn')
+                          : 'اختاري التاريخ'}
+                      </Text>
+                    </TouchableOpacity>
+                    {showStartDatePicker && (
+                      <DateTimePicker
+                        value={discountStartDate || new Date()}
+                        mode="date"
+                        display="default"
+                        onChange={(event, selectedDate) => {
+                          setShowStartDatePicker(false);
+                          if (selectedDate) setDiscountStartDate(selectedDate);
+                        }}
+                      />
+                    )}
+                  </View>
+                </View>
+
+                <View style={[modalStyles.row, CARD_ROW_LTR]}>
+                  <View style={[modalStyles.halfField, CARD_ROW_LTR]}>
+                    {priceType === 'range' ? (
+                      <>
+                        <FieldLabel>النطاق بعد الخصم {SAR_IN_PARENS}</FieldLabel>
+                        <View style={[modalStyles.input, modalStyles.rangeDiscountPreviewBox]}>
+                          <Text style={modalStyles.rangeDiscountPreviewText} numberOfLines={1}>
+                            {rangeDiscountPreview || '—'}
+                          </Text>
+                        </View>
+                      </>
+                    ) : (
+                      <>
+                        <FieldLabel>السعر بعد الخصم {SAR_IN_PARENS}</FieldLabel>
+                        <CustomTextInput
+                          value={discountedPrice}
+                          onChangeText={onDiscountedPriceChange}
+                          style={modalStyles.input}
+                          placeholder="180"
+                          keyboardType="decimal-pad"
+                          placeholderTextColor={DS.textLight}
+                          textAlign="right"
+                          editable={!isCalculatingFromPercentage}
+                        />
+                        {isCalculatingFromPercentage && (
+                          <Text style={modalStyles.hint}>جاري الحساب التلقائي...</Text>
+                        )}
+                      </>
+                    )}
+                  </View>
+                  <View style={[modalStyles.halfField, CARD_ROW_LTR]}>
+                    <FieldLabel>نسبة الخصم (%)</FieldLabel>
+                    <CustomTextInput
+                      value={discountPercentage}
+                      onChangeText={onDiscountPercentageChange}
+                      style={modalStyles.input}
+                      placeholder="10"
+                      keyboardType="decimal-pad"
+                      placeholderTextColor={DS.textLight}
+                      textAlign="right"
+                      editable={priceType === 'fixed' ? !isCalculatingFromPrice : true}
+                    />
+                    {priceType === 'fixed' && isCalculatingFromPrice && (
+                      <Text style={modalStyles.hint}>جاري الحساب التلقائي...</Text>
+                    )}
+                  </View>
+                </View>
+
+                <Text style={modalStyles.hint}>
+                  {priceType === 'range'
+                    ? 'لخدمات النطاق السعري: أدخلي نسبة الخصم فقط — يُطبَّق على الحدّين (مثل 50–150 → 45–135).'
+                    : 'أدخلي نسبة الخصم أو السعر بعد الخصم، وسيتم حساب الآخر تلقائياً'}
+                </Text>
+              </ModalSection>
+            </ScrollView>
+
+            <View style={[modalStyles.footer, CARD_ROW_LTR]}>
+              <TouchableOpacity style={modalStyles.cancelBtn} onPress={onCancel} activeOpacity={0.85}>
+                <Text style={modalStyles.cancelBtnText}>إلغاء</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={modalStyles.saveBtn} onPress={onSave} activeOpacity={0.85}>
+                <Text style={modalStyles.saveBtnText}>حفظ الخدمة</Text>
               </TouchableOpacity>
             </View>
-          </View>
-
-          {/* Name */}
-          <View style={styles.field}>
-            <Text style={styles.label}>اسم الخدمة *</Text>
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              style={styles.input}
-              placeholder="مثال: مكياج العروس"
-              textAlign="left"
-            />
-          </View>
-
-          {/* Group */}
-          <View style={styles.field}>
-            <Text style={styles.label}>المجموعة *</Text>
-            <TextInput
-              value={group}
-              onChangeText={setGroup}
-              style={styles.input}
-              placeholder="مثال: مكياج، شعر، أظافر"
-              textAlign="left"
-            />
-          </View>
-
-          {/* Price Type Selector */}
-          <View style={styles.field}>
-            <Text style={styles.label}>نوع السعر *</Text>
-            <TouchableOpacity
-              style={styles.dropdownButton}
-              onPress={() => setPriceTypeOpen(!priceTypeOpen)}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.dropdownValue}>
-                {priceType === 'fixed' ? 'ثابت' : 'نطاق'}
-              </Text>
-              <Ionicons name="chevron-down" size={18} color="#666" />
-            </TouchableOpacity>
-            {priceTypeOpen && (
-              <View style={styles.inlineDropdown}>
-                {[
-                  { value: 'fixed' as const, label: 'ثابت' },
-                  { value: 'range' as const, label: 'نطاق' },
-                ].map((opt, index) => {
-                  const isSelected = priceType === opt.value;
-                  return (
-                    <View key={opt.value}>
-                      <TouchableOpacity
-                        style={styles.dropdownOption}
-                        onPress={() => {
-                          setPriceType(opt.value);
-                          // Clear opposite fields when switching
-                          if (opt.value === 'fixed') {
-                            setMinPrice('');
-                            setMaxPrice('');
-                          } else {
-                            setPrice('');
-                          }
-                          setPriceTypeOpen(false);
-                        }}
-                      >
-                        <View
-                          style={[
-                            styles.radioCircle,
-                            isSelected && styles.radioCircleSelected,
-                          ]}
-                        >
-                          {isSelected && (
-                            <Ionicons name="checkmark" size={14} color="#fff" />
-                          )}
-                        </View>
-                        <Text
-                          style={[
-                            styles.dropdownOptionText,
-                            isSelected && styles.dropdownOptionTextSelected,
-                          ]}
-                        >
-                          {opt.label}
-                        </Text>
-                      </TouchableOpacity>
-                      {index < 1 && <View style={styles.dropdownDivider} />}
-                    </View>
-                  );
-                })}
-              </View>
-            )}
-          </View>
-
-          {/* Price Fields - Fixed or Range */}
-          {priceType === 'fixed' ? (
-            <View style={styles.row}>
-              <View style={[styles.field, { flex: 1 }]}>
-                <Text style={styles.label}>السعر (ر.س) *</Text>
-                <TextInput
-                  value={price}
-                  onChangeText={setPrice}
-                  style={styles.input}
-                  placeholder="200"
-                  keyboardType="decimal-pad"
-                  textAlign="left"
-                />
-              </View>
-              <View style={[styles.field, { flex: 1, marginRight: 12 }]}>
-                <Text style={styles.label}>المدة (دقيقة) *</Text>
-                <TextInput
-                  value={duration}
-                  onChangeText={setDuration}
-                  style={styles.input}
-                  placeholder="60"
-                  keyboardType="numeric"
-                  textAlign="left"
-                />
-              </View>
-            </View>
-          ) : (
-            <>
-              <View style={styles.row}>
-                <View style={[styles.field, { flex: 1 }]}>
-                  <Text style={styles.label}>السعر الأدنى (ر.س) *</Text>
-                  <TextInput
-                    value={minPrice}
-                    onChangeText={setMinPrice}
-                    style={styles.input}
-                    placeholder="50"
-                    keyboardType="decimal-pad"
-                    textAlign="left"
-                  />
-                </View>
-                <View style={[styles.field, { flex: 1, marginRight: 12 }]}>
-                  <Text style={styles.label}>السعر الأعلى (ر.س) *</Text>
-                  <TextInput
-                    value={maxPrice}
-                    onChangeText={setMaxPrice}
-                    style={styles.input}
-                    placeholder="150"
-                    keyboardType="decimal-pad"
-                    textAlign="left"
-                  />
-                </View>
-              </View>
-              <View style={styles.field}>
-                <Text style={styles.label}>المدة (دقيقة) *</Text>
-                <TextInput
-                  value={duration}
-                  onChangeText={setDuration}
-                  style={styles.input}
-                  placeholder="60"
-                  keyboardType="numeric"
-                  textAlign="left"
-                />
-              </View>
-            </>
-          )}
-
-          {/* Discount Section */}
-          <View style={[styles.field, { marginTop: 24 }]}>
-            <Text style={styles.label}>الخصم (اختياري)</Text>
-            <Text style={styles.hint}>يمكنك إضافة خصم على الخدمة</Text>
-
-            {/* Discount Dates */}
-            <View style={styles.row}>
-              <View style={[styles.field, { flex: 1 }]}>
-                <Text style={styles.label}>تاريخ البداية</Text>
-                <TouchableOpacity
-                  style={styles.dateButton}
-                  onPress={() => setShowStartDatePicker(true)}
-                >
-                  <Ionicons name="calendar-outline" size={20} color={ACCENT} />
-                  <Text style={styles.dateButtonText}>
-                    {discountStartDate
-                      ? discountStartDate.toLocaleDateString('ar-SA')
-                      : 'اختر التاريخ'}
-                  </Text>
-                </TouchableOpacity>
-                {showStartDatePicker && (
-                  <DateTimePicker
-                    value={discountStartDate || new Date()}
-                    mode="date"
-                    display="default"
-                    onChange={(event, selectedDate) => {
-                      setShowStartDatePicker(false);
-                      if (selectedDate) {
-                        setDiscountStartDate(selectedDate);
-                      }
-                    }}
-                  />
-                )}
-              </View>
-
-              <View style={[styles.field, { flex: 1, marginRight: 12 }]}>
-                <Text style={styles.label}>تاريخ النهاية</Text>
-                <TouchableOpacity
-                  style={styles.dateButton}
-                  onPress={() => setShowEndDatePicker(true)}
-                >
-                  <Ionicons name="calendar-outline" size={20} color={ACCENT} />
-                  <Text style={styles.dateButtonText}>
-                    {discountEndDate
-                      ? discountEndDate.toLocaleDateString('ar-SA')
-                      : 'اختر التاريخ'}
-                  </Text>
-                </TouchableOpacity>
-                {showEndDatePicker && (
-                  <DateTimePicker
-                    value={discountEndDate || new Date()}
-                    mode="date"
-                    display="default"
-                    onChange={(event, selectedDate) => {
-                      setShowEndDatePicker(false);
-                      if (selectedDate) {
-                        setDiscountEndDate(selectedDate);
-                      }
-                    }}
-                  />
-                )}
-              </View>
-            </View>
-
-            {/* Discount: fixed = % ↔ single price; range = % only → discounted min–max */}
-            <View style={styles.row}>
-              <View style={[styles.field, { flex: 1 }]}>
-                <Text style={styles.label}>نسبة الخصم (%)</Text>
-                <TextInput
-                  value={discountPercentage}
-                  onChangeText={onDiscountPercentageChange}
-                  style={styles.input}
-                  placeholder="10"
-                  keyboardType="decimal-pad"
-                  textAlign="left"
-                  editable={priceType === 'fixed' ? !isCalculatingFromPrice : true}
-                />
-                {priceType === 'fixed' && isCalculatingFromPrice && (
-                  <Text style={styles.hint}>جاري الحساب التلقائي...</Text>
-                )}
-              </View>
-
-              <View style={[styles.field, { flex: 1, marginRight: 12 }]}>
-                {priceType === 'range' ? (
-                  <>
-                    <Text style={styles.label}>النطاق بعد الخصم (ر.س)</Text>
-                    <View style={[styles.input, styles.rangeDiscountPreviewBox]}>
-                      <Text
-                        style={styles.rangeDiscountPreviewText}
-                        numberOfLines={1}
-                      >
-                        {rangeDiscountPreview || '—'}
-                      </Text>
-                    </View>
-                  </>
-                ) : (
-                  <>
-                    <Text style={styles.label}>السعر بعد الخصم (ر.س)</Text>
-                    <TextInput
-                      value={discountedPrice}
-                      onChangeText={onDiscountedPriceChange}
-                      style={styles.input}
-                      placeholder="180"
-                      keyboardType="decimal-pad"
-                      textAlign="left"
-                      editable={!isCalculatingFromPercentage}
-                    />
-                    {isCalculatingFromPercentage && (
-                      <Text style={styles.hint}>جاري الحساب التلقائي...</Text>
-                    )}
-                  </>
-                )}
-              </View>
-            </View>
-            <Text style={styles.hint}>
-              {priceType === 'range'
-                ? 'لخدمات النطاق السعري: أدخلي نسبة الخصم فقط — يُطبَّق على الحدّين (مثل 50–150 → 45–135). عند تثبيت السعر النهائي لاحقاً يُحسب الخصم من السعر النهائي في الطلب.'
-                : 'أدخلي نسبة الخصم أو السعر بعد الخصم، وسيتم حساب الآخر تلقائياً'}
-            </Text>
-          </View>
-
-          {/* Actions */}
-          <View style={styles.modalActions}>
-            <TouchableOpacity style={styles.cancelBtn} onPress={onCancel}>
-              <Text style={styles.cancelBtnText}>إلغاء</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.saveBtn} onPress={onSave}>
-              <Text style={styles.saveBtnText}>حفظ</Text>
-            </TouchableOpacity>
-          </View>
-          </ScrollView>
-        </View>
-      </SafeAreaView>
+          </SafeAreaView>
+        </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }
@@ -963,7 +895,7 @@ function ServiceModal({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#fff',
+    backgroundColor: '#f2f2f7',
   },
   header: {
     flexDirection: 'row',
@@ -981,7 +913,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 20,
-    color: '#241b49',
+    color: '#333333',
     flex: 1,
     textAlign: 'right',
   },
@@ -1019,65 +951,91 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 16,
+    width: '100%',
+    alignSelf: 'center',
+  },
+  scroll: {
+    flex: 1,
+    width: '100%',
   },
   serviceCard: {
-    flexDirection: 'row',
+    width: '100%',
+    alignSelf: 'center',
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#e0e0e0',
+    backgroundColor: '#ffffff',
     padding: 16,
     marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 4,
   },
-  serviceImage: {
-    width: 80,
-    height: 80,
-    borderRadius: 8,
-    marginLeft: 12,
+  serviceCardInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    width: '100%',
   },
   serviceInfo: {
     flex: 1,
+    minWidth: 0,
+    alignItems: 'flex-end',
   },
   serviceName: {
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 16,
-    color: 'black',
+    color: '#333333',
     marginBottom: 4,
+    ...TEXT_RTL,
+    width: '100%',
   },
   serviceGroup: {
     fontFamily: 'NotoNaskhArabic_400Regular',
     fontSize: 14,
     color: '#666',
     marginBottom: 8,
+    ...TEXT_RTL,
+    width: '100%',
   },
   serviceDetails: {
     flexDirection: 'row',
     gap: 16,
+    justifyContent: 'flex-end',
+    flexWrap: 'wrap',
+    width: '100%',
+  },
+  serviceDetailPriceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   serviceDetail: {
     fontFamily: 'NotoNaskhArabic_400Regular',
     fontSize: 14,
     color: '#666',
+    ...TEXT_RTL,
   },
   discountBadge: {
     backgroundColor: '#e8f5e9',
     borderRadius: 6,
     padding: 6,
     marginTop: 8,
+    alignSelf: 'stretch',
   },
   discountText: {
     fontFamily: 'NotoNaskhArabic_500Medium',
     fontSize: 12,
     color: '#2e7d32',
+    ...TEXT_RTL,
+    width: '100%',
   },
   serviceActions: {
-    flexDirection: 'row',
-    gap: 12,
-    alignItems: 'flex-start',
+    flexDirection: 'column',
+    gap: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   editBtn: {
     padding: 8,
@@ -1110,7 +1068,7 @@ const styles = StyleSheet.create({
   modalTitle: {
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 20,
-    color: '#241b49',
+    color: '#333333',
   },
   field: {
     marginBottom: 16,
@@ -1143,7 +1101,7 @@ const styles = StyleSheet.create({
   rangeDiscountPreviewText: {
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 16,
-    color: '#241b49',
+    color: '#333333',
     textAlign: 'left',
   },
   hint: {
@@ -1152,63 +1110,6 @@ const styles = StyleSheet.create({
     color: '#999',
     marginTop: 4,
     textAlign: 'right',
-  },
-  imageUploadContainer: {
-    gap: 12,
-  },
-  imagePreview: {
-    position: 'relative',
-    width: '100%',
-    height: 200,
-    borderRadius: 12,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: '#e0e0e0',
-  },
-  imagePreviewImage: {
-    width: '100%',
-    height: '100%',
-  },
-  imageRemoveBtn: {
-    position: 'absolute',
-    top: 8,
-    left: 8,
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
-    borderRadius: 20,
-  },
-  imagePlaceholder: {
-    width: '100%',
-    height: 200,
-    borderRadius: 12,
-    borderWidth: 2,
-    borderColor: '#e0e0e0',
-    borderStyle: 'dashed',
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#f9f9f9',
-  },
-  imagePlaceholderText: {
-    fontFamily: 'NotoNaskhArabic_400Regular',
-    fontSize: 14,
-    color: '#999',
-    marginTop: 8,
-  },
-  imageUploadBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: ACCENT,
-    borderRadius: 12,
-    padding: 14,
-    gap: 8,
-  },
-  imageUploadBtnDisabled: {
-    opacity: 0.6,
-  },
-  imageUploadBtnText: {
-    fontFamily: 'NotoNaskhArabic_600SemiBold',
-    fontSize: 14,
-    color: '#fff',
   },
   dateButton: {
     flexDirection: 'row',
@@ -1297,7 +1198,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   dropdownOptionTextSelected: {
-    color: '#241b49',
+    color: '#333333',
     fontFamily: 'NotoNaskhArabic_600SemiBold',
   },
   dropdownDivider: {
@@ -1319,5 +1220,257 @@ const styles = StyleSheet.create({
   radioCircleSelected: {
     backgroundColor: ACCENT,
     borderColor: ACCENT,
+  },
+});
+
+const modalStyles = StyleSheet.create({
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    justifyContent: 'flex-end',
+  },
+  sheetWrap: {
+    width: '100%',
+    maxHeight: '92%',
+  },
+  sheet: {
+    backgroundColor: '#ffffff',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '100%',
+    direction: 'ltr',
+  },
+  handle: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: DS.borderMedium,
+    alignSelf: 'center',
+    marginTop: 10,
+    marginBottom: 4,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: DS.borderLight,
+    direction: 'ltr',
+  },
+  closeBtn: {
+    width: 40,
+    alignItems: 'flex-start',
+  },
+  headerSide: {
+    width: 40,
+  },
+  title: {
+    flex: 1,
+    fontFamily: 'NotoNaskhArabic_700Bold',
+    fontSize: 18,
+    color: DS.textPrimary,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  body: {
+    flexGrow: 0,
+    flexShrink: 1,
+    direction: 'ltr',
+  },
+  bodyContent: {
+    padding: 16,
+    paddingBottom: 8,
+    width: '100%',
+    direction: 'ltr',
+  },
+  section: {
+    marginBottom: 20,
+    width: '100%',
+    direction: 'ltr',
+  },
+  sectionTitle: {
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+    fontSize: 15,
+    color: DS.textPrimary,
+    marginBottom: 10,
+    width: '100%',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  sectionHint: {
+    fontFamily: 'NotoNaskhArabic_400Regular',
+    fontSize: 13,
+    color: DS.textSecondary,
+    marginBottom: 14,
+    width: '100%',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  sectionCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: DS.borderLight,
+    width: '100%',
+    direction: 'ltr',
+  },
+  field: {
+    marginBottom: 14,
+    width: '100%',
+    direction: 'ltr',
+  },
+  fieldLast: {
+    marginBottom: 0,
+    width: '100%',
+    direction: 'ltr',
+  },
+  label: {
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+    fontSize: 13,
+    color: DS.textSecondary,
+    marginBottom: 8,
+    width: '100%',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  hint: {
+    fontFamily: 'NotoNaskhArabic_400Regular',
+    fontSize: 12,
+    color: DS.textTertiary,
+    marginTop: 6,
+    width: '100%',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  input: {
+    borderWidth: 1,
+    borderColor: DS.borderMedium,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: Platform.OS === 'ios' ? 14 : 12,
+    fontSize: 16,
+    fontFamily: 'NotoNaskhArabic_400Regular',
+    backgroundColor: '#fafafa',
+    color: DS.textPrimary,
+    width: '100%',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  row: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 14,
+    width: '100%',
+    direction: 'ltr',
+  },
+  halfField: {
+    flex: 1,
+    minWidth: 0,
+    direction: 'ltr',
+  },
+  pillRow: {
+    flexDirection: 'row',
+    gap: 10,
+    width: '100%',
+    direction: 'ltr',
+  },
+  pill: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: DS.borderMedium,
+    backgroundColor: '#fafafa',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pillActive: {
+    borderColor: ACCENT,
+    backgroundColor: DS.primaryLighter,
+  },
+  pillText: {
+    fontFamily: 'NotoNaskhArabic_500Medium',
+    fontSize: 14,
+    color: DS.textSecondary,
+    textAlign: 'center',
+    writingDirection: 'rtl',
+  },
+  pillTextActive: {
+    color: ACCENT,
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+  },
+  dateButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: DS.borderMedium,
+    borderRadius: 12,
+    padding: 14,
+    backgroundColor: '#fafafa',
+    gap: 8,
+    width: '100%',
+    direction: 'ltr',
+  },
+  dateButtonText: {
+    fontFamily: 'NotoNaskhArabic_400Regular',
+    fontSize: 14,
+    color: DS.textPrimary,
+    flex: 1,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  rangeDiscountPreviewBox: {
+    justifyContent: 'center',
+    minHeight: 50,
+    width: '100%',
+  },
+  rangeDiscountPreviewText: {
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+    fontSize: 16,
+    color: DS.textPrimary,
+    width: '100%',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  footer: {
+    flexDirection: 'row',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: Platform.OS === 'ios' ? 8 : 16,
+    borderTopWidth: 1,
+    borderTopColor: DS.borderLight,
+    backgroundColor: '#ffffff',
+    direction: 'ltr',
+  },
+  cancelBtn: {
+    flex: 1,
+    backgroundColor: '#f5f5f5',
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  cancelBtnText: {
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+    fontSize: 16,
+    color: DS.textSecondary,
+    textAlign: 'center',
+    writingDirection: 'rtl',
+  },
+  saveBtn: {
+    flex: 1,
+    backgroundColor: ACCENT,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  saveBtnText: {
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+    fontSize: 16,
+    color: '#fff',
+    textAlign: 'center',
+    writingDirection: 'rtl',
   },
 });

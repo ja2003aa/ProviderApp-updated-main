@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Alert, ActivityIndicator, RefreshControl } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useTabScreenBottomPadding } from '../../../hooks/useTabScreenBottomPadding';
+import { formatSar } from '../../../lib/currency/sar';
 
 interface Invoice {
   id: string;
@@ -30,6 +32,7 @@ interface Account {
 }
 
 export default function AccountingServicePage() {
+  const tabBottomPadding = useTabScreenBottomPadding();
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [payouts, setPayouts] = useState<Payout[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -129,12 +132,11 @@ export default function AccountingServicePage() {
     }
   };
 
-  const formatCurrency = (amount: number) => {
-    return `ر.س ${amount.toFixed(2)}`;
-  };
+  const formatCurrency = (amount: number) =>
+    formatSar(amount, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('ar-SA');
+    return new Date(dateString).toLocaleDateString('ar-SA-u-nu-latn');
   };
 
   const translateAccountType = (accountType: string) => {
@@ -210,7 +212,7 @@ export default function AccountingServicePage() {
               <Text style={styles.listItemAmount}>{formatCurrency(invoice.totalAmount)}</Text>
             </View>
             <Text style={styles.listItemSubtitle}>
-              {invoice.customerName || 'لا يوجد اسم العميل'}
+              {invoice.customerName || 'لا يوجد اسم العميلة'}
             </Text>
             <View style={styles.listItemFooter}>
               <Text style={styles.listItemDate}>{formatDate(invoice.createdAt)}</Text>
@@ -322,6 +324,7 @@ export default function AccountingServicePage() {
 
       <ScrollView 
         style={styles.content}
+        contentContainerStyle={{ paddingBottom: tabBottomPadding }}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
         }
@@ -338,7 +341,7 @@ export default function AccountingServicePage() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#f2f2f7',
   },
   header: {
     alignItems: 'center',

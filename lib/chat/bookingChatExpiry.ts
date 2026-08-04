@@ -1,7 +1,11 @@
 import { Timestamp } from 'firebase/firestore';
 import { parseAmPmTimeToMinutes, RIYADH_TZ } from './saudiTime';
 
+/** Kept for compatibility; chats no longer expire. */
 export const BOOKING_CHAT_GRACE_HOURS = 24;
+
+/** Far-future expiry so legacy docs/rules that still check expiresAt stay open. */
+export const BOOKING_CHAT_OPEN_UNTIL = new Date('2099-12-31T23:59:59.000Z');
 const RIYADH_OFFSET_MS = 3 * 60 * 60 * 1000;
 
 export function getBookingAppointmentEndMs(
@@ -32,50 +36,29 @@ export function getBookingAppointmentEndMs(
 }
 
 export function computeBookingChatExpiresAtMs(
-  dateYmd: string | null | undefined,
-  endTimeStr: string | null | undefined,
-  startTimeStr: string | null | undefined,
-  durationMinSnapshot: number | null = null
-): number | null {
-  const endMs = getBookingAppointmentEndMs(
-    dateYmd,
-    endTimeStr,
-    startTimeStr,
-    durationMinSnapshot
-  );
-  if (endMs == null) return null;
-  return endMs + BOOKING_CHAT_GRACE_HOURS * 60 * 60 * 1000;
+  _dateYmd?: string | null,
+  _endTimeStr?: string | null,
+  _startTimeStr?: string | null,
+  _durationMinSnapshot: number | null = null
+): number {
+  return BOOKING_CHAT_OPEN_UNTIL.getTime();
 }
 
 export function computeBookingChatExpiresAtTimestamp(
-  dateYmd: string | null | undefined,
-  endTimeStr: string | null | undefined,
-  startTimeStr: string | null | undefined,
-  durationMinSnapshot: number | null = null
+  _dateYmd?: string | null,
+  _endTimeStr?: string | null,
+  _startTimeStr?: string | null,
+  _durationMinSnapshot: number | null = null
 ) {
-  const ms = computeBookingChatExpiresAtMs(
-    dateYmd,
-    endTimeStr,
-    startTimeStr,
-    durationMinSnapshot
-  );
-  if (ms == null) return null;
-  return Timestamp.fromMillis(ms);
+  return Timestamp.fromDate(BOOKING_CHAT_OPEN_UNTIL);
 }
 
+/** Chats stay open indefinitely between provider and client. */
 export function isBookingChatExpired(
-  expiresAt: { toMillis?: () => number } | number | null | undefined,
-  nowMs = Date.now()
+  _expiresAt?: { toMillis?: () => number } | number | null,
+  _nowMs = Date.now()
 ): boolean {
-  if (!expiresAt) return true;
-  const ms =
-    typeof (expiresAt as { toMillis?: () => number }).toMillis === 'function'
-      ? (expiresAt as { toMillis: () => number }).toMillis()
-      : typeof expiresAt === 'number'
-        ? expiresAt
-        : null;
-  if (ms == null) return true;
-  return nowMs >= ms;
+  return false;
 }
 
 export { RIYADH_TZ };

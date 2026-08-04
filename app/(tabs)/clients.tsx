@@ -16,18 +16,22 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from "@expo-google-fonts/noto-naskh-arabic";
 import { Ionicons } from "@expo/vector-icons";
-import { router, useFocusEffect } from "expo-router";
+import { useFocusEffect, router } from "expo-router";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { Platform } from "react-native";
+import { formatSar, formatSarLtr } from "../../lib/currency/sar";
 import { clientsFirebaseApi } from "../../lib/clients/firebase-clients-api";
 import { providerFirebaseApi } from "../../lib/provider/firebase-provider-api";
 import type { ClientProfile, ClientTag, ClientVisit, LifecycleStage, LoyaltyTag } from "../../lib/clients/types";
 import { normalizeArabicDigits as normArDigits } from "../../lib/arabicDigits";
 import { useAuth } from "../../context/AuthContext";
 import { usePermissions } from "../../hooks/usePermissions";
-import { Card, Input, AppHeader } from "../../components/ui";
-import { collection, doc, getDoc, getDocs, query as firestoreQuery, where } from "firebase/firestore";
+import { useTabScreenBottomPadding } from "../../hooks/useTabScreenBottomPadding";
+import { Card, Input, AppHeader, SarAmount } from "../../components/ui";
+import { ClientPersonAvatar } from "../../components/clients/ClientNameWithAvatar";
+import { ClientRatingBadge } from "../../components/clients/ClientRatingBadge";
+import { collection, doc, getDoc, getDocs, limit, query as firestoreQuery, where } from "firebase/firestore";
 import { db } from "../../lib/firebase";
 import { DesignSystem } from "../../utils/designSystem";
 import { subscribeToBookings } from "../../lib/calendar/firebase";
@@ -38,8 +42,17 @@ import {
   type RawBookingForClient,
 } from "../../lib/clients/clientAppointmentSummary";
 import { resolveBookingVisitAmount } from "../../lib/clients/bookingVisitAmount";
+import { normalizeToE164 } from "../../lib/clients/phone-utils";
+import { bookingChatPath } from "../../lib/chat/providerBookingChatAccess";
+import { ensureBookingChatForBooking, ensureClientSalonChat } from "../../lib/chat/bookingChatService";
+import { fetchClientReviewsSummaries } from "../../lib/reviews/clientReviewsSummary";
 
 const ACCENT = DesignSystem.colors.primary;
+const CLIENTS_SCREEN_BG = "#f2f2f7";
+const ACTION_ICON_NEUTRAL = {
+  border: "#E8E8ED",
+  icon: "#3A3A3C",
+} as const;
 
 /**
  * Visit card row only: fixed physical positions (price left, text column right).
@@ -72,6 +85,7 @@ function buildVisitHistoryFromPastBookings(pastBookings: RawBookingForClient[]) 
 }
 
 export default function ClientsScreen() {
+  const tabBottomPadding = useTabScreenBottomPadding();
   const { user } = useAuth();
   const { isExpert } = usePermissions();
   
@@ -85,6 +99,7 @@ export default function ClientsScreen() {
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [clients, setClients] = useState<ClientProfile[]>([]);
+  const [clientRatings, setClientRatings] = useState<Record<string, number>>({});
   const [selected, setSelected] = useState<ClientProfile | null>(null);
   const [editClient, setEditClient] = useState<ClientProfile | null>(null);
   const [stylistId, setStylistId] = useState<string | null>(null);
@@ -303,13 +318,25 @@ export default function ClientsScreen() {
       // Attach lastVisit & upcomingAppointment based on bookings
       const enhanced = await attachAppointmentsToClients(list, stylistId);
       console.log('✅ Clients after attaching appointments:', enhanced.length);
+
+      const userIds = enhanced
+        .map((client) => client.userId)
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+      const summaries = await fetchClientReviewsSummaries(userIds, stylistId);
+      const ratings: Record<string, number> = {};
+      summaries.forEach((summary, userId) => {
+        if (summary.count > 0) {
+          ratings[userId] = summary.averageRating;
+        }
+      });
+      setClientRatings(ratings);
       setClients(enhanced);
       setSelected((prev) =>
         prev ? enhanced.find((c) => c.id === prev.id) ?? null : null
       );
     } catch (error) {
       console.error('❌ Error loading clients:', error);
-      Alert.alert('خطأ', 'فشل في تحميل قائمة العملاء');
+      Alert.alert('خطأ', 'فشل في تحميل قائمة العميلات');
     } finally {
       setLoading(false);
     }
@@ -347,23 +374,170 @@ export default function ClientsScreen() {
     };
   }, [stylistId]);
 
-  const handleCall = (phone: string) => {
-    Linking.openURL(`tel:${phone}`).catch(() => {});
+  const handleCall = async (phone: string) => {
+    const raw = normArDigits((phone || "").trim());
+    if (!raw) {
+      Alert.alert("لا يوجد رقم", "هذه العميلة ليس لديها رقم جوال.");
+      return;
+    }
+
+    const e164 = normalizeToE164(raw);
+    const digits = e164.replace(/[^\d]/g, "");
+    if (digits.length < 9) {
+      Alert.alert("رقم غير صالح", "رقم جوال هذه العميلة غير مكتمل.");
+      return;
+    }
+
+    // iOS: telprompt shows the system call sheet; Android: tel opens the dialer.
+    const urls =
+      Platform.OS === "ios"
+        ? [`telprompt:${digits}`, `tel:+${digits}`, `tel:${digits}`]
+        : [`tel:+${digits}`, `tel:${digits}`];
+
+    console.log("📞 Dialing client phone:", { raw, e164, digits, urls });
+
+    try {
+      // Let the press animation finish before leaving the app (iOS can drop the open otherwise).
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      let opened = false;
+      for (const url of urls) {
+        try {
+          await Linking.openURL(url);
+          opened = true;
+          break;
+        } catch (err) {
+          console.warn("📞 openURL failed for", url, err);
+        }
+      }
+
+      if (!opened) {
+        Alert.alert(
+          "تعذر الاتصال",
+          Platform.OS === "ios"
+            ? "لا يمكن فتح الاتصال من المحاكي. جرّبي على جهاز حقيقي، أو تأكدي من رقم الجوال."
+            : "تأكدي من رقم الجوال وحاولي مرة أخرى."
+        );
+      }
+    } catch (error) {
+      console.error("📞 handleCall error:", error);
+      Alert.alert("تعذر الاتصال", "حدث خطأ أثناء محاولة الاتصال.");
+    }
   };
 
-  const handleWhatsapp = (phone: string) => {
-    const normalized = phone.replace(/[^0-9+]/g, "");
-    const url = `https://wa.me/${normalized.replace(/^\+/, "")}`;
-    Linking.openURL(url).catch(() => {});
+  const resolveClientBookingId = async (client: ClientProfile): Promise<string | null> => {
+    const upcoming = getEffectiveUpcomingAppointment(client);
+    if (upcoming?.id) return upcoming.id;
+    if (client.lastVisit?.id) return client.lastVisit.id;
+    if (client.visitHistory?.[0]?.id) return client.visitHistory[0].id;
+
+    const userId = (client as { userId?: string | null }).userId;
+    if (!userId || !stylistId) return null;
+
+    try {
+      const bookingsRef = collection(db, "bookings");
+      const snapshot = await getDocs(
+        firestoreQuery(
+          bookingsRef,
+          where("stylistId", "==", stylistId),
+          where("userId", "==", userId),
+          limit(25)
+        )
+      );
+      if (snapshot.empty) return null;
+
+      let bestId: string | null = null;
+      let bestTs = -1;
+      snapshot.forEach((snap) => {
+        const data = snap.data() as { date?: string; time?: string; startTime?: string };
+        const start = parseBookingDateTime(data.date || "", data.time || data.startTime || "");
+        const ts = start.getTime();
+        if (Number.isFinite(ts) && ts >= bestTs) {
+          bestTs = ts;
+          bestId = snap.id;
+        }
+      });
+      return bestId || snapshot.docs[0]?.id || null;
+    } catch (error) {
+      console.warn("resolveClientBookingId failed:", error);
+      return null;
+    }
+  };
+
+  const handleOpenChat = async (client: ClientProfile) => {
+    try {
+      const userId = (client as { userId?: string | null }).userId;
+      if (!userId || !stylistId) {
+        Alert.alert(
+          "تعذر فتح المحادثة",
+          "لا يمكن فتح المحادثة بدون حساب عميلة مرتبط بتطبيق زينة."
+        );
+        return;
+      }
+
+      const bookingId = await resolveClientBookingId(client);
+      let chatId: string;
+
+      if (bookingId) {
+        const bookingSnap = await getDoc(doc(db, "bookings", bookingId));
+        const bookingData = bookingSnap.exists()
+          ? (bookingSnap.data() as Record<string, unknown>)
+          : {
+              userId,
+              stylistId,
+              clientNameSnapshot: client.name,
+            };
+
+        if (!bookingData.userId || !bookingData.stylistId) {
+          Alert.alert(
+            "تعذر فتح المحادثة",
+            "بيانات العميلة أو الحجز غير مكتملة لفتح المحادثة."
+          );
+          return;
+        }
+
+        chatId = await ensureBookingChatForBooking(bookingId, bookingData, {
+          name: client.name,
+          avatarUrl: client.avatarUrl ?? null,
+          avatarColorIndex: client.avatarColorIndex ?? null,
+        });
+      } else {
+        chatId = await ensureClientSalonChat(stylistId, userId, {
+          name: client.name,
+          avatarUrl: client.avatarUrl ?? null,
+          avatarColorIndex: client.avatarColorIndex ?? null,
+        });
+      }
+
+      router.push(bookingChatPath(chatId) as never);
+    } catch (error) {
+      console.error("💬 handleOpenChat error:", error);
+      Alert.alert("تعذر فتح المحادثة", "حدث خطأ أثناء فتح المحادثة. حاولي مرة أخرى.");
+    }
   };
 
   const formatDateTime = (iso?: string | null) => {
     if (!iso) return "—";
     try {
       const date = new Date(iso);
-      return new Intl.DateTimeFormat("ar-SA", {
+      return new Intl.DateTimeFormat("ar-SA-u-nu-latn", {
         dateStyle: "full",
         timeStyle: "short",
+      }).format(date);
+    } catch (error) {
+      return iso;
+    }
+  };
+
+  const formatDateDay = (iso?: string | null) => {
+    if (!iso) return "—";
+    try {
+      const date = new Date(iso);
+      return new Intl.DateTimeFormat("ar-SA-u-nu-latn", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric",
       }).format(date);
     } catch (error) {
       return iso;
@@ -377,12 +551,9 @@ export default function ClientsScreen() {
   }
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: DesignSystem.colors.background }} edges={['left', 'right']}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: CLIENTS_SCREEN_BG }} edges={['left', 'right']}>
       <AppHeader />
       <View style={styles.header}>
-        <View style={styles.headerRow}>
-          <Text style={styles.title}>العميلات</Text>
-        </View>
         <Input
           placeholder="ابحث بالاسم أو الجوال"
           value={query}
@@ -395,7 +566,8 @@ export default function ClientsScreen() {
       <FlatList
         data={clients}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={{ padding: DesignSystem.spacing.base, paddingBottom: 120 }}
+        style={{ backgroundColor: CLIENTS_SCREEN_BG }}
+        contentContainerStyle={{ padding: DesignSystem.spacing.base, paddingBottom: tabBottomPadding }}
         refreshing={loading}
         onRefresh={load}
         ListEmptyComponent={!loading ? (
@@ -412,16 +584,17 @@ export default function ClientsScreen() {
         renderItem={({ item }) => (
           <ClientCard
             client={item}
+            averageClientRating={item.userId ? clientRatings[item.userId] : undefined}
             onPress={() => {
               console.log('Opening client card for:', item.name);
               setSelected(item);
             }}
-            onCall={() => handleCall(item.phone)}
-            onWhatsapp={() => handleWhatsapp(item.phone)}
-            onBook={() => router.push({ pathname: "/calendar", params: { clientId: item.id } })}
-            formatDateTime={formatDateTime}
+            onCall={() => handleCall(item.phone || (item as { phoneE164?: string }).phoneE164 || "")}
+            onChat={() => handleOpenChat(item)}
+            formatDateTime={formatDateDay}
           />
         )}
+        keyboardShouldPersistTaps="handled"
       />
 
       <ClientDetailModal
@@ -431,7 +604,7 @@ export default function ClientsScreen() {
           setSelected(null);
         }}
         onCall={handleCall}
-        onWhatsapp={handleWhatsapp}
+        onChat={handleOpenChat}
         formatDateTime={formatDateTime}
         onUpdate={(updated) => {
           setClients((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
@@ -448,105 +621,135 @@ export default function ClientsScreen() {
 
 function ClientCard({
   client,
+  averageClientRating,
   onPress,
   onCall,
-  onWhatsapp,
-  onBook,
+  onChat,
   formatDateTime,
 }: {
   client: ClientProfile;
+  averageClientRating?: number;
   onPress: () => void;
   onCall: () => void;
-  onWhatsapp: () => void;
-  onBook: () => void;
+  onChat: () => void;
   formatDateTime: (iso?: string | null) => string;
 }) {
+  const upcoming = getEffectiveUpcomingAppointment(client);
+  const visits = client.totalVisits || 0;
+  const spent = client.totalMoneySpent
+    ? formatSar(client.totalMoneySpent)
+    : formatSar(0);
+
+  const metaLine = upcoming
+    ? `موعد قادم · ${formatDateTime(upcoming.scheduledFor)}`
+    : client.lastVisit
+      ? `آخر زيارة · ${formatDateTime(client.lastVisit.date)}`
+      : null;
+
   return (
-    <Card onPress={onPress} variant="elevated" style={styles.cardContainer}>
-      <View style={styles.cardContent}>
-        <View style={{ flex: 1, gap: DesignSystem.spacing.sm }}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-            <Text style={styles.cardName}>{client.name}</Text>
-          </View>
-          {client.isBlocked && (
-            <View style={styles.cardTagsRow}>
-              <View style={[styles.tagPill, { backgroundColor: '#ffebee', borderColor: '#f44336' }]}>
-                <Ionicons name="ban" size={12} color="#f44336" style={{ marginLeft: 4 }} />
-                <Text style={[styles.tagPillText, { color: '#f44336' }]}>محظورة</Text>
+    <Card variant="elevated" style={styles.cardContainer} padding={14}>
+      <View style={styles.cardTopRow}>
+        <Pressable style={styles.cardPressable} onPress={onPress}>
+          <ClientPersonAvatar
+            name={client.name}
+            salonClientId={client.id}
+            userId={client.userId}
+            imageUri={client.avatarUrl}
+            colorIndex={client.avatarColorIndex}
+            size={48}
+            style={styles.cardAvatar}
+          />
+
+          <View style={styles.cardMain}>
+            <View style={styles.cardNameRow}>
+              <Text style={styles.cardName} numberOfLines={1}>
+                {client.name}
+              </Text>
+              <View style={styles.cardBadges}>
+                {client.isBlocked && (
+                  <View style={[styles.cardBadge, styles.cardBadgeBlocked]}>
+                    <Ionicons name="ban" size={11} color="#d32f2f" />
+                    <Text style={[styles.cardBadgeText, { color: "#d32f2f" }]}>محظورة</Text>
+                  </View>
+                )}
+                {client.tags?.includes("vip") && (
+                  <View style={[styles.cardBadge, styles.cardBadgeVip]}>
+                    <Ionicons name="star" size={11} color="#c67a00" />
+                    <Text style={[styles.cardBadgeText, { color: "#c67a00" }]}>VIP</Text>
+                  </View>
+                )}
+                {client.tags?.includes("loyal") && !client.tags?.includes("vip") && (
+                  <View style={[styles.cardBadge, styles.cardBadgeLoyal]}>
+                    <Ionicons name="heart" size={11} color="#2e7d32" />
+                    <Text style={[styles.cardBadgeText, { color: "#2e7d32" }]}>مخلصة</Text>
+                  </View>
+                )}
               </View>
             </View>
-          )}
-          <View style={styles.cardSection}>
-            <Ionicons name="calendar-outline" size={16} color={DesignSystem.colors.textSecondary} />
-            <Text style={styles.cardMeta}>
-              آخر زيارة: {client.lastVisit ? formatDateTime(client.lastVisit.date) : "—"}
-            </Text>
-          </View>
-          <View style={styles.cardSection}>
-            <Ionicons name="time-outline" size={16} color={DesignSystem.colors.textSecondary} />
-            <Text style={styles.cardMeta}>
-              الموعد القادم: {(() => {
-                const upcoming = getEffectiveUpcomingAppointment(client);
-                return upcoming ? formatDateTime(upcoming.scheduledFor) : "—";
-              })()}
-            </Text>
-          </View>
-          {/* Loyalty & Stats Section */}
-          <View style={[styles.cardSection, { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: 'rgba(152, 132, 180, 0.2)' }]}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {client.tags?.includes('vip') && (
-                <View style={[styles.tagPill, { backgroundColor: '#fff3e0', borderColor: '#ff9800' }]}>
-                  <Ionicons name="star" size={12} color="#ff9800" style={{ marginLeft: 4 }} />
-                  <Text style={[styles.tagPillText, { color: '#ff9800' }]}>VIP</Text>
-                </View>
-              )}
-              {client.tags?.includes('loyal') && (
-                <View style={[styles.tagPill, { backgroundColor: '#e8f5e9', borderColor: '#4caf50' }]}>
-                  <Ionicons name="heart" size={12} color="#4caf50" style={{ marginLeft: 4 }} />
-                  <Text style={[styles.tagPillText, { color: '#4caf50' }]}>عميلة مخلصة</Text>
-                </View>
-              )}
-            </View>
-          </View>
-          <View style={[styles.cardSection, { flexDirection: 'row', justifyContent: 'space-between', gap: 12 }]}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Ionicons name="people-outline" size={14} color={DesignSystem.colors.textSecondary} />
-              <Text style={[styles.cardMeta, { fontSize: 12 }]}>
-                {client.totalVisits || 0} زيارة
-              </Text>
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-              <Ionicons name="cash-outline" size={14} color={DesignSystem.colors.textSecondary} />
-              <Text style={[styles.cardMeta, { fontSize: 12 }]}>
-                {client.totalMoneySpent ? `${client.totalMoneySpent.toLocaleString('ar-SA')} ر.س` : '0 ر.س'}
-              </Text>
-            </View>
-            {client.loyaltyPoints && client.loyaltyPoints > 0 && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                <Ionicons name="diamond-outline" size={14} color={DesignSystem.colors.textSecondary} />
-                <Text style={[styles.cardMeta, { fontSize: 12 }]}>
-                  {client.loyaltyPoints} نقطة
+
+            {metaLine ? (
+              <View style={[styles.cardMetaRow, PHYSICAL_END_COLUMN]}>
+                <Text style={styles.cardMeta} numberOfLines={1}>
+                  {`\u200F${metaLine}`}
                 </Text>
               </View>
+            ) : (
+              <View style={PHYSICAL_END_COLUMN}>
+                <Text style={styles.cardMetaMuted}>لا يوجد مواعيد بعد</Text>
+              </View>
             )}
+
+            <View style={styles.cardStatsRow}>
+              <Text style={styles.cardStatText}>{visits} زيارة</Text>
+              <View style={styles.cardStatDot} />
+              <Text style={styles.cardStatText}>{spent}</Text>
+              {(client.loyaltyPoints || 0) > 0 && (
+                <>
+                  <View style={styles.cardStatDot} />
+                  <Text style={styles.cardStatText}>{client.loyaltyPoints} نقطة</Text>
+                </>
+              )}
+            </View>
           </View>
-        </View>
-        <View style={styles.cardActions}>
-          <ActionButton icon="call" label="اتصال" onPress={onCall} />
-          <ActionButton icon="logo-whatsapp" label="واتساب" onPress={onWhatsapp} />
-          <ActionButton icon="calendar" label="حجز" onPress={onBook} />
+        </Pressable>
+
+        <View style={styles.cardSideColumn} pointerEvents="box-none">
+          <ClientRatingBadge averageRating={averageClientRating} />
+          <View style={styles.cardActions}>
+            <ActionButton
+              icon="call-outline"
+              onPress={onCall}
+            />
+            <ActionButton
+              icon="chatbubble-ellipses-outline"
+              onPress={onChat}
+            />
+          </View>
         </View>
       </View>
     </Card>
   );
 }
 
-function ActionButton({ icon, label, onPress }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void }) {
+function ActionButton({
+  icon,
+  onPress,
+  accent = ACTION_ICON_NEUTRAL.icon,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  onPress: () => void;
+  accent?: string;
+}) {
   return (
-    <Pressable style={styles.actionBtn} onPress={onPress}>
-      <Ionicons name={icon} size={16} color={ACCENT} />
-      <Text style={styles.actionBtnText}>{label}</Text>
-    </Pressable>
+    <TouchableOpacity
+      style={styles.actionBtn}
+      onPress={onPress}
+      activeOpacity={0.65}
+      hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+      accessibilityRole="button"
+    >
+      <Ionicons name={icon} size={18} color={accent} />
+    </TouchableOpacity>
   );
 }
 
@@ -568,7 +771,7 @@ function ClientDetailModal({
   client,
   onClose,
   onCall,
-  onWhatsapp,
+  onChat,
   formatDateTime,
   onUpdate,
 }: {
@@ -576,7 +779,7 @@ function ClientDetailModal({
   client: ClientProfile | null;
   onClose: () => void;
   onCall: (phone: string) => void;
-  onWhatsapp: (phone: string) => void;
+  onChat: (client: ClientProfile) => void;
   formatDateTime: (iso?: string | null) => string;
   onUpdate: (client: ClientProfile) => void;
 }) {
@@ -713,10 +916,10 @@ function ClientDetailModal({
               <>
                 <DetailRow icon="call-outline" label="الجوال" value={client.phone} onPress={() => onCall(client.phone)} />
                 <DetailRow
-                  icon="logo-whatsapp"
-                  label="واتساب"
-                  value="بدء محادثة"
-                  onPress={() => onWhatsapp(client.phone)}
+                  icon="chatbubble-ellipses-outline"
+                  label="المحادثة"
+                  value="فتح المحادثة"
+                  onPress={() => onChat(client)}
                 />
                 <DetailRow icon="location-outline" label="المدينة" value={client.city ?? "—"} />
                 <DetailRow icon="home-outline" label="الحي" value={client.district ?? "—"} />
@@ -755,7 +958,7 @@ function ClientDetailModal({
             <DetailRow
               icon="cash-outline"
               label="إجمالي الإنفاق"
-              value={client.totalMoneySpent ? `${client.totalMoneySpent.toLocaleString('ar-SA')} ر.س` : "0 ر.س"}
+              value={client.totalMoneySpent ? formatSar(client.totalMoneySpent) : formatSar(0)}
             />
             <DetailRow
               icon="diamond-outline"
@@ -765,7 +968,7 @@ function ClientDetailModal({
             <DetailRow
               icon="stats-chart-outline"
               label="متوسط الفاتورة"
-              value={client.averageTicket ? `${Math.round(client.averageTicket).toLocaleString('ar-SA')} ر.س` : "—"}
+              value={client.averageTicket ? formatSar(Math.round(client.averageTicket)) : "—"}
             />
             {/* VIP & Loyalty Tags */}
             {!editMode && (
@@ -885,13 +1088,35 @@ function ClientDetailModal({
 
                 return (
                   <>
-                    <DetailRow icon="wallet-outline" label="إجمالي الإنفاق" value={`${totalSpent.toLocaleString('en-US')} ر.س`} />
-                    <DetailRow icon="cash-outline" label="متوسط الفاتورة" value={avgTicket > 0 ? `${avgTicket.toLocaleString('en-US')} ر.س` : "—"} />
+                    <DetailRow
+                      icon="wallet-outline"
+                      label="إجمالي الإنفاق"
+                      value={<SarAmount amount={totalSpent} style={styles.detailValue} />}
+                    />
+                    <DetailRow
+                      icon="cash-outline"
+                      label="متوسط الفاتورة"
+                      value={
+                        avgTicket > 0 ? (
+                          <SarAmount amount={avgTicket} style={styles.detailValue} />
+                        ) : (
+                          "—"
+                        )
+                      }
+                    />
                     {maxTicket > 0 && (
-                      <DetailRow icon="trending-up-outline" label="أكبر فاتورة" value={`${maxTicket.toLocaleString('en-US')} ر.س`} />
+                      <DetailRow
+                        icon="trending-up-outline"
+                        label="أكبر فاتورة"
+                        value={<SarAmount amount={maxTicket} style={styles.detailValue} />}
+                      />
                     )}
                     {minTicket > 0 && minTicket !== maxTicket && (
-                      <DetailRow icon="trending-down-outline" label="أصغر فاتورة" value={`${minTicket.toLocaleString('en-US')} ر.س`} />
+                      <DetailRow
+                        icon="trending-down-outline"
+                        label="أصغر فاتورة"
+                        value={<SarAmount amount={minTicket} style={styles.detailValue} />}
+                      />
                     )}
                   </>
                 );
@@ -908,7 +1133,7 @@ function ClientDetailModal({
                 <View key={note.id} style={styles.noteItem}>
                   <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
                     <Text style={styles.noteAuthor}>{note.author}</Text>
-                    <Text style={styles.noteDate}>{new Intl.DateTimeFormat("ar-SA", { dateStyle: "medium", timeStyle: "short" }).format(new Date(note.createdAt))}</Text>
+                    <Text style={styles.noteDate}>{new Intl.DateTimeFormat("ar-SA-u-nu-latn", { dateStyle: "medium", timeStyle: "short" }).format(new Date(note.createdAt))}</Text>
                   </View>
                   <Text style={styles.noteContent}>{note.content}</Text>
                 </View>
@@ -927,7 +1152,7 @@ function ClientDetailModal({
                     <Text style={[styles.blockedText, { color: '#f44336' }]}>هذه العميلة محظورة</Text>
                     {client.blockedAt && (
                       <Text style={[styles.blockedSubtext, { color: '#d32f2f' }]}>
-                        تم الحظر في: {new Intl.DateTimeFormat("ar-SA", { dateStyle: "medium", timeStyle: "short" }).format(new Date(client.blockedAt))}
+                        تم الحظر في: {new Intl.DateTimeFormat("ar-SA-u-nu-latn", { dateStyle: "medium", timeStyle: "short" }).format(new Date(client.blockedAt))}
                       </Text>
                     )}
                   </View>
@@ -937,7 +1162,7 @@ function ClientDetailModal({
                   onPress={() => {
                     Alert.alert(
                       "إلغاء الحظر",
-                      `هل أنت متأكدة من إلغاء حظر ${client.name}؟\n\nستتمكن العميلة من حجز مواعيد مرة أخرى.`,
+                      `هل أنتِ متأكدة من إلغاء حظر ${client.name}؟\n\nستتمكن العميلة من حجز مواعيد مرة أخرى.`,
                       [
                         { text: "إلغاء", style: "cancel" },
                         {
@@ -966,7 +1191,7 @@ function ClientDetailModal({
                 onPress={() => {
                   Alert.alert(
                     "حظر العميلة",
-                    `هل أنت متأكدة من حظر ${client.name}؟\n\nلن تتمكن العميلة من حجز أي مواعيد بعد الحظر.`,
+                    `هل أنتِ متأكدة من حظر ${client.name}؟\n\nلن تتمكن العميلة من حجز أي مواعيد بعد الحظر.`,
                     [
                       { text: "إلغاء", style: "cancel" },
                       {
@@ -1005,7 +1230,7 @@ function ClientDetailModal({
 
 function formatVisitPrice(total?: number): string {
   if (!total || total <= 0) return "—";
-  return `${total.toLocaleString("en-US")} ر.س`;
+  return formatSar(total);
 }
 
 function VisitHistoryModal({
@@ -1044,7 +1269,7 @@ function VisitHistoryModal({
       }
     } catch (error) {
       console.error("print error", error);
-      Alert.alert("خطأ", "تعذّر إنشاء ملف PDF. حاول مرة أخرى.");
+      Alert.alert("خطأ", "تعذّر إنشاء ملف PDF. حاولي مرة أخرى.");
     }
   };
 
@@ -1123,7 +1348,7 @@ function buildVisitHistoryHtml(client: ClientProfile, visits: ClientVisit[], for
         <td>${escapeHtml(visitDate)}</td>
         <td>${escapeHtml(visit.service)}</td>
         <td>${escapeHtml(visit.staff || "—")}</td>
-        <td style="text-align: left;">${visit.total > 0 ? `${visit.total.toLocaleString('en-US')} ر.س` : "—"}</td>
+        <td style="text-align: left;">${visit.total > 0 ? formatSarLtr(visit.total) : "—"}</td>
       </tr>
     `;
   }).join("");
@@ -1145,7 +1370,7 @@ function buildVisitHistoryHtml(client: ClientProfile, visits: ClientVisit[], for
             text-align: center;
             margin-bottom: 4px;
             font-size: 24px;
-            color: #241b49;
+            color: #333333;
           }
           .client-info {
             text-align: center;
@@ -1237,15 +1462,15 @@ function buildVisitHistoryHtml(client: ClientProfile, visits: ClientVisit[], for
             </div>
             <div class="summary-item">
               <span class="summary-label">إجمالي الإنفاق:</span><br>
-              <strong>${totalSpent.toLocaleString('en-US')} ر.س</strong>
+              <strong>${formatSarLtr(totalSpent)}</strong>
             </div>
             <div class="summary-item">
               <span class="summary-label">متوسط الفاتورة:</span><br>
-              <strong>${avgTicket > 0 ? `${avgTicket.toLocaleString('en-US')} ر.س` : "—"}</strong>
+              <strong>${avgTicket > 0 ? formatSarLtr(avgTicket) : "—"}</strong>
             </div>
           </div>
         </div>
-        <div class="meta">تم التصدير في ${escapeHtml(new Date().toLocaleString("ar-SA"))}</div>
+        <div class="meta">تم التصدير في ${escapeHtml(new Date().toLocaleString("ar-SA-u-nu-latn"))}</div>
         <table>
           <thead>
             <tr>
@@ -1265,7 +1490,17 @@ function buildVisitHistoryHtml(client: ClientProfile, visits: ClientVisit[], for
   `;
 }
 
-function DetailRow({ icon, label, value, onPress }: { icon: keyof typeof Ionicons.glyphMap; label: string; value: string; onPress?: () => void }) {
+function DetailRow({
+  icon,
+  label,
+  value,
+  onPress,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  value: string | React.ReactNode;
+  onPress?: () => void;
+}) {
   return (
     <Pressable
       style={[styles.detailRow, onPress && { backgroundColor: "rgba(152, 132, 180, 0.5)" }]}
@@ -1275,7 +1510,7 @@ function DetailRow({ icon, label, value, onPress }: { icon: keyof typeof Ionicon
       <Ionicons name={icon} size={18} color="#5b4ab6" />
       <View style={{ flex: 1 }}>
         <Text style={styles.detailLabel}>{label}</Text>
-        <Text style={styles.detailValue}>{value}</Text>
+        {typeof value === 'string' ? <Text style={styles.detailValue}>{value}</Text> : value}
       </View>
       {onPress ? <Ionicons name="chevron-back" size={16} color="#5b4ab6" /> : null}
     </Pressable>
@@ -1471,18 +1706,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: DesignSystem.spacing.base,
     paddingTop: DesignSystem.spacing.md,
     paddingBottom: DesignSystem.spacing.sm,
-    backgroundColor: DesignSystem.colors.white,
-    gap: DesignSystem.spacing.md,
-  },
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  title: {
-    fontSize: DesignSystem.typography.fontSize['3xl'],
-    fontFamily: DesignSystem.typography.fontFamily.bold,
-    color: DesignSystem.colors.textPrimary,
+    backgroundColor: CLIENTS_SCREEN_BG,
   },
   searchContainer: {
     marginBottom: 0,
@@ -1533,27 +1757,119 @@ const styles = StyleSheet.create({
   },
   cardContainer: {
     marginBottom: DesignSystem.spacing.md,
+    borderWidth: 1,
+    borderColor: DesignSystem.colors.borderLight,
+    ...DesignSystem.shadows.card,
   },
-  cardContent: {
+  cardTopRow: {
     flexDirection: "row",
-    gap: DesignSystem.spacing.base,
+    alignItems: "center",
+    gap: 12,
+  },
+  cardPressable: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    minWidth: 0,
+    zIndex: 1,
+  },
+  cardAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cardAvatarText: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 18,
+  },
+  cardMain: {
+    flex: 1,
+    minWidth: 0,
+    gap: 4,
+  },
+  cardNameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    gap: 8,
     width: "100%",
+    flexWrap: "wrap",
   },
   cardName: {
     fontFamily: "NotoNaskhArabic_700Bold",
-    fontSize: 18,
-    color: "#1f153b",
+    fontSize: 16,
+    color: DesignSystem.colors.textPrimary,
+    flexShrink: 1,
+    minWidth: 0,
+    textAlign: "left",
+    writingDirection: "rtl",
   },
-  loyaltyPill: {
+  cardBadges: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingTop: 2,
+    gap: 6,
+    flexWrap: "wrap",
   },
-  loyaltyText: {
+  cardBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  cardBadgeVip: {
+    backgroundColor: "#fff4e0",
+  },
+  cardBadgeLoyal: {
+    backgroundColor: "#eaf7ec",
+  },
+  cardBadgeBlocked: {
+    backgroundColor: "#fdecee",
+  },
+  cardBadgeText: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
-    color: "#4b3a0a",
-    fontSize: 13,
+    fontSize: 11,
+  },
+  cardMetaRow: {
+    width: "100%",
+  },
+  cardMeta: {
+    fontFamily: "NotoNaskhArabic_500Medium",
+    fontSize: 12,
+    color: DesignSystem.colors.textSecondary,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  cardMetaMuted: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 12,
+    color: DesignSystem.colors.textTertiary,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  cardStatsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 2,
+    width: "100%",
+  },
+  cardStatText: {
+    fontFamily: "NotoNaskhArabic_500Medium",
+    fontSize: 12,
+    color: "#7a6f96",
+  },
+  cardStatDot: {
+    width: 3,
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: "#c9c0d8",
   },
   cardTagsRow: {
     flexDirection: "row",
@@ -1576,42 +1892,37 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: "#5a43b8",
   },
-  cardSection: {
+  cardActions: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 8,
+    flexShrink: 0,
+    zIndex: 20,
+    elevation: 20,
   },
-  cardMeta: {
-    fontFamily: "NotoNaskhArabic_500Medium",
-    fontSize: 13,
-    color: "#666",
-  },
-  cardNote: {
-    fontFamily: "NotoNaskhArabic_400Regular",
-    fontSize: 13,
-    color: "#444",
-    lineHeight: 18,
-  },
-  cardActions: {
-    justifyContent: "space-between",
-    alignItems: "stretch",
-    gap: DesignSystem.spacing.sm,
+  cardSideColumn: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    flexShrink: 0,
+    zIndex: 20,
+    elevation: 20,
   },
   actionBtn: {
-    borderWidth: 1,
-    borderColor: DesignSystem.colors.borderMedium,
-    backgroundColor: DesignSystem.colors.primaryLighter,
-    paddingHorizontal: DesignSystem.spacing.md,
-    paddingVertical: DesignSystem.spacing.sm,
-    borderRadius: DesignSystem.borderRadius.md,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: "center",
-    gap: DesignSystem.spacing.sm,
-    flexDirection: "row",
-  },
-  actionBtnText: {
-    fontFamily: DesignSystem.typography.fontFamily.semiBold,
-    color: DesignSystem.colors.primary,
-    fontSize: DesignSystem.typography.fontSize.sm,
+    justifyContent: "center",
+    backgroundColor: "#FFFFFF",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: ACTION_ICON_NEUTRAL.border,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
+    elevation: 1,
   },
   detailHeader: {
     flexDirection: "row",
@@ -1633,7 +1944,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 20,
-    color: "#241b49",
+    color: "#333333",
   },
   editBtn: {
     width: 40,
@@ -1733,7 +2044,7 @@ const styles = StyleSheet.create({
   visitHistoryTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 20,
-    color: "#241b49",
+    color: "#333333",
   },
   visitHistoryCloseBtn: {
     padding: 4,
@@ -1924,7 +2235,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 20,
-    color: "#241b49",
+    color: "#333333",
     textAlign: "right",
   },
   addContent: {

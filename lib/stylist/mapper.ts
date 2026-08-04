@@ -22,6 +22,10 @@ export function providerProfileToStylist(
     bio: profile.bio || undefined,
     image: profile.image || profile.profileImage || undefined,
     logo: profile.logo || profile.profileImage || undefined,
+    portfolioImages:
+      profile.portfolioImages && profile.portfolioImages.length > 0
+        ? profile.portfolioImages
+        : undefined,
     serviceType: profile.serviceType || 'both',
     category: profile.specialties?.[0] || undefined, // Use first specialty as category
     userId: authUserId || profile.id,
@@ -29,6 +33,10 @@ export function providerProfileToStylist(
     rating: 0,
     reviews: 0,
     ratePerKm: profile.deliveryFee !== undefined && profile.deliveryFee !== null ? profile.deliveryFee : undefined, // Map deliveryFee to ratePerKm
+    homeServiceMinClients:
+      profile.homeServiceMinClients !== undefined && profile.homeServiceMinClients !== null
+        ? profile.homeServiceMinClients
+        : undefined,
     prepaymentOnly: profile.prepaymentOnly !== undefined && profile.prepaymentOnly !== null ? profile.prepaymentOnly : undefined,
     depositMode: profile.depositMode ?? undefined,
     depositPercent: profile.depositPercent !== undefined && profile.depositPercent !== null ? profile.depositPercent : undefined,
@@ -41,10 +49,27 @@ export function providerProfileToStylist(
         ? profile.depositPerServiceAmount
         : undefined,
     bufferTimeMinutes: profile.bufferTimeMinutes !== undefined && profile.bufferTimeMinutes !== null ? profile.bufferTimeMinutes : undefined,
-    coords: profile.coords !== undefined && profile.coords !== null ? {
-      latitude: profile.coords.latitude,
-      longitude: profile.coords.longitude,
-    } : undefined,
+    maxBookingPeriodType:
+      profile.maxBookingPeriodType !== undefined && profile.maxBookingPeriodType !== null
+        ? profile.maxBookingPeriodType
+        : undefined,
+    maxBookingMonths:
+      profile.maxBookingMonths !== undefined && profile.maxBookingMonths !== null
+        ? profile.maxBookingMonths
+        : undefined,
+    maxBookingDate:
+      profile.maxBookingDate !== undefined && profile.maxBookingDate !== null
+        ? profile.maxBookingDate
+        : undefined,
+    minBookingNoticeType:
+      profile.minBookingNoticeType !== undefined && profile.minBookingNoticeType !== null
+        ? profile.minBookingNoticeType
+        : undefined,
+    minBookingNoticeValue:
+      profile.minBookingNoticeValue !== undefined && profile.minBookingNoticeValue !== null
+        ? profile.minBookingNoticeValue
+        : undefined,
+    // Precise studio coords/address are stored in stylists/{id}/private/location
     bookingAdvanceMonths: undefined,
     team: profile.team ? profile.team.map(member => ({
       id: member.id,
@@ -79,6 +104,10 @@ export function stylistToProviderProfile(
     area: stylist.area || null,
     serviceType: stylist.serviceType || null,
     deliveryFee: stylist.ratePerKm !== undefined && stylist.ratePerKm !== null ? stylist.ratePerKm : null, // Map ratePerKm back to deliveryFee
+    homeServiceMinClients:
+      stylist.homeServiceMinClients !== undefined && stylist.homeServiceMinClients !== null
+        ? stylist.homeServiceMinClients
+        : null,
     prepaymentOnly: stylist.prepaymentOnly !== undefined ? stylist.prepaymentOnly : null,
     depositMode: stylist.depositMode ?? null,
     depositPercent: stylist.depositPercent !== undefined && stylist.depositPercent !== null ? stylist.depositPercent : null,
@@ -91,13 +120,31 @@ export function stylistToProviderProfile(
         ? stylist.depositPerServiceAmount
         : null,
     bufferTimeMinutes: stylist.bufferTimeMinutes !== undefined && stylist.bufferTimeMinutes !== null ? stylist.bufferTimeMinutes : null,
-    coords: stylist.coords !== undefined && stylist.coords !== null ? {
-      latitude: stylist.coords.latitude,
-      longitude: stylist.coords.longitude,
-    } : null,
-    address: null, // Not in stylist schema
+    maxBookingPeriodType:
+      stylist.maxBookingPeriodType !== undefined && stylist.maxBookingPeriodType !== null
+        ? stylist.maxBookingPeriodType
+        : null,
+    maxBookingMonths:
+      stylist.maxBookingMonths !== undefined && stylist.maxBookingMonths !== null
+        ? stylist.maxBookingMonths
+        : null,
+    maxBookingDate:
+      stylist.maxBookingDate !== undefined && stylist.maxBookingDate !== null
+        ? stylist.maxBookingDate
+        : null,
+    minBookingNoticeType:
+      stylist.minBookingNoticeType !== undefined && stylist.minBookingNoticeType !== null
+        ? stylist.minBookingNoticeType
+        : null,
+    minBookingNoticeValue:
+      stylist.minBookingNoticeValue !== undefined && stylist.minBookingNoticeValue !== null
+        ? stylist.minBookingNoticeValue
+        : null,
+  // coords + full address loaded from private/location by stylistFirebaseService
+    coords: null,
+    address: null,
     bio: stylist.bio || null,
-    profileImage: stylist.image || stylist.logo || null, // Legacy field
+    profileImage: stylist.logo || stylist.image || null, // Legacy field — prefer logo for branding
     logo: stylist.logo || null,
     image: stylist.image || null,
     services: [], // Services are in subcollection
@@ -105,19 +152,35 @@ export function stylistToProviderProfile(
     specialties: stylist.category ? [stylist.category] : [],
     experienceYears: null,
     certifications: [],
-    portfolioImages: [],
+    portfolioImages:
+      stylist.portfolioImages && stylist.portfolioImages.length > 0
+        ? stylist.portfolioImages
+        : stylist.image
+          ? [stylist.image]
+          : [],
     workingHours: stylistWorkingHoursToProviderWorkingHours(stylist.workingHours),
     priceRange: {
       min: null,
       max: null,
     },
     socialMedia: {
-      instagram: stylist.contact?.instagramUrl || null,
-      tiktok: null,
-      snapchat: null,
+      instagram:
+        stylist.socialMedia?.instagram ||
+        stylist.contact?.instagramUrl ||
+        null,
+      tiktok:
+        stylist.socialMedia?.tiktok ||
+        stylist.contact?.tiktokUrl ||
+        null,
+      snapchat:
+        stylist.socialMedia?.snapchat ||
+        stylist.contact?.snapchatUrl ||
+        null,
     },
     contact: stylist.contact ? {
       instagramUrl: stylist.contact.instagramUrl || null,
+      tiktokUrl: stylist.contact.tiktokUrl || null,
+      snapchatUrl: stylist.contact.snapchatUrl || null,
       whatsappNumber: stylist.contact.whatsappNumber || null,
     } : undefined,
     team: stylist.team ? stylist.team.map(member => ({

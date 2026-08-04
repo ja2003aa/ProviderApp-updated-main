@@ -1,0 +1,267 @@
+import * as admin from 'firebase-admin';
+import { FieldValue } from 'firebase-admin/firestore';
+import * as functions from 'firebase-functions/v1';
+
+const CHAT_PUSH_DEDUP = 'chatPushDedup';
+const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
+
+type ChatSenderRole = 'client' | 'admin';
+
+type PushMessageInput = {
+  chatId: string;
+  messageId: string;
+  stylistId: string;
+  userId: string;
+  senderRole: ChatSenderRole;
+  senderId?: string | null;
+  messageType?: string | null;
+  messageText?: string | null;
+  clientName?: string | null;
+};
+
+function isValidExpoPushToken(token: unknown): token is string {
+  return typeof token === 'string' && token.startsWith('ExponentPushToken[');
+}
+
+function previewForMessage(type: string | null | undefined, text: string | null | undefined) {
+  if (type === 'image') return 'صورة';
+  if (type === 'audio') return 'رسالة صوتية';
+  return (text || '').trim().slice(0, 120) || 'رسالة جديدة';
+}
+
+async function claimPushDedup(db: admin.firestore.Firestore, messageId: string): Promise<boolean> {
+  const dedupRef = db.collection(CHAT_PUSH_DEDUP).doc(messageId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(dedupRef);
+    if (snap.exists) return false;
+    tx.set(dedupRef, {
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    return true;
+  });
+}
+
+const SALON_PUSH_TOKENS = 'salonPushTokens';
+
+export async function getSalonPushTokens(
+  db: admin.firestore.Firestore,
+  stylistId: string,
+  excludeUserId?: string | null
+): Promise<string[]> {
+  const tokens = new Set<string>();
+
+  const addToken = (token: unknown) => {
+    if (isValidExpoPushToken(token)) tokens.add(token);
+  };
+
+  const salonPushSnap = await db.collection(SALON_PUSH_TOKENS).doc(stylistId).get();
+  if (salonPushSnap.exists) {
+    const pushData = salonPushSnap.data() || {};
+    addToken(pushData.expoPushToken);
+    const tokenMap = pushData.tokens;
+    if (tokenMap && typeof tokenMap === 'object') {
+      for (const value of Object.values(tokenMap as Record<string, unknown>)) {
+        addToken(value);
+      }
+    }
+  }
+
+  const staffSnap = await db.collection('users').where('stylistId', '==', stylistId).get();
+  for (const docSnap of staffSnap.docs) {
+    if (excludeUserId && docSnap.id === excludeUserId) continue;
+    addToken(docSnap.data().expoPushToken);
+  }
+
+  if (!excludeUserId || excludeUserId !== stylistId) {
+    const ownerSnap = await db.collection('users').doc(stylistId).get();
+    if (ownerSnap.exists) {
+      addToken(ownerSnap.data()?.expoPushToken);
+    }
+  }
+
+  const stylistSnap = await db.collection('stylists').doc(stylistId).get();
+  if (stylistSnap.exists) {
+    const stylistData = stylistSnap.data() || {};
+    addToken(stylistData.expoPushToken);
+
+    const ownerUid = String(stylistData.ownerUid || stylistData.ownerId || '').trim();
+    if (ownerUid) {
+      const ownerUserSnap = await db.collection('users').doc(ownerUid).get();
+      if (ownerUserSnap.exists) {
+        addToken(ownerUserSnap.data()?.expoPushToken);
+      }
+    }
+
+    const team = Array.isArray(stylistData.team) ? stylistData.team : [];
+    for (const member of team) {
+      if (!member || typeof member !== 'object') continue;
+      const firebaseUid = String(
+        (member as Record<string, unknown>).firebaseUid ||
+          (member as Record<string, unknown>).uid ||
+          ''
+      ).trim();
+      if (!firebaseUid || firebaseUid === excludeUserId) continue;
+      const memberSnap = await db.collection('users').doc(firebaseUid).get();
+      if (memberSnap.exists) {
+        addToken(memberSnap.data()?.expoPushToken);
+      }
+    }
+  }
+
+  return [...tokens];
+}
+
+export async function debugSalonPushTokenLookup(
+  db: admin.firestore.Firestore,
+  stylistId: string
+): Promise<Record<string, unknown>> {
+  const salonPushSnap = await db.collection(SALON_PUSH_TOKENS).doc(stylistId).get();
+  const staffSnap = await db.collection('users').where('stylistId', '==', stylistId).get();
+  const ownerSnap = await db.collection('users').doc(stylistId).get();
+  const stylistSnap = await db.collection('stylists').doc(stylistId).get();
+  const stylistData = stylistSnap.exists ? stylistSnap.data() || {} : {};
+  const ownerUid = String(stylistData.ownerUid || stylistData.ownerId || '').trim();
+
+  let ownerUserToken = false;
+  if (ownerUid) {
+    const ownerUserSnap = await db.collection('users').doc(ownerUid).get();
+    ownerUserToken = isValidExpoPushToken(ownerUserSnap.data()?.expoPushToken);
+  }
+
+  const staffWithToken = staffSnap.docs.filter((docSnap) =>
+    isValidExpoPushToken(docSnap.data().expoPushToken)
+  ).length;
+
+  return {
+    stylistId,
+    salonPushTokensDoc: salonPushSnap.exists,
+    salonPushTokenValid: isValidExpoPushToken(salonPushSnap.data()?.expoPushToken),
+    staffCount: staffSnap.size,
+    staffWithToken,
+    ownerDocExists: ownerSnap.exists,
+    ownerDocTokenValid: isValidExpoPushToken(ownerSnap.data()?.expoPushToken),
+    stylistDocExists: stylistSnap.exists,
+    stylistDocTokenValid: isValidExpoPushToken(stylistData.expoPushToken),
+    ownerUid: ownerUid || null,
+    ownerUserTokenValid: ownerUserToken,
+  };
+}
+
+async function getClientPushToken(
+  db: admin.firestore.Firestore,
+  userId: string
+): Promise<string | null> {
+  const snap = await db.collection('users').doc(userId).get();
+  const token = snap.data()?.expoPushToken;
+  return isValidExpoPushToken(token) ? token : null;
+}
+
+export async function sendExpoPushMessages(
+  tokens: string[],
+  payload: {
+    title: string;
+    body: string;
+    data: Record<string, string>;
+    channelId?: string;
+  }
+): Promise<void> {
+  if (!tokens.length) {
+    functions.logger.info('[chatPush] no recipient tokens');
+    return;
+  }
+
+  const accessToken = process.env.EXPO_ACCESS_TOKEN;
+  const messages = tokens.map((to) => ({
+    to,
+    sound: 'default',
+    title: payload.title,
+    body: payload.body,
+    data: payload.data,
+    ...(payload.channelId ? { channelId: payload.channelId } : {}),
+  }));
+
+  const response = await fetch(EXPO_PUSH_URL, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Accept-encoding': 'gzip, deflate',
+      'Content-Type': 'application/json',
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+    },
+    body: JSON.stringify(messages),
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`Expo push failed (${response.status}): ${text}`);
+  }
+
+  const result = (await response.json()) as { data?: Array<{ status?: string; message?: string }> };
+  const errors = (result.data || []).filter((item) => item.status === 'error');
+  if (errors.length) {
+    functions.logger.warn('[chatPush] expo push ticket errors', errors);
+  }
+}
+
+export async function sendChatPushForMessage(
+  db: admin.firestore.Firestore,
+  input: PushMessageInput
+): Promise<{ sent: boolean; recipientCount: number }> {
+  const shouldSend = await claimPushDedup(db, input.messageId);
+  if (!shouldSend) {
+    functions.logger.info('[chatPush] duplicate skipped', { messageId: input.messageId });
+    return { sent: false, recipientCount: 0 };
+  }
+
+  const preview = previewForMessage(input.messageType, input.messageText);
+  const clientName = (input.clientName || 'عميلة').trim() || 'عميلة';
+  const chatRouteId = input.chatId;
+
+  let tokens: string[] = [];
+  let title = '';
+  let body = preview;
+
+  if (input.senderRole === 'client') {
+    title = `رسالة من ${clientName}`;
+    tokens = await getSalonPushTokens(db, input.stylistId, input.senderId || input.userId);
+  } else {
+    title = 'رسالة من الصالون';
+    const clientToken = await getClientPushToken(db, input.userId);
+    if (clientToken) tokens = [clientToken];
+  }
+
+  if (!tokens.length) {
+    functions.logger.info('[chatPush] no tokens for recipients', {
+      senderRole: input.senderRole,
+      stylistId: input.stylistId,
+      userId: input.userId,
+    });
+    return { sent: false, recipientCount: 0 };
+  }
+
+  await sendExpoPushMessages(tokens, {
+    title,
+    body,
+    data: {
+      type: 'chat_message',
+      chatId: chatRouteId,
+      bookingId: chatRouteId,
+      messageId: input.messageId,
+      stylistId: input.stylistId,
+      userId: input.userId,
+    },
+  });
+
+  return { sent: true, recipientCount: tokens.length };
+}
+
+export async function isSalonStaffForStylist(
+  db: admin.firestore.Firestore,
+  uid: string,
+  stylistId: string
+): Promise<boolean> {
+  const userSnap = await db.collection('users').doc(uid).get();
+  if (!userSnap.exists) return uid === stylistId;
+  const data = userSnap.data() || {};
+  return data.stylistId === stylistId || uid === stylistId;
+}

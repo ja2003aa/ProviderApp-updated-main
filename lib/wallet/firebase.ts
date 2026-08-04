@@ -13,6 +13,7 @@ import {
   Timestamp
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { formatSar } from '../currency/sar';
 import type { AdminWallet, WalletTransaction } from './types';
 
 const WALLET_COLLECTION = 'admin_wallet';
@@ -117,7 +118,7 @@ export async function createWithdrawalRequest(
     
     const minAmount = wallet.settings?.minWithdrawalAmount || 100;
     if (amount < minAmount) {
-      throw new Error(`الحد الأدنى للسحب هو ${minAmount} ر.س`);
+      throw new Error(`الحد الأدنى للسحب هو ${formatSar(minAmount)}`);
     }
     
     // Create transaction

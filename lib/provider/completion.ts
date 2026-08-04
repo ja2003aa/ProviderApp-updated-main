@@ -12,7 +12,6 @@ export function calculateCompletion(profile: ProviderProfile): number {
     "district",
     "address",
     "bio",
-    "profileImage",
     "services",
     "specialties",
     "experienceYears",
@@ -33,12 +32,12 @@ export function calculateCompletion(profile: ProviderProfile): number {
     district: 3,
     address: 5,
     bio: 8,
-    profileImage: 8,
+    profileImage: 0,
     services: 10,
     specialties: 5,
     experienceYears: 3,
     certifications: 3,
-    portfolioImages: 5,
+    portfolioImages: 13,
     workingHours: 8,
     priceRange: 5,
     socialMedia: 3,
@@ -71,9 +70,6 @@ export function calculateCompletion(profile: ProviderProfile): number {
       case "bio":
         isComplete = !!profile.bio && profile.bio.trim().length > 20;
         break;
-      case "profileImage":
-        isComplete = !!profile.profileImage;
-        break;
       case "services":
         isComplete = (!!profile.services && profile.services.length > 0) || 
                      (!!profile.servicesWithDuration && profile.servicesWithDuration.length > 0);
@@ -88,7 +84,10 @@ export function calculateCompletion(profile: ProviderProfile): number {
         isComplete = !!profile.certifications && profile.certifications.length > 0;
         break;
       case "portfolioImages":
-        isComplete = !!profile.portfolioImages && profile.portfolioImages.length >= 3;
+        isComplete =
+          (!!profile.portfolioImages && profile.portfolioImages.length >= 1) ||
+          !!profile.image ||
+          !!profile.profileImage;
         break;
       case "workingHours":
         isComplete = !!profile.workingHours && Object.keys(profile.workingHours).length > 0;

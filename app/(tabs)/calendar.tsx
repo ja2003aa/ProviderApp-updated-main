@@ -28,6 +28,187 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 /** Schedule + date nav: physical LTR row so time column stays on the right; Arabic text uses writingDirection where needed. */
 const CALENDAR_LTR_ROW = { direction: 'ltr' as const };
 const TIME_COLUMN_WIDTH = 60;
+const MINI_CALENDAR_WIDTH = 280;
+const PICKER_SHORT_DAY_NAMES = ['س', 'ج', 'خ', 'ر', 'ث', 'ن', 'ح'] as const;
+
+type MiniCalendarDropdownProps = {
+  calendarType: 'gregorian' | 'hijri';
+  selectedDate: Date;
+  viewDate: Date;
+  gregorianToHijri: (date: Date) => { year: number; month: number; day: number };
+  getWesternMonthName: (date: Date) => string;
+  getHijriMonthName: (date: Date) => string;
+  getHijriMonthLength: (year: number, month: number) => number;
+  onPreviousMonth: () => void;
+  onNextMonth: () => void;
+  onSelectDate: (date: Date) => void;
+};
+
+const MiniCalendarDropdown: React.FC<MiniCalendarDropdownProps> = ({
+  calendarType,
+  selectedDate,
+  viewDate,
+  gregorianToHijri,
+  getWesternMonthName,
+  getHijriMonthName,
+  getHijriMonthLength,
+  onPreviousMonth,
+  onNextMonth,
+  onSelectDate,
+}) => {
+  const viewHijri = gregorianToHijri(viewDate);
+
+  return (
+    <View style={styles.calendarDropdownCard}>
+      <View style={[styles.calendarDropdownHeader, CALENDAR_LTR_ROW]}>
+        <TouchableOpacity onPress={onPreviousMonth} style={styles.calendarDropdownNavBtn}>
+          <Ionicons name="chevron-forward" size={16} color={DesignSystem.colors.calendarSecondary} />
+        </TouchableOpacity>
+        <View style={styles.calendarDropdownTitle}>
+          <Text style={styles.calendarDropdownTitleText}>
+            {calendarType === 'gregorian'
+              ? `${getWesternMonthName(viewDate)} ${viewDate.getFullYear()}`
+              : `${getHijriMonthName(viewDate)} ${viewHijri.year}`}
+          </Text>
+        </View>
+        <TouchableOpacity onPress={onNextMonth} style={styles.calendarDropdownNavBtn}>
+          <Ionicons name="chevron-back" size={16} color={DesignSystem.colors.calendarSecondary} />
+        </TouchableOpacity>
+      </View>
+
+      <View style={[styles.calendarDropdownDays, CALENDAR_LTR_ROW]}>
+        {PICKER_SHORT_DAY_NAMES.map((day, index) => (
+          <View key={index} style={styles.calendarDropdownDayHeader}>
+            <Text style={styles.calendarDropdownDayText}>{day}</Text>
+          </View>
+        ))}
+      </View>
+
+      <View style={styles.calendarDropdownGrid}>
+        {calendarType === 'gregorian' ? (() => {
+          const currentDate = new Date(viewDate);
+          const firstDay = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+          const startDate = new Date(firstDay);
+          startDate.setDate(startDate.getDate() - firstDay.getDay());
+
+          const days: Date[] = [];
+          for (let i = 0; i < 42; i++) {
+            const date = new Date(startDate);
+            date.setDate(startDate.getDate() + i);
+            days.push(date);
+          }
+
+          const weeks: Date[][] = [];
+          for (let i = 0; i < days.length; i += 7) {
+            weeks.push(days.slice(i, i + 7).reverse());
+          }
+
+          return weeks.map((week, weekIndex) => (
+            <View key={weekIndex} style={[styles.calendarDropdownWeekRow, CALENDAR_LTR_ROW]}>
+              {week.map((date, dayIndex) => {
+                const isCurrentMonth = date.getMonth() === currentDate.getMonth();
+                const isSelected =
+                  date.getDate() === selectedDate.getDate() &&
+                  date.getMonth() === selectedDate.getMonth() &&
+                  date.getFullYear() === selectedDate.getFullYear();
+
+                return (
+                  <TouchableOpacity
+                    key={`${weekIndex}-${dayIndex}`}
+                    style={[
+                      styles.calendarDropdownDay,
+                      isSelected && styles.calendarDropdownDaySelected,
+                      !isCurrentMonth && styles.calendarDropdownDayOther,
+                    ]}
+                    onPress={() => onSelectDate(date)}
+                  >
+                    <Text
+                      style={[
+                        styles.calendarDropdownDayNumber,
+                        isSelected && styles.calendarDropdownDayNumberSelected,
+                        !isCurrentMonth && styles.calendarDropdownDayNumberOther,
+                      ]}
+                    >
+                      {date.getDate().toString()}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ));
+        })() : (() => {
+          const currentHijri = gregorianToHijri(viewDate);
+          const hijriMonthLength = getHijriMonthLength(currentHijri.year, currentHijri.month);
+          const firstHijriDay = moment()
+            .iYear(currentHijri.year)
+            .iMonth(currentHijri.month - 1)
+            .iDate(1)
+            .toDate();
+          const firstDayOfWeek = firstHijriDay.getDay();
+
+          const days: (Date | null)[] = [];
+          for (let i = 0; i < firstDayOfWeek; i++) days.push(null);
+          for (let day = 1; day <= hijriMonthLength; day++) {
+            days.push(
+              moment().iYear(currentHijri.year).iMonth(currentHijri.month - 1).iDate(day).toDate()
+            );
+          }
+          while (days.length < 42) days.push(null);
+
+          const weeks: (Date | null)[][] = [];
+          for (let i = 0; i < days.length; i += 7) {
+            weeks.push(days.slice(i, i + 7).reverse());
+          }
+
+          return weeks.map((week, weekIndex) => (
+            <View key={weekIndex} style={[styles.calendarDropdownWeekRow, CALENDAR_LTR_ROW]}>
+              {week.map((date, dayIndex) => {
+                if (!date) {
+                  return (
+                    <View
+                      key={`${weekIndex}-${dayIndex}`}
+                      style={[styles.calendarDropdownDay, styles.calendarDropdownDayOther]}
+                    />
+                  );
+                }
+
+                const dateHijri = gregorianToHijri(date);
+                const selectedHijri = gregorianToHijri(selectedDate);
+                const isCurrentMonth = dateHijri.month === currentHijri.month;
+                const isSelected =
+                  dateHijri.day === selectedHijri.day &&
+                  dateHijri.month === selectedHijri.month &&
+                  dateHijri.year === selectedHijri.year;
+
+                return (
+                  <TouchableOpacity
+                    key={`${weekIndex}-${dayIndex}`}
+                    style={[
+                      styles.calendarDropdownDay,
+                      isSelected && styles.calendarDropdownDaySelected,
+                      !isCurrentMonth && styles.calendarDropdownDayOther,
+                    ]}
+                    onPress={() => onSelectDate(date)}
+                  >
+                    <Text
+                      style={[
+                        styles.calendarDropdownDayNumber,
+                        isSelected && styles.calendarDropdownDayNumberSelected,
+                        !isCurrentMonth && styles.calendarDropdownDayNumberOther,
+                      ]}
+                    >
+                      {dateHijri.day.toString()}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          ));
+        })()}
+      </View>
+    </View>
+  );
+};
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Card, Button } from 'react-native-paper';
@@ -42,22 +223,22 @@ import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
 import { NotificationService } from '../../lib/services/NotificationService';
 import WorkingHoursView from '../../components/WorkingHoursView';
+import { CalendarHoursModeTransition } from '../../components/calendar/CalendarHoursModeTransition';
+import { workingHoursScreenTitleStyle } from '../../components/working-hours/working-hours-styles';
 import Popover from '../../components/Popover';
 import { useLocalSearchParams, useFocusEffect, useRouter } from 'expo-router';
 import {
-  bookingChatPath,
-  canAdminOpenBookingChat,
+  openBookingChatFromEvent,
 } from '../../lib/chat/providerBookingChatAccess';
 import { clientsFirebaseApi } from '../../lib/clients/firebase-clients-api';
 import type { ClientProfile } from '../../lib/clients/types';
-import { rescheduleBookingInFirestore } from '../../lib/calendar/firebase';
-import { getBookingsFromFirestore, createBookingInFirestore, updateBookingStatus } from '../../lib/calendar/firebase';
+import { getBookingsFromFirestore, createBookingInFirestore, updateBookingStatus, createPersonalEventInFirestore, updatePersonalEventInFirestore, deletePersonalEventFromFirestore } from '../../lib/calendar/firebase';
 import {
   BOOKING_CANCEL_FORBIDDEN_MESSAGE,
-  canCancelOrDeleteBooking,
 } from '../../lib/calendar/bookingStatusGuards';
 import { useBookings } from '../../lib/calendar/useBookings';
 import { providerFirebaseApi as providerApi } from '../../lib/provider/firebase-provider-api';
+import { getAllServices } from '../../lib/services/firebase-service';
 import type { ServiceWithDuration, ProviderProfile } from '../../lib/provider/types';
 import type { WorkingTemplate, TimeRange } from '../../lib/availability';
 import { toMinutes, toLocalISODate } from '../../lib/time';
@@ -66,18 +247,46 @@ import { db } from '../../lib/firebase';
 import {
   buildWorkingHoursMapFromTeam,
   getAvailabilityRangesForMember,
-  isMinutesWithinRanges,
+  isAppointmentEndWithinRanges,
+  isSlotStartWithinRanges,
   resolveTeamMemberForEmployee,
 } from '../../lib/calendar/scheduleTemplateAvailability';
-import { AppHeader, GlassModal } from '../../components/ui';
+import { AppHeader, GlassModal, BackButton } from '../../components/ui';
+import { ClientNameWithAvatar, ClientPersonAvatar, getClientAvatarProps } from '../../components/clients/ClientNameWithAvatar';
 import { DesignSystem } from '../../utils/designSystem';
 import { useAuth } from '../../context/AuthContext';
 import { usePermissions } from '../../hooks/usePermissions';
+import { useTabScreenBottomPadding } from '../../hooks/useTabScreenBottomPadding';
 import type { User } from '../../lib/auth/types';
 import type { Employee, CalendarEvent, BookingStatus } from '../../types/calendar';
-import { DraggableEvent } from '../../components/calendar/DraggableEvent';
-import { StatusModal } from '../../components/calendar/StatusModal';
-import { AppointmentCard } from '../../components/calendar/AppointmentCard';
+import {
+  getScheduleEventBarShell,
+  scheduleEventBarHeight,
+  getWeekScheduleEventLayout,
+  scheduleGridEventTitleTextStyle,
+} from '../../components/calendar/calendar-styles';
+import { ARTIST_STUDIO_LOCATION_BTN_LABEL } from '../../lib/calendar/serviceLocation';
+import { getStatusBackgroundColor } from '../../lib/calendar/bookingStatusColors';
+import { FinalPriceModal } from '../../components/calendar/FinalPriceModal';
+import { PersonalEventModal } from '../../components/calendar/PersonalEventModal';
+import { PersonalEventDetailsModal } from '../../components/calendar/PersonalEventDetailsModal';
+import {
+  findSchedulingConflict,
+  formatScheduleGridEventLabel,
+  getPersonalEventBarShell,
+  DEFAULT_PERSONAL_EVENT_COLOR,
+  isPersonalEvent,
+} from '../../lib/calendar/personalEvent';
+import { EventDetailsModal } from '../../components/calendar/EventDetailsModal';
+import {
+  AppointmentCard,
+  APPOINTMENT_LIST_COLUMN_GAP,
+  APPOINTMENT_LIST_HORIZONTAL_PADDING,
+  APPOINTMENT_LIST_TIME_COLUMN_PADDING_RIGHT,
+  APPOINTMENT_LIST_TIME_COLUMN_WIDTH,
+} from '../../components/calendar/AppointmentCard';
+import { CalendarOptionsMenu } from '../../components/calendar/CalendarOptionsMenu';
+import { AnimatedToggle } from '../../components/ui/AnimatedToggle';
 import { canOpenBookingStatusModal } from '../../lib/calendar/bookingStatusGuards';
 import {
   buildManualBookingSlotDates,
@@ -185,12 +394,12 @@ const getTypeName = (type?: string, serviceName?: string, providerServices?: Ser
 
 /**
  * Day/week grid columns use team ids or salon profile id. Customer-app bookings often store
- * providerId as `stylistId_teamMemberId` while the owner column uses `profile.id` (salon id only).
+ * providerId as `team_*` (or `stylistId_teamMemberId`) while the owner column may use salon id.
  */
 function eventMatchesEmployeeColumn(
   event: CalendarEvent,
   employee: Employee,
-  _teamEmployees: Employee[] = []
+  teamEmployees: Employee[] = []
 ): boolean {
   const colId = String(employee.id || '').trim();
   if (!colId) return false;
@@ -214,6 +423,23 @@ function eventMatchesEmployeeColumn(
   }
 
   if (linked && eventEmployeeId === linked) return true;
+
+  // Owner salon column: also accept bookings assigned to any known team member
+  const teamIds = new Set(teamEmployees.map((e) => String(e.id || '').trim()).filter(Boolean));
+  const colIsSalonRoot =
+    !!eventStylistId &&
+    colId === eventStylistId &&
+    !colId.startsWith('team_');
+  if (colIsSalonRoot) {
+    for (const id of candidateIds) {
+      if (teamIds.has(id) || id.startsWith('team_')) return true;
+    }
+  }
+
+  // Team column while event only has salon stylistId (legacy)
+  if (colId.startsWith('team_') && eventStylistId && !eventProviderId && !eventEmployeeId) {
+    return true;
+  }
 
   return false;
 }
@@ -247,6 +473,16 @@ function employeesForScheduleGrid(
   if (ownerInTeam) return [ownerInTeam];
   const linkedOwner = teamEmployees.find((e) => e.linkedAuthUid === uid);
   if (linkedOwner) return [linkedOwner];
+
+  // Solopreneur: sole team_* member is the working column (matches booking.providerId)
+  if (teamEmployees.length === 1) {
+    return [teamEmployees[0]];
+  }
+
+  // Prefer admin team member when owner id is not itself in team[]
+  const adminMember = teamEmployees.find((e) => e.employeeRole === 'admin');
+  if (adminMember) return [adminMember];
+
   if (user.employeeId) {
     return [
       {
@@ -291,16 +527,18 @@ const CustomDayView: React.FC<{
   onPreviousDay: () => void;
   onNextDay: () => void;
   onGoToToday: () => void;
-  onShowDatePicker: () => void;
-    onMoveEvent: (eventId: string, newStart: Date, newEnd: Date, newEmployeeId: string) => void;
-    onDragStateChange: (isDragging: boolean) => void;
-    isAnyEventDragging: boolean;
-    draggingEventId: string | null;
-    setDraggingEventId: (id: string | null) => void;
+  showDatePicker: boolean;
+  onToggleDatePicker: () => void;
+  onCloseDatePicker: () => void;
+  datePickerViewDate: Date;
+  onPickerPreviousMonth: () => void;
+  onPickerNextMonth: () => void;
+  onSelectDateFromPicker: (date: Date) => void;
+  getHijriMonthLength: (year: number, month: number) => number;
     isWithinWorkingHours: (time: Date, employeeId: string) => boolean; // Should be synchronous for rendering
     isDateBookable?: (date: Date, employeeId: string) => { allowed: boolean; reason?: string };
-    onSearchPress?: () => void;
-  }> = ({ events, employees, selectedDate, displayDate, calendarType, gregorianToHijri, getHijriMonthName, getWesternMonthName, onPressCell, onPressEvent, onPreviousDay, onNextDay, onGoToToday, onShowDatePicker, onMoveEvent, onDragStateChange, isAnyEventDragging, draggingEventId, setDraggingEventId, cellRefs, showPopoverForCell, isWithinWorkingHours, isDateBookable, onSearchPress }) => {
+    allowPersonalEventCells?: boolean;
+  }> = ({ events, employees, selectedDate, displayDate, calendarType, gregorianToHijri, getHijriMonthName, getWesternMonthName, onPressCell, onPressEvent, onPreviousDay, onNextDay, onGoToToday, showDatePicker, onToggleDatePicker, onCloseDatePicker, datePickerViewDate, onPickerPreviousMonth, onPickerNextMonth, onSelectDateFromPicker, getHijriMonthLength, cellRefs, showPopoverForCell, isWithinWorkingHours, isDateBookable, allowPersonalEventCells }) => {
   
   // Helper function to normalize dates to local date string (YYYY-MM-DD) for comparison
   // This handles timezone issues by comparing dates in local timezone
@@ -340,8 +578,11 @@ const CustomDayView: React.FC<{
   // regardless of status (confirmed, cancelled, completed, etc.)
   const getEventsForEmployeeDay = (employee: Employee) => {
     const selectedDateString = getLocalDateString(selectedDate);
+    // Single-column schedule (owner-only): show every salon booking for the day.
+    // Avoids hiding customer-app bookings when column id is team_* vs salon id.
+    const singleColumn = employees.length <= 1;
     return events.filter((event) => {
-      if (!eventMatchesEmployeeColumn(event, employee, employees)) return false;
+      if (!singleColumn && !eventMatchesEmployeeColumn(event, employee, employees)) return false;
       const eventStart = new Date(event.start);
       const eventDateString = getLocalDateString(eventStart);
       return eventDateString === selectedDateString;
@@ -391,33 +632,50 @@ const CustomDayView: React.FC<{
 
   return (
     <View style={styles.dayViewWrapper}>
-      {/* Sticky Date Header */}
-      <View style={[styles.stickyDateHeader, CALENDAR_LTR_ROW]}>
-        <TouchableOpacity onPress={onPreviousDay} style={styles.dateNavButton}>
-          <Ionicons name="chevron-back" size={22} color={DesignSystem.colors.calendarSecondary} />
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.dateDisplay} onPress={onShowDatePicker}>
-          <Text style={styles.dateText}>
-            {calendarType === 'gregorian' 
-              ? `${displayDate.toLocaleDateString('ar-SA', { weekday: 'long' })} ${displayDate.getDate()} ${getWesternMonthName(displayDate)}`
-              : (() => {
-                  const hijriDate = gregorianToHijri(displayDate);
-                  const dayName = displayDate.toLocaleDateString('ar-SA', { weekday: 'long' });
-                  return `${dayName} ${hijriDate.day} ${getHijriMonthName(displayDate)}`;
-                })()
-            }
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={onNextDay} style={styles.dateNavButton}>
-          <Ionicons name="chevron-forward" size={22} color={DesignSystem.colors.calendarSecondary} />
-        </TouchableOpacity>
-        <TouchableOpacity onPress={onGoToToday} style={styles.todayButton}>
-          <Text style={styles.todayButtonText}>اليوم</Text>
-        </TouchableOpacity>
-        {onSearchPress && (
-          <TouchableOpacity onPress={onSearchPress} style={styles.headerIcon}>
-            <Ionicons name="search" size={22} color={DesignSystem.colors.calendarSecondary} />
+      {showDatePicker && (
+        <Pressable style={styles.datePickerScrim} onPress={onCloseDatePicker} />
+      )}
+      <View style={[styles.dateHeaderSection, showDatePicker && styles.dateHeaderSectionOpen]}>
+        <View style={[styles.stickyDateHeader, CALENDAR_LTR_ROW]}>
+          <TouchableOpacity onPress={onPreviousDay} style={styles.dateNavButton}>
+            <Ionicons name="chevron-back" size={22} color={DesignSystem.colors.calendarSecondary} />
           </TouchableOpacity>
+          <View style={styles.dateDisplayAnchor}>
+            <TouchableOpacity style={styles.dateDisplay} onPress={onToggleDatePicker} activeOpacity={0.7}>
+              <Text style={styles.dateText}>
+                {calendarType === 'gregorian' 
+                  ? `${selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${selectedDate.getDate()} ${getWesternMonthName(selectedDate)}`
+                  : (() => {
+                      const hijriDate = gregorianToHijri(selectedDate);
+                      const dayName = selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
+                      return `${dayName} ${hijriDate.day} ${getHijriMonthName(selectedDate)}`;
+                    })()
+                }
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity onPress={onNextDay} style={styles.dateNavButton}>
+            <Ionicons name="chevron-forward" size={22} color={DesignSystem.colors.calendarSecondary} />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={onGoToToday} style={styles.todayButton}>
+            <Text style={styles.todayButtonText}>اليوم</Text>
+          </TouchableOpacity>
+        </View>
+        {showDatePicker && (
+          <View style={styles.inlineDatePickerWrap}>
+            <MiniCalendarDropdown
+              calendarType={calendarType}
+              selectedDate={selectedDate}
+              viewDate={datePickerViewDate}
+              gregorianToHijri={gregorianToHijri}
+              getWesternMonthName={getWesternMonthName}
+              getHijriMonthName={getHijriMonthName}
+              getHijriMonthLength={getHijriMonthLength}
+              onPreviousMonth={onPickerPreviousMonth}
+              onNextMonth={onPickerNextMonth}
+              onSelectDate={onSelectDateFromPicker}
+            />
+          </View>
         )}
       </View>
 
@@ -445,7 +703,11 @@ const CustomDayView: React.FC<{
         </ScrollView>
         {/* Fixed time header */}
         <View style={styles.timeColumn}>
-          <View style={styles.timeHeader} />
+          <View style={[styles.timeHeader, { justifyContent: 'center', alignItems: 'center' }]}>
+            <View style={{ position: 'absolute', left: 0, bottom: 0, width: StyleSheet.hairlineWidth, height: 12, backgroundColor: DesignSystem.colors.calendarHairline }} />
+            
+            <View style={{ position: 'absolute', left: 0, bottom: 0, height: StyleSheet.hairlineWidth, width: 12, backgroundColor: DesignSystem.colors.calendarHairline }} />
+          </View>
         </View>
       </View>
 
@@ -455,7 +717,6 @@ const CustomDayView: React.FC<{
           showsVerticalScrollIndicator={true}
           nestedScrollEnabled={true}
           style={{ flex: 1 }}
-          scrollEnabled={!isAnyEventDragging}
         >
           <View style={[styles.scrollableDayRow, CALENDAR_LTR_ROW]}>
             {/* Horizontal scroll for employees */}
@@ -463,7 +724,6 @@ const CustomDayView: React.FC<{
               horizontal
               showsHorizontalScrollIndicator={false}
               nestedScrollEnabled={true}
-              scrollEnabled={!isAnyEventDragging}
               ref={bodyHorizontalScrollRef}
               scrollEventThrottle={16}
               onScroll={(event) => {
@@ -495,6 +755,7 @@ const CustomDayView: React.FC<{
                         
                         // Time slot is available only if date is bookable AND within working hours
                         const isAvailable = dateBookable.allowed && inWorkingHours;
+                        const cellPressable = allowPersonalEventCells || isAvailable;
                         
                         return (
                           <TouchableOpacity
@@ -510,11 +771,11 @@ const CustomDayView: React.FC<{
                               !isAvailable && styles.employeeTimeSlotDisabled,
                             ]}
                             onPress={() => {
-                              if (!isAvailable) return;
+                              if (!cellPressable) return;
                               onPressCell(time, employee.id);
                             }}
-                            activeOpacity={isAvailable ? 0.7 : 1}
-                            disabled={!isAvailable}
+                            activeOpacity={cellPressable ? 0.7 : 1}
+                            disabled={!cellPressable}
                           />
                         );
                       })}
@@ -538,56 +799,34 @@ const CustomDayView: React.FC<{
                             );
 
                             return (
-                              <DraggableEvent
+                              <TouchableOpacity
                                 key={event.id}
-                                event={event}
-                                onMoveEvent={onMoveEvent}
-                                onPressEvent={onPressEvent}
-                                onDragStateChange={onDragStateChange}
-                                draggingEventId={draggingEventId}
-                                setDraggingEventId={setDraggingEventId}
-                                employees={employees}
+                                activeOpacity={0.85}
+                                onPress={() => onPressEvent(event)}
                               >
                                 <View
                                   style={[
+                                    isPersonalEvent(event)
+                                      ? getPersonalEventBarShell(event)
+                                      : getScheduleEventBarShell(event.bookingStatus),
                                     {
                                       position: 'absolute',
                                       top,
-                                      height,
-                                      left: 4,
-                                      right: 4,
+                                      height: scheduleEventBarHeight(height),
+                                      left: 0,
+                                      right: 0,
                                       zIndex: 10,
-                                      backgroundColor: DesignSystem.colors.calendarEventFill,
-                                      borderLeftWidth: 4,
-                                      borderLeftColor: DesignSystem.colors.primary,
-                                      borderRadius: 8,
-                                      paddingHorizontal: 8,
-                                      paddingVertical: 6,
                                     },
                                   ]}
                                 >
-                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 2 }}>
-                                    <Text style={styles.eventTitle} numberOfLines={1}>
-                                      {event.clientName && event.title 
-                                        ? `${event.clientName} - ${event.title}${event.numberOfPeople && event.numberOfPeople > 1 ? ` (${event.numberOfPeople})` : ''}`
-                                        : `${event.clientName || event.title || 'موعد'}${event.numberOfPeople && event.numberOfPeople > 1 ? ` (${event.numberOfPeople})` : ''}`}
-                                    </Text>
-                                    {event.serviceType === 'home' && (
-                                      <View style={{ backgroundColor: '#4CAF50', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4 }}>
-                                        <Text style={{ fontSize: 9, color: '#fff', fontFamily: 'NotoNaskhArabic_500Medium' }}>منزل</Text>
-                                      </View>
-                                    )}
-                                    {event.serviceType === 'location' && (
-                                      <View style={{ backgroundColor: '#2196F3', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4 }}>
-                                        <Text style={{ fontSize: 9, color: '#fff', fontFamily: 'NotoNaskhArabic_500Medium' }}>موقع</Text>
-                                      </View>
-                                    )}
-                                  </View>
-                                  <Text style={styles.eventTime} numberOfLines={1}>
-                                    {getTimeString(new Date(event.start))} - {getTimeString(new Date(event.end))}
+                                  <Text
+                                    style={scheduleGridEventTitleTextStyle}
+                                    numberOfLines={2}
+                                  >
+                                    {formatScheduleGridEventLabel(event)}
                                   </Text>
                                 </View>
-                              </DraggableEvent>
+                              </TouchableOpacity>
                             );
                           })}
                         </View>
@@ -610,6 +849,7 @@ const CustomDayView: React.FC<{
                   <Text style={styles.timeText}>
                     {getTimeString(time)}
                   </Text>
+                  <View style={{ position: 'absolute', left: 0, bottom: 0, width: 12, height: StyleSheet.hairlineWidth, backgroundColor: DesignSystem.colors.calendarHairline }} />
                 </View>
               ))}
             </View>
@@ -641,8 +881,7 @@ const CustomMonthView: React.FC<{
   onPreviousYear: () => void;
   onNextYear: () => void;
   onGoToToday: () => void;
-  onSearchPress?: () => void;
-}> = ({ events, selectedDate, currentMonth, calendarType, gregorianToHijri, getGregorianMonthName, getHijriMonthLength, generateHijriMonthDays, generateGregorianMonthDays, hijriCurrentMonth, onPressCell, onPressEvent, onPreviousMonth, onNextMonth, onPreviousYear, onNextYear, onGoToToday, onSearchPress }) => {
+}> = ({ events, selectedDate, currentMonth, calendarType, gregorianToHijri, getGregorianMonthName, getHijriMonthLength, generateHijriMonthDays, generateGregorianMonthDays, hijriCurrentMonth, onPressCell, onPressEvent, onPreviousMonth, onNextMonth, onPreviousYear, onNextYear, onGoToToday }) => {
     const screenWidth = Dimensions.get('window').width;
   const dayWidth = (screenWidth - 40) / 7; // 7 days
 
@@ -804,11 +1043,6 @@ const CustomMonthView: React.FC<{
         <TouchableOpacity onPress={onGoToToday} style={styles.todayButton}>
           <Text style={styles.todayButtonText}>اليوم</Text>
         </TouchableOpacity>
-        {onSearchPress && (
-          <TouchableOpacity onPress={onSearchPress} style={styles.headerIcon}>
-            <Ionicons name="search" size={22} color={DesignSystem.colors.calendarSecondary} />
-          </TouchableOpacity>
-        )}
       </View>
       
              {/* Day names header (RTL via I18nManager) */}
@@ -876,7 +1110,13 @@ const CustomMonthView: React.FC<{
                      
                      {/* Events for this day */}
                      {eventsForDate.slice(0, 2).map((event, eventIndex) => (
-                       <View key={eventIndex} style={styles.monthEvent}>
+                       <View
+                         key={eventIndex}
+                         style={[
+                           styles.monthEvent,
+                           { backgroundColor: getStatusBackgroundColor(event.bookingStatus) },
+                         ]}
+                       >
                          <Text style={styles.monthEventText} numberOfLines={1}>
                            {event.clientName && event.title 
                              ? `${event.clientName} - ${event.title}`
@@ -919,16 +1159,18 @@ const CustomWeekView: React.FC<{
   onPreviousWeek: () => void;
   onNextWeek: () => void;
   onGoToToday: () => void;
-  onShowDatePicker: () => void;
-    onMoveEvent: (eventId: string, newStart: Date, newEnd: Date, newEmployeeId: string) => void;
-    onDragStateChange: (isDragging: boolean) => void;
-    isAnyEventDragging: boolean;
-    draggingEventId: string | null;
-    setDraggingEventId: (id: string | null) => void;
-    onSearchPress?: () => void;
+  showDatePicker: boolean;
+  onToggleDatePicker: () => void;
+  onCloseDatePicker: () => void;
+  datePickerViewDate: Date;
+  onPickerPreviousMonth: () => void;
+  onPickerNextMonth: () => void;
+  onSelectDateFromPicker: (date: Date) => void;
+  getHijriMonthLength: (year: number, month: number) => number;
     isWithinWorkingHours?: (time: Date, employeeId: string) => boolean;
-    isDateBookable?: (time: Date, employeeId: string) => { allowed: boolean; reason?: string };
-  }> = ({ events, employees, selectedDate, displayDate, calendarType, gregorianToHijri, getHijriMonthName, getWesternMonthName, onPressCell, onPressEvent, onPreviousWeek, onNextWeek, onGoToToday, onShowDatePicker, onMoveEvent, onDragStateChange, isAnyEventDragging, draggingEventId, setDraggingEventId, cellRefs, showPopoverForCell, onSearchPress, isWithinWorkingHours, isDateBookable }) => {
+    isDateBookable?: (date: Date, employeeId: string) => { allowed: boolean; reason?: string };
+    allowPersonalEventCells?: boolean;
+  }> = ({ events, employees, selectedDate, displayDate, calendarType, gregorianToHijri, getHijriMonthName, getWesternMonthName, onPressCell, onPressEvent, onPreviousWeek, onNextWeek, onGoToToday, showDatePicker, onToggleDatePicker, onCloseDatePicker, datePickerViewDate, onPickerPreviousMonth, onPickerNextMonth, onSelectDateFromPicker, getHijriMonthLength, cellRefs, showPopoverForCell, isWithinWorkingHours, isDateBookable, allowPersonalEventCells }) => {
   const screenWidth = Dimensions.get('window').width;
   const columnWidth = (screenWidth - 60) / 7; // 7 days for week view (time column is separate)
   
@@ -977,6 +1219,9 @@ const CustomWeekView: React.FC<{
     }
   }
 
+  // RTL: الأحد على اليمين (بجانب عمود الوقت) ثم الاثنين... والسبت على اليسار
+  const displayWeekDays = [...weekDays].reverse();
+
   // Arabic day names - Sunday to Saturday (RTL order for Saudi Arabia)
   const arabicDayNames = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 
@@ -1022,8 +1267,8 @@ const CustomWeekView: React.FC<{
     }
     
     const today = new Date(now.getTime() + 3 * 60 * 60 * 1000);
-    for (let i = 0; i < weekDays.length; i++) {
-      const weekDay = weekDays[i];
+    for (let i = 0; i < displayWeekDays.length; i++) {
+      const weekDay = displayWeekDays[i];
       if (
         weekDay.getDate() === today.getDate() &&
         weekDay.getMonth() === today.getMonth() &&
@@ -1041,8 +1286,9 @@ const CustomWeekView: React.FC<{
   // CRITICAL: This function does NOT filter by bookingStatus - ALL appointments are shown
   // regardless of status (confirmed, cancelled, completed, etc.)
   const getEventsForDayAndTime = (day: Date, time: Date, employee: Employee) => {
+    const singleColumn = employees.length <= 1;
     const eventsInDay = events.filter(event => {
-      if (!eventMatchesEmployeeColumn(event, employee, employees)) return false;
+      if (!singleColumn && !eventMatchesEmployeeColumn(event, employee, employees)) return false;
 
       const eventStart = new Date(event.start);
       
@@ -1123,23 +1369,17 @@ const CustomWeekView: React.FC<{
     const top = ((startMinutes - slotStartMinutes) / 60) * 60; // 60 pixels per 1-hour slot
     const height = (duration / 60) * 60;
     
-    // Calculate width and position for overlapping events
-    const totalWidth = columnWidth - 8; // Account for padding
-    const eventWidth = groupSize > 1 ? totalWidth / groupSize : totalWidth;
-    const left = groupSize > 1 ? (groupIndex * eventWidth) + 4 : 4;
-    
+    const { left, width } = getWeekScheduleEventLayout(columnWidth, groupIndex, groupSize);
+
     return {
+      ...(isPersonalEvent(event)
+        ? getPersonalEventBarShell(event)
+        : getScheduleEventBarShell(event.bookingStatus)),
       position: 'absolute' as const,
       top,
-      height,
+      height: scheduleEventBarHeight(height),
       left,
-      width: eventWidth - 2,
-      backgroundColor: DesignSystem.colors.calendarEventFill,
-      borderLeftWidth: 3,
-      borderLeftColor: DesignSystem.colors.primary,
-      borderRadius: 8,
-      paddingHorizontal: 6,
-      paddingVertical: 5,
+      width,
       zIndex: groupSize > 1 ? groupIndex + 1 : 1,
     };
   };
@@ -1147,41 +1387,65 @@ const CustomWeekView: React.FC<{
 
   return (
     <View style={styles.dayViewWrapper}>
-      {/* Sticky Date Header */}
-      <View style={[styles.stickyDateHeader, CALENDAR_LTR_ROW]}>
-        <TouchableOpacity onPress={onPreviousWeek} style={styles.dateNavButton}>
-          <Ionicons name="chevron-back" size={22} color={DesignSystem.colors.calendarSecondary} />
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.dateDisplay} onPress={onShowDatePicker}>
-          <Text style={styles.dateText}>
-            {calendarType === 'gregorian' 
-              ? `${displayDate.toLocaleDateString('ar-SA', { weekday: 'long' })} ${displayDate.getDate()} ${getWesternMonthName(displayDate)}`
-              : (() => {
-                  const hijriDate = gregorianToHijri(displayDate);
-                  const dayName = displayDate.toLocaleDateString('ar-SA', { weekday: 'long' });
-                  return `${dayName} ${hijriDate.day} ${getHijriMonthName(displayDate)}`;
-                })()
-            }
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={onNextWeek} style={styles.dateNavButton}>
-          <Ionicons name="chevron-forward" size={22} color={DesignSystem.colors.calendarSecondary} />
-        </TouchableOpacity>
-        <TouchableOpacity onPress={onGoToToday} style={styles.todayButton}>
-          <Text style={styles.todayButtonText}>اليوم</Text>
-        </TouchableOpacity>
-        {onSearchPress && (
-          <TouchableOpacity onPress={onSearchPress} style={styles.headerIcon}>
-            <Ionicons name="search" size={22} color={DesignSystem.colors.calendarSecondary} />
+      {showDatePicker && (
+        <Pressable style={styles.datePickerScrim} onPress={onCloseDatePicker} />
+      )}
+      <View style={[styles.dateHeaderSection, showDatePicker && styles.dateHeaderSectionOpen]}>
+        <View style={[styles.stickyDateHeader, CALENDAR_LTR_ROW]}>
+          <TouchableOpacity onPress={onPreviousWeek} style={styles.dateNavButton}>
+            <Ionicons name="chevron-back" size={22} color={DesignSystem.colors.calendarSecondary} />
           </TouchableOpacity>
+          <View style={styles.dateDisplayAnchor}>
+            <TouchableOpacity style={styles.dateDisplay} onPress={onToggleDatePicker} activeOpacity={0.7}>
+              <Text style={styles.dateText}>
+                {calendarType === 'gregorian' 
+                  ? `${selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${selectedDate.getDate()} ${getWesternMonthName(selectedDate)}`
+                  : (() => {
+                      const hijriDate = gregorianToHijri(selectedDate);
+                      const dayName = selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
+                      return `${dayName} ${hijriDate.day} ${getHijriMonthName(selectedDate)}`;
+                    })()
+                }
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity onPress={onNextWeek} style={styles.dateNavButton}>
+            <Ionicons name="chevron-forward" size={22} color={DesignSystem.colors.calendarSecondary} />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={onGoToToday} style={styles.todayButton}>
+            <Text style={styles.todayButtonText}>اليوم</Text>
+          </TouchableOpacity>
+        </View>
+        {showDatePicker && (
+          <View style={styles.inlineDatePickerWrap}>
+            <MiniCalendarDropdown
+              calendarType={calendarType}
+              selectedDate={selectedDate}
+              viewDate={datePickerViewDate}
+              gregorianToHijri={gregorianToHijri}
+              getWesternMonthName={getWesternMonthName}
+              getHijriMonthName={getHijriMonthName}
+              getHijriMonthLength={getHijriMonthLength}
+              onPreviousMonth={onPickerPreviousMonth}
+              onNextMonth={onPickerNextMonth}
+              onSelectDate={onSelectDateFromPicker}
+            />
+          </View>
         )}
       </View>
 
       {/* Sticky Day Headers - Match the exact layout of scrollable content */}
       <View style={[styles.dayViewContainer, CALENDAR_LTR_ROW]}>
         {/* Day columns; LTR row keeps time column on the physical right */}
-        {weekDays.map((day, dayIndex) => (
-          <View key={dayIndex} style={[styles.employeeColumn, { width: columnWidth }]}>
+        {displayWeekDays.map((day, dayIndex) => (
+          <View
+            key={dayIndex}
+            style={[
+              styles.employeeColumn,
+              { width: columnWidth },
+              dayIndex > 0 && styles.weekDayColumnBorder,
+            ]}
+          >
             {/* Day header */}
             <View style={styles.employeeHeader}>
               <Text style={styles.employeeName}>
@@ -1196,7 +1460,11 @@ const CustomWeekView: React.FC<{
         
         {/* Time column (physical right via CALENDAR_LTR_ROW) */}
         <View style={styles.timeColumn}>
-          <View style={styles.timeHeader} />
+          <View style={[styles.timeHeader, { justifyContent: 'center', alignItems: 'center' }]}>
+            <View style={{ position: 'absolute', left: 0, bottom: 0, width: StyleSheet.hairlineWidth, height: 12, backgroundColor: DesignSystem.colors.calendarHairline }} />
+            
+            <View style={{ position: 'absolute', left: 0, bottom: 0, height: StyleSheet.hairlineWidth, width: 12, backgroundColor: DesignSystem.colors.calendarHairline }} />
+          </View>
         </View>
       </View>
 
@@ -1211,12 +1479,18 @@ const CustomWeekView: React.FC<{
             showsVerticalScrollIndicator={true}
             nestedScrollEnabled={true}
             style={{ flex: 1 }}
-            scrollEnabled={!isAnyEventDragging}
           >
             <View style={[styles.dayViewContainer, CALENDAR_LTR_ROW]}>
               {/* Day columns; LTR row keeps time column on the physical right */}
-              {weekDays.map((day, dayIndex) => (
-                <View key={dayIndex} style={[styles.employeeColumn, { width: columnWidth }]}>
+              {displayWeekDays.map((day, dayIndex) => (
+                <View
+                  key={dayIndex}
+                  style={[
+                    styles.employeeColumn,
+                    { width: columnWidth },
+                    dayIndex > 0 && styles.weekDayColumnBorder,
+                  ]}
+                >
                   {/* Empty space for sticky header */}
                   <View style={styles.employeeHeaderSpacer} />
                   
@@ -1245,6 +1519,7 @@ const CustomWeekView: React.FC<{
                         ? isWithinWorkingHours(slotDate, effectiveEmployeeId)
                         : true;
                     const isAvailable = dateBookable.allowed && inWorkingHours;
+                    const cellPressable = allowPersonalEventCells || isAvailable;
 
                     return (
                       <TouchableOpacity
@@ -1260,59 +1535,28 @@ const CustomWeekView: React.FC<{
                           !isAvailable && styles.employeeTimeSlotDisabled,
                         ]}
                         onPress={() => {
-                          if (!isAvailable) return;
+                          if (!cellPressable) return;
                           onPressCell(slotDate, '');
                         }}
-                        activeOpacity={isAvailable ? 0.7 : 1}
-                        disabled={!isAvailable}
+                        activeOpacity={cellPressable ? 0.7 : 1}
+                        disabled={!cellPressable}
                       >
                         {eventGroups.map((eventGroup, groupIndex) => 
                           eventGroup.map((event, eventIndex) => (
-                            <DraggableEvent
+                            <TouchableOpacity
                               key={event.id}
-                              event={event}
-                              onMoveEvent={onMoveEvent}
-                              onPressEvent={onPressEvent}
-                              onDragStateChange={onDragStateChange}
-                              draggingEventId={draggingEventId}
-                              setDraggingEventId={setDraggingEventId}
-                              employees={employees}
+                              activeOpacity={0.85}
+                              onPress={() => onPressEvent(event)}
                             >
-                              <View
-                                style={[
-                                  getEventStyle(event, time, eventIndex, eventGroup.length),
-                                  {
-                                    // بدون ظلال نص إضافية — وضوح كامل للنص
-                                    shadowColor: 'transparent',
-                                    shadowOffset: { width: 0, height: 0 },
-                                    shadowOpacity: 0,
-                                    shadowRadius: 0,
-                                    elevation: 0,
-                                  }
-                                ]}
-                            >
-                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 2 }}>
-                                <Text style={styles.eventTitle} numberOfLines={1}>
-                                  {event.clientName && event.title 
-                                    ? `${event.clientName} - ${event.title}`
-                                    : event.clientName || event.title || 'موعد'}
+                              <View style={getEventStyle(event, time, eventIndex, eventGroup.length)}>
+                                <Text
+                                  style={scheduleGridEventTitleTextStyle}
+                                  numberOfLines={2}
+                                >
+                                  {formatScheduleGridEventLabel(event)}
                                 </Text>
-                                {event.serviceType === 'home' && (
-                                  <View style={{ backgroundColor: '#4CAF50', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4 }}>
-                                    <Text style={{ fontSize: 9, color: '#fff', fontFamily: 'NotoNaskhArabic_500Medium' }}>منزل</Text>
-                                  </View>
-                                )}
-                                {event.serviceType === 'location' && (
-                                  <View style={{ backgroundColor: '#2196F3', paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4 }}>
-                                    <Text style={{ fontSize: 9, color: '#fff', fontFamily: 'NotoNaskhArabic_500Medium' }}>موقع</Text>
-                                  </View>
-                                )}
                               </View>
-                              <Text style={styles.eventTime} numberOfLines={1}>
-                                {getTimeString(new Date(event.start))} - {getTimeString(new Date(event.end))}
-                              </Text>
-                              </View>
-                            </DraggableEvent>
+                            </TouchableOpacity>
                           ))
                         )}
                       </TouchableOpacity>
@@ -1339,6 +1583,7 @@ const CustomWeekView: React.FC<{
                     <Text style={styles.timeText}>
                       {getTimeString(time)}
                     </Text>
+                    <View style={{ position: 'absolute', left: 0, bottom: 0, width: 12, height: StyleSheet.hairlineWidth, backgroundColor: DesignSystem.colors.calendarHairline }} />
                   </View>
                 ))}
               </View>
@@ -1350,7 +1595,7 @@ const CustomWeekView: React.FC<{
   );
 };
 
-// Client Picker List — real salon clients from Firestore (same source as صفحة العملاء)
+// Client Picker List — real salon clients from Firestore (same source as صفحة العميلات)
 function ClientPickerList({
   stylistId,
   onSelect,
@@ -1392,7 +1637,7 @@ function ClientPickerList({
         if (mounted) {
           setList([]);
           setLoading(false);
-          setLoadError('تعذر تحميل قائمة العملاء');
+          setLoadError('تعذر تحميل قائمة العميلات');
         }
       });
     return () => {
@@ -1424,7 +1669,7 @@ function ClientPickerList({
           </View>
         ) : list.length === 0 ? (
           <Text style={{ textAlign: 'center', color: '#999', padding: 20, fontFamily: 'NotoNaskhArabic_400Regular' }}>
-            {q ? 'لا توجد نتائج' : 'لا يوجد عملاء'}
+            {q ? 'لا توجد نتائج' : 'لا توجد عميلات'}
           </Text>
         ) : (
           list.map((c) => (
@@ -1434,7 +1679,7 @@ function ClientPickerList({
                 if (c.isBlocked) {
                   Alert.alert(
                     "عميلة محظورة",
-                    `${c.name} محظورة ولا يمكنها حجز مواعيد.\n\nيرجى إلغاء الحظر من صفحة العملاء أولاً.`,
+                    `${c.name} محظورة ولا يمكنها حجز مواعيد.\n\nيرجى إلغاء الحظر من صفحة العميلات أولاً.`,
                     [{ text: "حسناً" }]
                   );
                   return;
@@ -1457,7 +1702,7 @@ function ClientPickerList({
               <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                 <View style={{ flex: 1 }}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <Text style={{ fontSize: 16, fontFamily: 'NotoNaskhArabic_500Medium', color: c.isBlocked ? '#c62828' : '#111111' }}>
+                    <Text style={{ fontSize: 16, fontFamily: 'NotoNaskhArabic_500Medium', color: c.isBlocked ? '#c62828' : '#333333' }}>
                       {c.name}
                     </Text>
                     {c.isBlocked && (
@@ -1485,6 +1730,7 @@ function ClientPickerList({
 }
 
 const CalendarScreen: React.FC = () => {
+  const tabBottomPadding = useTabScreenBottomPadding();
   // Load custom fonts
   const [fontsLoaded] = useFonts({
     NotoNaskhArabic_400Regular,
@@ -1495,30 +1741,44 @@ const CalendarScreen: React.FC = () => {
 
   // Auth and permissions
   const { user } = useAuth();
-  const { isAdmin, isExpert } = usePermissions();
+  const { isAdmin, isExpert, isEmployee, canUsePersonalEventCalendar: isTeamArtistAccount } = usePermissions();
   const router = useRouter();
-  const currentEmployeeId = user?.employeeId || null;
-  
-  // Debug: Log user info when it changes
-  useEffect(() => {
-    console.log('👤 Calendar user changed:', {
-      userId: user?.id,
-      userName: user?.name,
-      userRole: user?.role,
-      employeeId: user?.employeeId,
-      currentEmployeeId,
-      isAdmin,
-      isExpert,
-    });
-  }, [user, currentEmployeeId, isAdmin, isExpert]);
+  const currentEmployeeId = user?.employeeId || user?.teamMemberId || null;
 
-  // Global drag state to control scroll behavior
-  const [isAnyEventDragging, setIsAnyEventDragging] = useState(false);
-  const [draggingEventId, setDraggingEventId] = useState<string | null>(null);
+  const [employees, setEmployees] = useState<Employee[]>([]); // Start with empty array - will load from Firestore
+  const [workingHours, setWorkingHours] = useState<Map<string, WorkingTemplate>>(new Map());
+  const [providerServices, setProviderServices] = useState<ServiceWithDuration[]>([]);
+  const [providerProfile, setProviderProfile] = useState<ProviderProfile | null>(null);
+
+  const scheduleEmployees = useMemo(() => {
+    if (employees.length > 0) return employees;
+    if (providerProfile?.id) {
+      const name = providerProfile.name?.trim() || 'الصالون';
+      return [
+        {
+          id: providerProfile.id,
+          name,
+          color: '#9884b4',
+          initials: name.split(/\s+/).map((n) => n[0]).join('').slice(0, 2) || '•',
+        },
+      ];
+    }
+    return employees;
+  }, [employees, providerProfile]);
+
+  /**
+   * «حدث شخصي» للأرتست (موظفة) أو صاحبة الحساب بعمود واحد (مثل ريم).
+   * التقويم الحالي يعرض عموداً واحداً فقط — لا «إضافة موعد» من الخانات.
+   */
+  const personalEventCalendarActive = useMemo(() => {
+    if (isTeamArtistAccount) return true;
+    return scheduleEmployees.length <= 1;
+  }, [isTeamArtistAccount, scheduleEmployees.length]);
 
   // استخدام useBookings مع تمرير isAdmin و providerId بشكل صحيح
   const { events, loading: bookingsLoading, error: bookingsError } = useBookings({
     isAdmin,
+    salonStylistId: providerProfile?.id || user?.stylistId || null,
     providerId: !isAdmin && currentEmployeeId ? currentEmployeeId : null,
   });
 
@@ -1541,11 +1801,6 @@ const CalendarScreen: React.FC = () => {
     }
   }, [bookingsError]);
   
-  const [employees, setEmployees] = useState<Employee[]>([]); // Start with empty array - will load from Firestore
-  const [workingHours, setWorkingHours] = useState<Map<string, WorkingTemplate>>(new Map());
-  const [providerServices, setProviderServices] = useState<ServiceWithDuration[]>([]);
-  const [providerProfile, setProviderProfile] = useState<ProviderProfile | null>(null);
-
   /** Prefer "makeup" when present; otherwise first configured service (avoids hard-coding missing ids). */
   const getDefaultServiceSpec = useCallback(() => {
     const makeup = providerServices.find((s) => s.id === 'makeup');
@@ -1570,7 +1825,26 @@ const CalendarScreen: React.FC = () => {
       });
       
       // Load provider services
-      const services = loadedProfile.servicesWithDuration || [];
+      // Services are managed in services.tsx which saves to the 'services' subcollection.
+      // So we fetch them using getAllServices(), and fallback to the legacy servicesWithDuration array if needed.
+      let services: any[] = [];
+      try {
+        const fetchedServices = await getAllServices();
+        if (fetchedServices && fetchedServices.length > 0) {
+          services = fetchedServices.map(s => ({
+            id: s.id,
+            name: s.name,
+            durationMinutes: s.duration || 60,
+            group: s.group || ''
+          }));
+        } else {
+          services = loadedProfile.servicesWithDuration || [];
+        }
+      } catch (err) {
+        console.warn('Failed to load services from subcollection:', err);
+        services = loadedProfile.servicesWithDuration || [];
+      }
+      
       setProviderServices(services);
       
       // Update newEvent end time based on default service duration × number of people
@@ -1608,7 +1882,18 @@ const CalendarScreen: React.FC = () => {
         // CRITICAL: Load employees ONLY from providerProfile.team array
         // All employees are stored in stylist document -> team array
         // NO HARD-CODED DATA - everything comes from Firestore
-        const teamMembers = loadedProfile.team || [];
+        let teamMembers = loadedProfile.team || [];
+        
+        if (teamMembers.length === 0) {
+          console.warn('⚠️ WARNING: No team members found in Firestore! Synthesizing owner as team member for booking logic.');
+          teamMembers = [{
+            id: loadedProfile.id,
+            name: loadedProfile.name,
+            role: 'owner',
+            employeeRole: 'admin',
+          }];
+          loadedProfile.team = teamMembers as any;
+        }
         
         console.log('═══════════════════════════════════════════════════════');
         console.log('👥 LOADING EMPLOYEES FROM FIRESTORE (stylist.team array)');
@@ -1635,11 +1920,18 @@ const CalendarScreen: React.FC = () => {
         
         // Convert team members to Employee format
         const teamEmployees: Employee[] = teamMembers.map((member: Record<string, unknown>) => {
+          let empName = String(member.name ?? '');
+          
+          // Unify solopreneur identity: if there is only 1 member, their display name is the profile name.
+          if (teamMembers.length === 1 && loadedProfile.name) {
+            empName = loadedProfile.name;
+          }
+          
           const employee: Employee = {
             id: String(member.id ?? ''),
-            name: String(member.name ?? ''),
+            name: empName,
             color: '#9884b4',
-            initials: String(member.name ?? '')
+            initials: empName
               .split(' ')
               .map((n) => n[0])
               .join('')
@@ -1650,8 +1942,9 @@ const CalendarScreen: React.FC = () => {
               (typeof member.firebaseUid === 'string' && member.firebaseUid) ||
               (typeof member.linkedUserId === 'string' && member.linkedUserId) ||
               undefined,
+            ...(member.employeeRole ? { employeeRole: member.employeeRole as 'admin' | 'employee' } : {}),
           };
-          console.log(`  ✅ Converted team member: ${member.name} (ID: ${member.id})`);
+          console.log(`  ✅ Converted team member: ${employee.name} (ID: ${employee.id})`);
           return employee;
         });
         
@@ -2015,6 +2308,7 @@ const CalendarScreen: React.FC = () => {
       setAvailabilityCache(new Map());
       setCacheLoading(new Set());
       setSelectedDate(new Date(selectedDate));
+      setDisplayDate(new Date(selectedDate));
       console.log('✅ Working hours reloaded from team:', Array.from(hoursMap.entries()).map(([id, tpl]) => ({
         employeeId: id,
         hours: tpl.weekly
@@ -2049,8 +2343,41 @@ const CalendarScreen: React.FC = () => {
     }, [hoursMode, employees, refreshWorkingHours])
   );
   const [modalVisible, setModalVisible] = useState(false);
-  const [statusModalVisible, setStatusModalVisible] = useState(false);
-  const [selectedEventForStatus, setSelectedEventForStatus] = useState<CalendarEvent | null>(null);
+  const [personalEventModalVisible, setPersonalEventModalVisible] = useState(false);
+  const [personalEventDetailsVisible, setPersonalEventDetailsVisible] = useState(false);
+  const [personalEventDetailsEvent, setPersonalEventDetailsEvent] = useState<CalendarEvent | null>(null);
+  const [personalEventEditingId, setPersonalEventEditingId] = useState<string | null>(null);
+  const [personalEventDay, setPersonalEventDay] = useState<Date>(() => new Date());
+  const [personalEventStart, setPersonalEventStart] = useState<Date>(() => new Date());
+  const [personalEventEnd, setPersonalEventEnd] = useState<Date>(() => addMinutes(new Date(), 60));
+  const [personalEventTitle, setPersonalEventTitle] = useState('');
+  const [personalEventPlace, setPersonalEventPlace] = useState('');
+  const [personalEventPerson, setPersonalEventPerson] = useState('');
+  const [personalEventColor, setPersonalEventColor] = useState(
+    DEFAULT_PERSONAL_EVENT_COLOR.background
+  );
+  const [personalEventSaving, setPersonalEventSaving] = useState(false);
+  const [appointmentModalStep, setAppointmentModalStep] = useState<'none' | 'details' | 'finalPrice'>(
+    'none'
+  );
+  const [appointmentModalEvent, setAppointmentModalEvent] = useState<CalendarEvent | null>(null);
+  const [returnToDetailsAfterPrice, setReturnToDetailsAfterPrice] = useState(false);
+
+  const closeAppointmentModal = useCallback(() => {
+    setAppointmentModalStep('none');
+    setAppointmentModalEvent(null);
+    setReturnToDetailsAfterPrice(false);
+  }, []);
+
+  const appointmentModalEventResolved = useMemo(() => {
+    if (!appointmentModalEvent) {
+      return null;
+    }
+    const targetId = appointmentModalEvent.bookingDocumentId || appointmentModalEvent.id;
+    return (
+      events.find((item) => (item.bookingDocumentId || item.id) === targetId) ?? appointmentModalEvent
+    );
+  }, [appointmentModalEvent, events]);
   
   // Helper function to get service duration from provider services
   const getServiceDuration = (serviceType: string, services: ServiceWithDuration[]): number => {
@@ -2127,7 +2454,6 @@ const CalendarScreen: React.FC = () => {
     }
     return mapped;
   }, [providerProfile, newEvent.type, newEvent.start, providerServices, employees]);
-
   /** Time slot starts from scheduleTemplate + duration step, minus occupied bookings */
   const manualBookingSlotLabels = useMemo(() => {
     if (!newEvent.type || !newEvent.employeeId || !providerProfile?.team) return [] as string[];
@@ -2195,37 +2521,29 @@ const CalendarScreen: React.FC = () => {
 
   const selectedServiceLabel = useMemo(() => {
     if (newEvent.serviceName && newEvent.serviceName.trim()) return newEvent.serviceName;
-    if (!newEvent.type) return 'اختر الخدمة';
+    if (!newEvent.type) return 'اختاري الخدمة';
     const svc = providerServices.find((s) => s.id === newEvent.type);
-    return svc?.name || getTypeName(newEvent.type, undefined, providerServices) || 'اختر الخدمة';
+    return svc?.name || getTypeName(newEvent.type, undefined, providerServices) || 'اختاري الخدمة';
   }, [newEvent.serviceName, newEvent.type, providerServices]);
 
   const selectedEmployeeLabel = useMemo(() => {
-    if (!newEvent.employeeId) return 'اختر خبيرة';
+    if (!newEvent.employeeId) return 'اختاري خبيرة';
     return (
       eligibleManualBookingEmployees.find((emp) => emp.id === newEvent.employeeId)?.name ||
       employees.find((emp) => emp.id === newEvent.employeeId)?.name ||
-      'اختر خبيرة'
+      'اختاري خبيرة'
     );
   }, [newEvent.employeeId, eligibleManualBookingEmployees, employees]);
 
   const selectedStartTimeLabel = useMemo(() => {
-    if (!newEvent.employeeId) return 'اختر الخبيرة أولاً';
-    if ((manualBookingSlotLabels?.length ?? 0) === 0) return 'لا توجد أوقات متاحة';
-    const currentLabel = getTimeString(newEvent.start);
-    return manualBookingSlotLabels.includes(currentLabel)
-      ? currentLabel
-      : (manualBookingSlotLabels[0] || currentLabel);
-  }, [newEvent.employeeId, newEvent.start, manualBookingSlotLabels]);
-  const [selectedDate, setSelectedDate] = useState(new Date());
-  const [displayDate, setDisplayDate] = useState(new Date());
+    return getTimeString(newEvent.start);
+  }, [newEvent.start]);
+  const [selectedDate, setSelectedDate] = useState(() => new Date());
+  const [displayDate, setDisplayDate] = useState(() => new Date());
   const [showDatePicker, setShowDatePicker] = useState(false);
-  const [showViewDropdown, setShowViewDropdown] = useState(false);
-  const [viewDropdownLayout, setViewDropdownLayout] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
-  const viewDropdownButtonRef = useRef<TouchableOpacity>(null);
+  const [datePickerViewDate, setDatePickerViewDate] = useState(new Date());
   
   // Search functionality
-  const [isSearchMode, setIsSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<CalendarEvent[]>([]);
   
@@ -2299,33 +2617,56 @@ const CalendarScreen: React.FC = () => {
   ];
   
   // Log when selectedDate changes
-  const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [currentMonth, setCurrentMonth] = useState(() => new Date());
   const [calendarType, setCalendarType] = useState<'gregorian' | 'hijri'>('gregorian');
+
+  useEffect(() => {
+    setCurrentMonth(new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1));
+  }, [selectedDate]);
   const [currentYear, setCurrentYear] = useState(new Date().getFullYear());
   const startTimeRef = useRef<any>(null);
   const employeeRef = useRef<any>(null);
   const serviceRef = useRef<any>(null);
+  const notificationHealDoneRef = useRef(false);
 
-  // Initialize notifications (only once on mount)
+  // Initialize notifications once bookings are loaded (avoids duplicate heal passes)
   useEffect(() => {
+    if (bookingsLoading || notificationHealDoneRef.current) return;
+
+    notificationHealDoneRef.current = true;
+    let cancelled = false;
+
     const initializeNotifications = async () => {
       try {
         const result = await NotificationService.getInstance().initialize();
-        if (result) {
-          console.log('Notifications initialized successfully');
-          
-          // Healing pass: Re-schedule notifications for existing appointments (only on first load)
-          await NotificationService.getInstance().healNotifications(events);
-        } else {
-          console.log('Failed to initialize notifications');
+        if (cancelled || !result) {
+          if (!cancelled) {
+            console.log('Failed to initialize notifications');
+          }
+          notificationHealDoneRef.current = false;
+          return;
         }
+
+        console.log('Notifications initialized successfully');
+        if (user?.id) {
+          const salonId = user.stylistId || user.id;
+          await NotificationService.getInstance().persistPushTokenForUser(user.id, salonId);
+        }
+        await NotificationService.getInstance().healNotifications(
+          events.filter((e) => !isPersonalEvent(e))
+        );
       } catch (error) {
         console.error('Failed to initialize notifications:', error);
+        notificationHealDoneRef.current = false;
       }
     };
 
     initializeNotifications();
-  }, []); // Remove events dependency to prevent re-running on every event change
+
+    return () => {
+      cancelled = true;
+    };
+  }, [bookingsLoading, events, user?.id]);
 
   // Load client from route param if provided
   useEffect(() => {
@@ -2426,9 +2767,8 @@ const CalendarScreen: React.FC = () => {
   }, [selectedDate, employees, providerProfile?.team, teamMemberResolveOpts]);
   
   // Synchronous: scheduleTemplate + offPeriods; fallback to weekly template when cache row missing
-  const isWithinWorkingHoursSync = useCallback(
-    (time: Date, employeeId: string): boolean => {
-      const timeMins = toMinutes(time);
+  const getWorkingRangesForTime = useCallback(
+    (time: Date, employeeId: string): TimeRange[] => {
       const dateKey = toLocalISODate(time);
       const team = providerProfile?.team || [];
 
@@ -2438,30 +2778,22 @@ const CalendarScreen: React.FC = () => {
         teamMemberResolveOpts
       );
 
-      let ranges: TimeRange[] | undefined;
       if (member) {
-        ranges = getAvailabilityRangesForMember(member, time);
-      } else {
-        const cached = availabilityCache.get(employeeId)?.get(dateKey);
-        if (cached !== undefined) ranges = cached;
+        return getAvailabilityRangesForMember(member, time);
       }
 
-      if (!ranges?.length) {
-        const template = workingHours.get(employeeId);
-        if (template) {
-          const dayKey = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][
-            time.getDay()
-          ] as keyof typeof template.weekly;
-          const weeklyRanges = template.weekly[dayKey] || [];
-          if (weeklyRanges.length > 0) {
-            return isMinutesWithinRanges(timeMins, weeklyRanges);
-          }
-        }
-        if (member) return false;
-        return true;
+      const cached = availabilityCache.get(employeeId)?.get(dateKey);
+      if (cached !== undefined) return cached;
+
+      const template = workingHours.get(employeeId);
+      if (template) {
+        const dayKey = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][
+          time.getDay()
+        ] as keyof typeof template.weekly;
+        return template.weekly[dayKey] || [];
       }
 
-      return isMinutesWithinRanges(timeMins, ranges);
+      return [];
     },
     [
       availabilityCache,
@@ -2469,6 +2801,25 @@ const CalendarScreen: React.FC = () => {
       providerProfile?.team,
       teamMemberResolveOpts,
     ]
+  );
+
+  const isWithinWorkingHoursSync = useCallback(
+    (time: Date, employeeId: string): boolean => {
+      const ranges = getWorkingRangesForTime(time, employeeId);
+      if (ranges.length > 0) {
+        return isSlotStartWithinRanges(toMinutes(time), ranges);
+      }
+
+      const team = providerProfile?.team || [];
+      const member = resolveTeamMemberForEmployee(
+        employeeId,
+        team,
+        teamMemberResolveOpts
+      );
+      if (member) return false;
+      return true;
+    },
+    [getWorkingRangesForTime, providerProfile?.team, teamMemberResolveOpts]
   );
 
   // Helper function to get max booking date
@@ -2673,12 +3024,19 @@ const CalendarScreen: React.FC = () => {
     }
     
     // Then check if time is within working hours (only if date is bookable)
-    const startInHours = isWithinWorkingHoursSync(start, employeeId);
-    const endInHours = isWithinWorkingHoursSync(end, employeeId);
+    const ranges = getWorkingRangesForTime(start, employeeId);
+    const startMins = toMinutes(start);
+    const endMins = toMinutes(end);
+    const startInHours =
+      ranges.length > 0
+        ? isSlotStartWithinRanges(startMins, ranges)
+        : isWithinWorkingHoursSync(start, employeeId);
+    const endInHours =
+      ranges.length > 0
+        ? isAppointmentEndWithinRanges(endMins, ranges)
+        : isWithinWorkingHoursSync(end, employeeId);
     
     if (!startInHours || !endInHours) {
-      const startMins = toMinutes(start);
-      const endMins = toMinutes(end);
       const startString = `${start.getHours()}:${String(start.getMinutes()).padStart(2, '0')}`;
       const endString = `${end.getHours()}:${String(end.getMinutes()).padStart(2, '0')}`;
       
@@ -2845,8 +3203,147 @@ const CalendarScreen: React.FC = () => {
     return rounded;
   };
 
-  // Handle tap on empty slot - now just a placeholder
+  // Handle tap on empty slot
+  const openPersonalEventModal = (date: Date, employeeId?: string) => {
+    const day = new Date(date);
+    day.setHours(0, 0, 0, 0);
+    let start = new Date(date);
+    start = roundToNearestQuarter(start);
+    const end = addMinutes(start, 60);
+    setPersonalEventDay(day);
+    setPersonalEventStart(start);
+    setPersonalEventEnd(end);
+    setPersonalEventTitle('');
+    setPersonalEventPlace('');
+    setPersonalEventPerson('');
+    setPersonalEventColor(DEFAULT_PERSONAL_EVENT_COLOR.background);
+    setPersonalEventEditingId(null);
+    setPersonalEventModalVisible(true);
+    setPopVisible(false);
+  };
+
+  const openPersonalEventEditModal = (event: CalendarEvent) => {
+    const day = new Date(event.start);
+    day.setHours(0, 0, 0, 0);
+    setPersonalEventDay(day);
+    setPersonalEventStart(new Date(event.start));
+    setPersonalEventEnd(new Date(event.end));
+    setPersonalEventTitle(event.personalEventTitle || event.title || '');
+    setPersonalEventPlace(event.personalEventPlace || '');
+    setPersonalEventPerson(event.personalEventPerson || '');
+    setPersonalEventColor(
+      event.personalEventColor || event.color || DEFAULT_PERSONAL_EVENT_COLOR.background
+    );
+    setPersonalEventEditingId(event.bookingDocumentId || event.id);
+    setPersonalEventDetailsVisible(false);
+    setPersonalEventModalVisible(true);
+  };
+
+  const resolvePersonalEventEmployeeId = (): string => {
+    const colId = String(scheduleEmployees[0]?.id || '').trim();
+    if (colId.startsWith('team_')) return colId;
+
+    const team = providerProfile?.team || [];
+    if (colId && team.some((m) => m.id === colId)) return colId;
+
+    const adminMember = team.find((m) => m.employeeRole === 'admin');
+    if (adminMember?.id) return adminMember.id;
+    if (team.length === 1 && team[0]?.id) return team[0].id;
+
+    return String(
+      currentEmployeeId ||
+        user?.teamMemberId ||
+        user?.employeeId ||
+        colId ||
+        providerProfile?.id ||
+        ''
+    ).trim();
+  };
+
+  const resolveArtistDisplayName = (): string => {
+    const empId = resolvePersonalEventEmployeeId();
+    const fromEmployees = scheduleEmployees.find((e) => e.id === empId)?.name;
+    if (fromEmployees) return fromEmployees;
+    if (user?.name) return user.name;
+    const teamMember = providerProfile?.team?.find((m) => m.id === empId);
+    return teamMember?.name || 'الخبيرة';
+  };
+
+  const handleSavePersonalEvent = async () => {
+    const title = personalEventTitle.trim();
+    if (!title) {
+      Alert.alert('مطلوب', 'يرجى إدخال اسم الحدث.');
+      return;
+    }
+    const employeeId = resolvePersonalEventEmployeeId();
+    if (!employeeId) {
+      Alert.alert('خطأ', 'تعذر تحديد الخبيرة.');
+      return;
+    }
+
+    const start = new Date(personalEventDay);
+    start.setHours(personalEventStart.getHours(), personalEventStart.getMinutes(), 0, 0);
+    const end = new Date(personalEventDay);
+    end.setHours(personalEventEnd.getHours(), personalEventEnd.getMinutes(), 0, 0);
+
+    const conflict = findSchedulingConflict(start, end, employeeId, visibleEvents, personalEventEditingId || undefined);
+    if (conflict.conflict) {
+      Alert.alert('غير متاح', conflict.reason || 'يتعارض مع موعد آخر');
+      return;
+    }
+
+    const stylistAccountId = String(user?.stylistId || user?.id || '').trim();
+    if (!stylistAccountId) {
+      Alert.alert('خطأ', 'لا يمكن تحديد حساب الصالون.');
+      return;
+    }
+
+    setPersonalEventSaving(true);
+    try {
+      const providerName = resolveArtistDisplayName();
+      const payload = {
+        eventTitle: title,
+        placeName: personalEventPlace.trim(),
+        personName: personalEventPerson.trim(),
+        start,
+        end,
+        employeeId,
+        color: personalEventColor,
+      };
+      if (personalEventEditingId) {
+        await updatePersonalEventInFirestore(personalEventEditingId, payload);
+      } else {
+        await createPersonalEventInFirestore(payload, stylistAccountId, providerName);
+      }
+      setPersonalEventModalVisible(false);
+      setPersonalEventEditingId(null);
+    } catch (error) {
+      console.error('personal event save failed:', error);
+      Alert.alert('خطأ', 'تعذر حفظ الحدث الشخصي.');
+    } finally {
+      setPersonalEventSaving(false);
+    }
+  };
+
+  const handleDeletePersonalEvent = async () => {
+    const event = personalEventDetailsEvent;
+    if (!event) return;
+    const documentId = event.bookingDocumentId || event.id;
+    try {
+      await deletePersonalEventFromFirestore(documentId);
+      setPersonalEventDetailsVisible(false);
+      setPersonalEventDetailsEvent(null);
+    } catch (error) {
+      console.error('personal event delete failed:', error);
+      Alert.alert('خطأ', 'تعذر حذف الحدث الشخصي.');
+    }
+  };
+
   const handlePressCell = (date: Date, employeeId?: string, event?: any) => {
+    if (personalEventCalendarActive) {
+      openPersonalEventModal(date, employeeId);
+      return;
+    }
     // Check if date is within max booking period and has working hours
     if (employeeId) {
       const dateCheck = isDateBookable(date, employeeId);
@@ -2892,9 +3389,54 @@ const CalendarScreen: React.FC = () => {
     setModalVisible(true);
   };
 
+  // Handle "Add Appointment" from the new corner button
+  const handleAddAppointmentClick = () => {
+    if (personalEventCalendarActive) {
+      const baseDay = new Date(selectedDate);
+      baseDay.setHours(10, 0, 0, 0);
+      openPersonalEventModal(baseDay, resolvePersonalEventEmployeeId());
+      return;
+    }
+    // Create appointment on the CURRENT visible day/page (not tomorrow).
+    const baseDay = new Date(selectedDate);
+    baseDay.setHours(10, 0, 0, 0);
+
+    // If current page is today and 10:00 is already too near/past, move to the next logical hour block
+    let appointmentTime = new Date(baseDay);
+    const now = new Date();
+    
+    // If the selected day is today, and 10:00 is in the past, just set it to the next hour
+    if (baseDay.toDateString() === now.toDateString() && appointmentTime <= now) {
+      appointmentTime = new Date(now);
+      appointmentTime.setHours(now.getHours() + 1, 0, 0, 0); // Next whole hour
+    }
+    
+    const { durationMinutes: defaultServiceDuration } = getDefaultServiceSpec();
+    const numberOfPeople = 1;
+    const totalDurationMinutes = defaultServiceDuration * numberOfPeople;
+    
+    setNewEvent({
+      title: '',
+      start: appointmentTime,
+      end: addMinutes(appointmentTime, totalDurationMinutes),
+      type: '',
+      serviceName: undefined,
+      notes: '',
+      employeeId: employees.length === 1 ? employees[0].id : '',
+      numberOfPeople: numberOfPeople,
+    });
+    setShouldReopenAddModal(false);
+    setModalVisible(true);
+  };
+
   // Handle "Add Appointment" from popup
   const handleAddAppointmentFromPopup = () => {
     if (!selectedEmptyCell) return;
+
+    if (personalEventCalendarActive) {
+      openPersonalEventModal(selectedEmptyCell.date, selectedEmptyCell.employeeId);
+      return;
+    }
     
     // Check if date is within max booking period and has working hours
     if (selectedEmptyCell.employeeId) {
@@ -2912,15 +3454,8 @@ const CalendarScreen: React.FC = () => {
     
     setSelectedSlot(selectedEmptyCell.date);
     
-    // Use the tapped date/time, but ensure it's at least 2 hours in the future
-    const now = new Date();
+    // Use the exact tapped date/time without shifting
     const appointmentTime = new Date(selectedEmptyCell.date);
-    
-    // If the appointment time is less than 2 hours from now, set it to 2 hours from now
-    const twoHoursFromNow = new Date(now.getTime() + 2 * 60 * 60 * 1000);
-    if (appointmentTime <= twoHoursFromNow) {
-      appointmentTime.setTime(twoHoursFromNow.getTime());
-    }
     
     const { durationMinutes: defaultServiceDuration } = getDefaultServiceSpec();
     
@@ -2977,7 +3512,7 @@ const CalendarScreen: React.FC = () => {
         if (client?.isBlocked) {
           Alert.alert(
             'عميلة محظورة',
-            `${client.name} محظورة ولا يمكنها حجز مواعيد.\n\nيرجى إلغاء الحظر من صفحة العملاء أولاً.`
+            `${client.name} محظورة ولا يمكنها حجز مواعيد.\n\nيرجى إلغاء الحظر من صفحة العميلات أولاً.`
           );
           setModalVisible(false);
           return;
@@ -3108,167 +3643,89 @@ const CalendarScreen: React.FC = () => {
   // Helper function to format date
   const formatEventDate = (date: Date) => {
     if (calendarType === 'gregorian') {
-      return `${date.toLocaleDateString('ar-SA', { weekday: 'long' })} ${date.getDate()} ${getWesternMonthName(date)}`;
+      return `${date.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${date.getDate()} ${getWesternMonthName(date)}`;
     } else {
       const hijriDate = gregorianToHijri(date);
-      const dayName = date.toLocaleDateString('ar-SA', { weekday: 'long' });
+      const dayName = date.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
       return `${dayName} ${hijriDate.day} ${getHijriMonthName(date)}`;
     }
   };
 
-  // Handle event press (optional: show details or delete)
   const handlePressEvent = (event: CalendarEvent) => {
-    const employee = employees.find(emp => emp.id === event.employeeId);
-    const eventDate = formatEventDate(event.start);
-    const timeRange = formatTimeRange(event.start, event.end);
-    
-    const eventEmpId = String(event.employeeId || '');
-    const currentEmpId = String(currentEmployeeId || '');
-    const canDelete =
-      isAdmin || (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
-    
-    // Build message with service type and client info
-    let message = `${eventDate}\nالخبيرة: ${employee?.name || 'غير معروفة'}\nالوقت: ${timeRange}`;
-    
-    // Add service type
-    if (event.serviceType === 'home') {
-      message += '\nنوع الخدمة: في المنزل';
-    } else if (event.serviceType === 'location') {
-      message += '\nنوع الخدمة: في الموقع';
+    if (isPersonalEvent(event)) {
+      setPersonalEventDetailsEvent(event);
+      setPersonalEventDetailsVisible(true);
+      return;
     }
-    
-    // Add client info if available
-    if (event.clientName) {
-      message += `\nالعميلة: ${event.clientName}`;
+    setAppointmentModalEvent(event);
+    setAppointmentModalStep('details');
+  };
+
+  const handleOpenFinalPrice = (event: CalendarEvent) => {
+    setAppointmentModalEvent(event);
+    setReturnToDetailsAfterPrice(false);
+    setAppointmentModalStep('finalPrice');
+  };
+
+  const handleRequestFinalPriceFromDetails = (event: CalendarEvent) => {
+    setAppointmentModalEvent(event);
+    setReturnToDetailsAfterPrice(true);
+    setAppointmentModalStep('finalPrice');
+  };
+
+  const handleFinalPriceModalClose = () => {
+    if (returnToDetailsAfterPrice) {
+      setAppointmentModalStep('details');
+      setReturnToDetailsAfterPrice(false);
+      return;
     }
-    if (event.clientPhone) {
-      message += `\nالجوال: ${event.clientPhone}`;
+    closeAppointmentModal();
+  };
+
+  const handleFinalPriceSaved = () => {
+    if (returnToDetailsAfterPrice) {
+      setAppointmentModalStep('details');
+      setReturnToDetailsAfterPrice(false);
+      return;
     }
-    
-    // Add address for home service
-    if (event.serviceType === 'home') {
-      if (event.clientDistrict) {
-        message += `\nالمنطقة: ${event.clientDistrict}`;
-      }
-      if (event.clientCoordinates) {
-        message += `\nالإحداثيات: ${event.clientCoordinates.latitude.toFixed(5)}, ${event.clientCoordinates.longitude.toFixed(5)}`;
-      }
+    closeAppointmentModal();
+  };
+
+  const handleEventChatPress = async (event: CalendarEvent) => {
+    if (!event.bookingDocumentId || !event.clientId || !user?.stylistId) return;
+    try {
+      await openBookingChatFromEvent(router, event, user.stylistId);
+    } catch (error) {
+      console.error('open chat error:', error);
+      Alert.alert('تعذر فتح المحادثة', 'حدث خطأ أثناء فتح المحادثة. حاولي مرة أخرى.');
     }
-    
-    if (event.numberOfPeople && event.numberOfPeople > 1) {
-      message += `\nعدد الأشخاص: ${event.numberOfPeople}`;
+  };
+
+  const handleEventDeletePress = async (event: CalendarEvent) => {
+    try {
+      await NotificationService.getInstance().cancelReminder(event.id);
+    } catch (error) {
+      console.error('❌ Failed to cancel notification:', error);
     }
-    
-    if (event.notes) {
-      message += `\nملاحظات: ${event.notes}`;
+    const documentId = event.bookingDocumentId || event.id;
+    if (!documentId) {
+      Alert.alert('خطأ', 'لا يمكن حذف الموعد: معرف الحجز غير موجود');
+      return;
     }
-    
-    const alertButtons = [];
-    
-    // Add status update button (opens modal instead of direct action)
-    if (canOpenBookingStatusModal(event.bookingStatus, canDelete)) {
-      alertButtons.push({
-        text: 'تغيير الحالة',
-        onPress: () => {
-          setSelectedEventForStatus(event);
-          setStatusModalVisible(true);
-        },
-      });
+    try {
+      await updateBookingStatus(documentId, 'cancelled_by_provider');
+      closeAppointmentModal();
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error && error.message === BOOKING_CANCEL_FORBIDDEN_MESSAGE
+          ? BOOKING_CANCEL_FORBIDDEN_MESSAGE
+          : 'فشل حذف الموعد';
+      Alert.alert('غير متاح', message);
     }
-    
-    // Add Google Maps button for home service
-    if (event.serviceType === 'home' && (event.clientCoordinates || event.clientDistrict)) {
-      alertButtons.push({
-        text: 'فتح في خرائط Google',
-        onPress: async () => {
-          try {
-            let url: string;
-            if (event.clientCoordinates) {
-              const { latitude, longitude } = event.clientCoordinates;
-              // Use coordinates directly for more accurate location
-              url = `https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`;
-            } else {
-              const encodedAddress = encodeURIComponent(event.clientDistrict || '');
-              url = `https://www.google.com/maps/search/?api=1&query=${encodedAddress}`;
-            }
-            const canOpen = await Linking.canOpenURL(url);
-            if (canOpen) {
-              await Linking.openURL(url);
-            } else {
-              Alert.alert('خطأ', 'لا يمكن فتح خرائط Google');
-            }
-          } catch (error) {
-            console.error('Error opening Google Maps:', error);
-            Alert.alert('خطأ', 'حدث خطأ أثناء فتح خرائط Google');
-          }
-        },
-      });
-    }
-    
-    if (canAdminOpenBookingChat(event, isAdmin)) {
-      alertButtons.push({
-        text: 'محادثة العميلة',
-        onPress: () => {
-          const bookingId = event.bookingDocumentId;
-          if (bookingId) {
-            router.push(bookingChatPath(bookingId) as never);
-          }
-        },
-      });
-    }
-    
-    if (canCancelOrDeleteBooking(event.bookingStatus, canDelete)) {
-      alertButtons.push({
-        text: 'حذف',
-        style: 'destructive' as const,
-        onPress: async () => {
-            if (event.notificationId) {
-              try {
-                await NotificationService.getInstance().cancelReminder(event.id);
-              } catch (error) {
-                console.error('❌ Failed to cancel notification:', error);
-              }
-            }
-            const documentId = event.bookingDocumentId || event.id;
-            if (!documentId) {
-              Alert.alert('خطأ', 'لا يمكن حذف الموعد: معرف الحجز غير موجود');
-              return;
-            }
-            try {
-              await updateBookingStatus(documentId, 'cancelled_by_provider');
-            } catch (error: unknown) {
-              const message =
-                error instanceof Error && error.message === BOOKING_CANCEL_FORBIDDEN_MESSAGE
-                  ? BOOKING_CANCEL_FORBIDDEN_MESSAGE
-                  : 'فشل حذف الموعد';
-              Alert.alert('غير متاح', message);
-            }
-          },
-      });
-    }
-    alertButtons.push({ text: 'إغلاق', style: 'cancel' as const });
-    
-    Alert.alert(
-      event.title,
-      message,
-      alertButtons
-    );
   };
 
 
   // Search functions
-  const handleSearchPress = () => {
-    setIsSearchMode(true);
-    setSearchQuery('');
-    setSearchResults([]);
-  };
-
-  const handleSearchCancel = () => {
-    setIsSearchMode(false);
-    setSearchQuery('');
-    setSearchResults([]);
-  };
-
   const handleSearchQueryChange = (query: string) => {
     setSearchQuery(query);
     
@@ -3277,24 +3734,27 @@ const CalendarScreen: React.FC = () => {
       return;
     }
 
-    // Search through events
-    const results = events.filter(event => {
-      const searchTerm = query.toLowerCase();
-      
-      // Search in event title
-      if (event.title.toLowerCase().includes(searchTerm)) return true;
-      
-      // Search in event notes
-      if (event.notes && event.notes.toLowerCase().includes(searchTerm)) return true;
-      
-      // Search in employee name
+    const searchTerm = query.trim().toLowerCase();
+    const phoneQuery = query.replace(/\s+/g, '').replace(/^\+966/, '0');
+
+    const results = visibleEvents.filter(event => {
+      if (event.clientName?.toLowerCase().includes(searchTerm)) return true;
+
+      if (event.clientPhone) {
+        const normalizedPhone = event.clientPhone.replace(/\s+/g, '').replace(/^\+966/, '0');
+        if (normalizedPhone.includes(phoneQuery)) return true;
+      }
+
+      if (event.title?.toLowerCase().includes(searchTerm)) return true;
+
+      if (event.notes?.toLowerCase().includes(searchTerm)) return true;
+
       const employee = employees.find(emp => emp.id === event.employeeId);
-      if (employee && employee.name.toLowerCase().includes(searchTerm)) return true;
-      
-      // Search in event type/service name
+      if (employee?.name.toLowerCase().includes(searchTerm)) return true;
+
       const eventServiceName = event.serviceName || getTypeName(event.type, undefined, providerServices);
-      if (eventServiceName && eventServiceName.toLowerCase().includes(searchTerm)) return true;
-      
+      if (eventServiceName?.toLowerCase().includes(searchTerm)) return true;
+
       return false;
     });
     
@@ -3302,10 +3762,8 @@ const CalendarScreen: React.FC = () => {
   };
 
   const handleSearchResultPress = (event: CalendarEvent) => {
-    // Navigate to the event's date
     setSelectedDate(new Date(event.start));
     setDisplayDate(new Date(event.start));
-    setIsSearchMode(false);
     setSearchQuery('');
     setSearchResults([]);
     
@@ -3491,7 +3949,6 @@ const CalendarScreen: React.FC = () => {
     
     // Close any open dropdowns
     setShowDatePicker(false);
-    setShowViewDropdown(false);
     
     if (calendarType === 'gregorian') {
       setCurrentMonth(today);
@@ -3500,6 +3957,65 @@ const CalendarScreen: React.FC = () => {
       const todayHijri = gregorianToHijri(today);
       setHijriCurrentMonth({ year: todayHijri.year, month: todayHijri.month });
     }
+  };
+
+  const toggleDatePicker = () => {
+    if (!showDatePicker) {
+      setDatePickerViewDate(new Date(selectedDate));
+    }
+    setShowDatePicker((open) => !open);
+  };
+
+  const closeDatePicker = () => {
+    setShowDatePicker(false);
+  };
+
+  const selectDateFromPicker = (date: Date) => {
+    setSelectedDate(date);
+    setDisplayDate(date);
+    closeDatePicker();
+    if (calendarType === 'gregorian') {
+      setCurrentMonth(new Date(date.getFullYear(), date.getMonth(), 1));
+    } else {
+      const hijri = gregorianToHijri(date);
+      setHijriCurrentMonth({ year: hijri.year, month: hijri.month });
+    }
+  };
+
+  const goPickerPreviousMonth = () => {
+    setDatePickerViewDate((prev) => {
+      if (calendarType === 'gregorian') {
+        const next = new Date(prev);
+        next.setMonth(next.getMonth() - 1);
+        return next;
+      }
+      const currentHijri = gregorianToHijri(prev);
+      let newHijriMonth = currentHijri.month - 1;
+      let newHijriYear = currentHijri.year;
+      if (newHijriMonth < 1) {
+        newHijriMonth = 12;
+        newHijriYear -= 1;
+      }
+      return moment().iYear(newHijriYear).iMonth(newHijriMonth - 1).iDate(1).toDate();
+    });
+  };
+
+  const goPickerNextMonth = () => {
+    setDatePickerViewDate((prev) => {
+      if (calendarType === 'gregorian') {
+        const next = new Date(prev);
+        next.setMonth(next.getMonth() + 1);
+        return next;
+      }
+      const currentHijri = gregorianToHijri(prev);
+      let newHijriMonth = currentHijri.month + 1;
+      let newHijriYear = currentHijri.year;
+      if (newHijriMonth > 12) {
+        newHijriMonth = 1;
+        newHijriYear += 1;
+      }
+      return moment().iYear(newHijriYear).iMonth(newHijriMonth - 1).iDate(1).toDate();
+    });
   };
 
   // Day navigation functions
@@ -3540,29 +4056,25 @@ const CalendarScreen: React.FC = () => {
     setDisplayDate(newDate);
   };
 
-  const toggleCalendarType = () => {
-    setCalendarType(prev => {
-      if (prev === 'gregorian') {
-        // Switching to Hijri - set to today's date but display as Hijri
-        const today = new Date();
-        setSelectedDate(today);
-        setDisplayDate(today);
-        setCurrentMonth(today);
-        const todayHijri = gregorianToHijri(today);
-        setHijriCurrentMonth({ year: todayHijri.year, month: todayHijri.month });
-        return 'hijri';
-      } else {
-        // Switching to Gregorian - set to today's Gregorian date
-        const today = new Date();
-        setSelectedDate(today);
-        setDisplayDate(today);
-        setCurrentMonth(today);
-        const todayHijri = gregorianToHijri(today);
-        setHijriCurrentMonth({ year: todayHijri.year, month: todayHijri.month });
-        return 'gregorian';
-      }
+  const switchCalendarType = (next: 'gregorian' | 'hijri') => {
+    setCalendarType((prev) => {
+      if (prev === next) return prev;
+      const today = new Date();
+      setSelectedDate(today);
+      setDisplayDate(today);
+      setCurrentMonth(today);
+      const todayHijri = gregorianToHijri(today);
+      setHijriCurrentMonth({ year: todayHijri.year, month: todayHijri.month });
+      return next;
     });
   };
+
+  const handleSelectHoursMode = useCallback(async (next: 'schedule' | 'hours') => {
+    if (next === 'schedule' && hoursMode === 'hours') {
+      await refreshWorkingHours();
+    }
+    setHoursMode(next);
+  }, [hoursMode, refreshWorkingHours]);
 
   const getGregorianMonthName = (date: Date) => {
     return gregorianMonthNames[date.getMonth()];
@@ -3684,7 +4196,7 @@ const CalendarScreen: React.FC = () => {
                 {item === selected && (
                   <Ionicons name="checkmark-circle" size={18} color="#9884b4" style={{ marginLeft: 8 }} />
                 )}
-                <Text style={item === selected ? styles.dropdownItemTextSelected : styles.dropdownItemText}>{item}</Text>
+                <Text selectable={false} style={[item === selected ? styles.dropdownItemTextSelected : styles.dropdownItemText, { textAlign: 'left', flex: 1 }]}>{item}</Text>
               </TouchableOpacity>
             )}
           />
@@ -3743,7 +4255,7 @@ const CalendarScreen: React.FC = () => {
                   {item.id === selected && (
                     <Ionicons name="checkmark-circle" size={18} color="#9884b4" style={{ marginLeft: 8 }} />
                   )}
-                  <Text style={item.id === selected ? styles.dropdownItemTextSelected : styles.dropdownItemText}>{item.name}</Text>
+                  <Text selectable={false} style={[item.id === selected ? styles.dropdownItemTextSelected : styles.dropdownItemText, { textAlign: 'left', flex: 1 }]}>{item.name}</Text>
                 </View>
               </TouchableOpacity>
             )}
@@ -3793,7 +4305,7 @@ const CalendarScreen: React.FC = () => {
                   {item.id === selected && (
                     <Ionicons name="checkmark-circle" size={18} color="#9884b4" style={{ marginLeft: 8 }} />
                   )}
-                  <Text style={item.id === selected ? styles.dropdownItemTextSelected : styles.dropdownItemText}>{item.name}</Text>
+                  <Text selectable={false} style={[item.id === selected ? styles.dropdownItemTextSelected : styles.dropdownItemText, { textAlign: 'left', flex: 1 }]}>{item.name}</Text>
                 </View>
               </TouchableOpacity>
             )}
@@ -3815,259 +4327,125 @@ const CalendarScreen: React.FC = () => {
   }
 
   return (
-    <SafeAreaView style={styles.container} edges={['left', 'right']}>
-      <AppHeader />
-      {selectedClient && (
-        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, backgroundColor: 'rgba(152, 132, 180, 0.1)', borderBottomWidth: 1, borderBottomColor: 'rgba(152, 132, 180, 0.2)' }}>
-          <Ionicons name="person-outline" size={18} color="#9884b4" />
-          <Text style={{ marginLeft: 8, color: '#9884b4', fontFamily: 'NotoNaskhArabic_600SemiBold' }}>العميلة: {selectedClient.name}</Text>
-          <View style={{ flex: 1 }} />
-          <TouchableOpacity 
-            onPress={() => {
-              setSelectedClient(null);
-              setNewEvent((prev) => ({ ...prev, title: '', clientId: undefined, clientName: undefined }));
-            }} 
-            style={{ padding: 8 }}
-            activeOpacity={0.7}
-          >
-            <Ionicons name="close-circle" size={20} color="#9884b4" />
-          </TouchableOpacity>
-        </View>
-      )}
-      {!isSearchMode ? (
-        <View style={[styles.header, I18nManager.isRTL && { flexDirection: 'row-reverse' }]}>
-          {/* Controls stay in logical order inside LTR box; row-reverse swaps vs clock in RTL */}
-          <View style={[styles.headerControls, CALENDAR_LTR_ROW]}>
-            {/* Mode toggle — شكل عصري بأيقونات فقط */}
-            <View style={styles.modeToggle}>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.modeToggleSegment,
-                  viewMode === 'calendar' && styles.modeToggleSegmentActive,
-                  pressed && styles.modeToggleSegmentPressed,
-                ]}
-                onPress={handleSetCalendarMode}
-                android_ripple={{ color: 'rgba(152,132,180,0.22)' }}
-              >
-                <Ionicons
-                  name={viewMode === 'calendar' ? 'calendar' : 'calendar-outline'}
-                  size={17}
-                  color={
-                    viewMode === 'calendar'
-                      ? DesignSystem.colors.primary
-                      : DesignSystem.colors.calendarSecondary
-                  }
-                />
-              </Pressable>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.modeToggleSegment,
-                  viewMode === 'appointments' && styles.modeToggleSegmentActive,
-                  pressed && styles.modeToggleSegmentPressed,
-                ]}
-                onPress={handleSetAppointmentsMode}
-                android_ripple={{ color: 'rgba(152,132,180,0.22)' }}
-              >
-                <Ionicons
-                  name={viewMode === 'appointments' ? 'list' : 'list-outline'}
-                  size={17}
-                  color={
-                    viewMode === 'appointments'
-                      ? DesignSystem.colors.primary
-                      : DesignSystem.colors.calendarSecondary
-                  }
-                />
-              </Pressable>
-            </View>
-            
-            {/* Calendar Type Toggle */}
-            <TouchableOpacity onPress={toggleCalendarType} style={styles.calendarTypeButton}>
-              <Text style={styles.calendarTypeButtonText}>
-                {calendarType === 'hijri' ? 'هجري' : 'ميلادي'}
-              </Text>
-            </TouchableOpacity>
-            
-            {/* View Selector Dropdown */}
-            <View style={styles.viewDropdownContainer}>
+    <SafeAreaView
+      style={styles.container}
+      edges={hoursMode === 'hours' ? ['left', 'right', 'top'] : ['left', 'right']}
+    >
+      <CalendarHoursModeTransition
+        mode={hoursMode}
+        onModeChange={(next) => {
+          void handleSelectHoursMode(next);
+        }}
+        schedule={
+          <>
+          <AppHeader />
+          {selectedClient && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, backgroundColor: 'rgba(152, 132, 180, 0.1)', borderBottomWidth: 1, borderBottomColor: 'rgba(152, 132, 180, 0.2)' }}>
+              <Ionicons name="person-outline" size={18} color="#9884b4" />
+              <Text style={{ marginLeft: 8, color: '#9884b4', fontFamily: 'NotoNaskhArabic_600SemiBold' }}>العميلة: {selectedClient.name}</Text>
+              <View style={{ flex: 1 }} />
               <TouchableOpacity 
-                ref={viewDropdownButtonRef}
-                style={styles.viewDropdownButton}
                 onPress={() => {
-                  if (viewDropdownButtonRef.current) {
-                    viewDropdownButtonRef.current.measureInWindow((x: number, y: number, width: number, height: number) => {
-                      setViewDropdownLayout({ x, y, width, height });
-                      setShowViewDropdown(true);
-                    });
-                  } else {
-                    setShowViewDropdown(!showViewDropdown);
-                  }
-                }}
+                  setSelectedClient(null);
+                  setNewEvent((prev) => ({ ...prev, title: '', clientId: undefined, clientName: undefined }));
+                }} 
+                style={{ padding: 8 }}
+                activeOpacity={0.7}
               >
-                <Text style={styles.viewDropdownButtonText}>
-                  {mode === 'day' ? 'يوم' : mode === 'week' ? 'أسبوع' : 'شهر'}
-                </Text>
-                <Ionicons name="chevron-down" size={18} color={DesignSystem.colors.calendarSecondary} />
+                <Ionicons name="close-circle" size={20} color="#9884b4" />
               </TouchableOpacity>
             </View>
-            
-            <Modal
-              visible={showViewDropdown}
-              transparent={true}
-              animationType="fade"
-              onRequestClose={() => setShowViewDropdown(false)}
-            >
-              <TouchableWithoutFeedback onPress={() => setShowViewDropdown(false)}>
-                <View style={styles.viewDropdownModalBackdrop}>
-                  <View 
-                    style={[
-                      styles.viewDropdownMenu,
-                      viewDropdownLayout && {
-                        position: 'absolute',
-                        top: viewDropdownLayout.y + viewDropdownLayout.height + 4,
-                        left: viewDropdownLayout.x,
-                        width: viewDropdownLayout.width,
-                      }
-                    ]}
-                    onStartShouldSetResponder={() => true}
-                  >
-                    <TouchableOpacity 
-                      style={[styles.viewDropdownItem, mode === 'day' && styles.viewDropdownItemActive]}
-                      onPress={() => {
-                        setMode('day');
-                        setShowViewDropdown(false);
-                      }}
-                    >
-                      <Text style={[styles.viewDropdownItemText, mode === 'day' && styles.viewDropdownItemTextActive]}>يوم</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity 
-                      style={[styles.viewDropdownItem, mode === 'week' && styles.viewDropdownItemActive]}
-                      onPress={() => {
-                        setMode('week');
-                        setShowViewDropdown(false);
-                      }}
-                    >
-                      <Text style={[styles.viewDropdownItemText, mode === 'week' && styles.viewDropdownItemTextActive]}>أسبوع</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity 
-                      style={[styles.viewDropdownItem, mode === 'month' && styles.viewDropdownItemActive]}
-                      onPress={() => {
-                        setMode('month');
-                        setShowViewDropdown(false);
-                      }}
-                    >
-                      <Text style={[styles.viewDropdownItemText, mode === 'month' && styles.viewDropdownItemTextActive]}>شهر</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              </TouchableWithoutFeedback>
-            </Modal>
-          </View>
-          
-          {/* Right side - Working Hours Button */}
-          <TouchableOpacity 
-            onPress={async () => {
-              if (hoursMode === 'hours') {
-                // When switching back to schedule, reload working hours
-                await refreshWorkingHours();
-              }
-              setHoursMode(hoursMode === 'hours' ? 'schedule' : 'hours');
-            }}
-            style={styles.headerIcon}
-            activeOpacity={0.7}
-          >
-            <Ionicons name="time-outline" size={22} color={DesignSystem.colors.calendarSecondary} />
-          </TouchableOpacity>
-        </View>
-      ) : (
-        <View style={styles.searchHeader}>
-          {/* Google-style Search Bar */}
-          <View style={styles.googleSearchContainer}>
-            {/* Left Side - Dropdown Icon */}
-            <TouchableOpacity style={styles.dropdownIcon}>
-              <Ionicons name="chevron-down" size={20} color={DesignSystem.colors.calendarSecondary} />
-            </TouchableOpacity>
-            
-            {/* Search Input */}
+          )}
+          <View style={styles.headerWrap}>
+        <View style={[styles.header, CALENDAR_LTR_ROW]}>
+          <CalendarOptionsMenu
+            mode={mode}
+            onSelectMode={setMode}
+            calendarType={calendarType}
+            onSelectCalendarType={switchCalendarType}
+            hoursMode={hoursMode}
+            onSelectHoursMode={handleSelectHoursMode}
+          />
+
+          <View style={styles.headerSearchBar}>
+            <Ionicons name="search" size={18} color={DesignSystem.colors.calendarSecondary} />
             <TextInput
-              style={styles.googleSearchInput}
-              placeholder="البحث في الأحداث..."
+              style={styles.headerSearchInput}
+              placeholder=""
               placeholderTextColor={DesignSystem.colors.calendarSecondary}
               value={searchQuery}
               onChangeText={handleSearchQueryChange}
-              autoFocus={true}
+              returnKeyType="search"
+              clearButtonMode="never"
             />
-            
-            {/* Clear Button (X) */}
-            {searchQuery.length > 0 && (
-              <TouchableOpacity onPress={() => setSearchQuery('')} style={styles.clearButton}>
-                <Ionicons name="close" size={20} color={DesignSystem.colors.calendarSecondary} />
+            {searchQuery.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => handleSearchQueryChange('')}
+                style={styles.headerSearchClear}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              >
+                <Ionicons name="close-circle" size={18} color={DesignSystem.colors.calendarSecondary} />
               </TouchableOpacity>
-            )}
-            
-            {/* Right Side - Search Icon */}
-            <TouchableOpacity style={styles.searchIconButton}>
-              <Ionicons name="search" size={20} color={DesignSystem.colors.calendarSecondary} />
-            </TouchableOpacity>
+            ) : null}
           </View>
-          
-          {/* Cancel Button */}
-          <TouchableOpacity onPress={handleSearchCancel} style={styles.cancelButton}>
-            <Text style={styles.cancelButtonText}>إلغاء</Text>
-          </TouchableOpacity>
-          
-          {/* Google-style Search Results Dropdown */}
-          {searchQuery.trim() !== '' && searchResults.length > 0 && (
-            <View style={styles.googleSearchResults}>
-              <FlatList
-                data={searchResults}
-                keyExtractor={(item) => item.id}
-                renderItem={({ item }) => {
-                  const employee = employees.find(emp => emp.id === item.employeeId);
-                  return (
-                    <TouchableOpacity 
-                      style={styles.googleSearchResultItem}
-                      onPress={() => handleSearchResultPress(item)}
-                    >
-                      {/* Left Side - Avatar */}
-                      <View style={styles.searchResultAvatar}>
-                        <Ionicons name="person" size={20} color="#999" />
-                      </View>
-                      
-                      {/* Center - Content */}
-                      <View style={styles.searchResultContent}>
-                        <Text style={styles.searchResultTitle}>
-                          {item.clientName && item.title 
-                            ? `${item.clientName} - ${item.title}${item.numberOfPeople && item.numberOfPeople > 1 ? ` (${item.numberOfPeople})` : ''}`
-                            : `${item.clientName || item.title || 'موعد'}${item.numberOfPeople && item.numberOfPeople > 1 ? ` (${item.numberOfPeople})` : ''}`}
-                        </Text>
-                        <Text style={styles.searchResultSubtitle}>
-                          {formatTimeRange(item.start, item.end)} • {formatEventDate(item.start)}
-                          {employee && ` • ${employee.name}`}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-                  );
-                }}
-                style={styles.googleSearchResultsList}
-              />
-            </View>
-          )}
+
+          <AnimatedToggle
+            viewMode={viewMode}
+            onSetCalendarMode={handleSetCalendarMode}
+            onSetAppointmentsMode={handleSetAppointmentsMode}
+          />
         </View>
-      )}
-      
 
-      
-
+        {searchQuery.trim() !== '' && searchResults.length > 0 ? (
+          <View style={styles.headerSearchResults}>
+            <FlatList
+              data={searchResults}
+              keyExtractor={(item) => item.id}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item }) => {
+                const employee = employees.find((emp) => emp.id === item.employeeId);
+                return (
+                  <TouchableOpacity
+                    style={styles.googleSearchResultItem}
+                    onPress={() => handleSearchResultPress(item)}
+                  >
+                    <View style={styles.searchResultAvatar}>
+                      <ClientPersonAvatar
+                        name={getClientAvatarProps(item).name}
+                        userId={item.clientId}
+                        imageUri={getClientAvatarProps(item).imageUri}
+                        colorIndex={getClientAvatarProps(item).colorIndex}
+                        size={36}
+                      />
+                    </View>
+                    <View style={styles.searchResultContent}>
+                      <Text style={styles.searchResultTitle}>
+                        {item.clientName && item.title
+                          ? `${item.clientName} - ${item.title}${item.numberOfPeople && item.numberOfPeople > 1 ? ` (${item.numberOfPeople})` : ''}`
+                          : `${item.clientName || item.title || 'موعد'}${item.numberOfPeople && item.numberOfPeople > 1 ? ` (${item.numberOfPeople})` : ''}`}
+                      </Text>
+                      <Text style={styles.searchResultSubtitle}>
+                        {formatTimeRange(item.start, item.end)} • {formatEventDate(item.start)}
+                        {employee ? ` • ${employee.name}` : ''}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              }}
+              style={styles.googleSearchResultsList}
+            />
+          </View>
+        ) : null}
+          </View>
 
       {/* Content */}
-      {hoursMode === 'schedule' ? (
-        viewMode === 'calendar' ? (
+      {viewMode === 'calendar' ? (
         <>
           {mode === 'day' ? (
             <View style={styles.dayViewWrapper}>
               <CustomDayView
                 events={visibleEvents}
-                employees={employees}
+                employees={scheduleEmployees}
                 selectedDate={selectedDate}
                 displayDate={displayDate}
                 calendarType={calendarType}
@@ -4079,68 +4457,35 @@ const CalendarScreen: React.FC = () => {
                 onPreviousDay={goToPreviousDay}
                 onNextDay={goToNextDay}
                 onGoToToday={goToToday}
-                onShowDatePicker={() => setShowDatePicker(true)}
+                showDatePicker={showDatePicker}
+                onToggleDatePicker={toggleDatePicker}
+                onCloseDatePicker={closeDatePicker}
+                datePickerViewDate={datePickerViewDate}
+                onPickerPreviousMonth={goPickerPreviousMonth}
+                onPickerNextMonth={goPickerNextMonth}
+                onSelectDateFromPicker={selectDateFromPicker}
+                getHijriMonthLength={getHijriMonthLength}
                 cellRefs={cellRefs}
                 showPopoverForCell={showPopoverForCell}
                 isWithinWorkingHours={isWithinWorkingHoursSync}
                 isDateBookable={isDateBookable}
-                onSearchPress={handleSearchPress}
-                onMoveEvent={async (eventId, newStart, newEnd, newEmployeeId) => {
-                  // Check if expert can move this event (only their own events)
-                  const event = visibleEvents.find(e => e.id === eventId);
-                  if (!event) return;
-                  
-                  // STRICT: Check if new date is within max booking period
-                  const dateCheck = isDateBookable(newStart, newEmployeeId);
-                  if (!dateCheck.allowed) {
-                    const reason = dateCheck.reason?.includes('لا يمكن الحجز بعد') 
-                      ? 'هذا الحجز خارج فترة الإتاحة للحجوزات'
-                      : (dateCheck.reason || 'لا يمكن الحجز في هذا التاريخ');
-                    Alert.alert('غير متاح', reason);
-                    setDraggingEventId(null);
-                    return;
-                  }
-                  
-                  const eventEmpId = String(event.employeeId || '');
-                  const currentEmpId = String(currentEmployeeId || '');
-                  const canMove =
-                    isAdmin ||
-                    (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
-
-                  if (!canMove) {
-                    Alert.alert('غير مصرح', 'لا يمكنك تعديل مواعيد الآخرين.');
-                    setDraggingEventId(null);
-                    return;
-                  }
-
-                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-
-                  try {
-                    await rescheduleBookingInFirestore(eventId, {
-                      start: newStart,
-                      end: newEnd,
-                      employeeId: newEmployeeId,
-                    });
-                  } catch (error) {
-                    console.error('Failed to reschedule booking:', error);
-                    Alert.alert('خطأ', 'تعذّر تحديث الموعد. حاولي مرة أخرى.');
-                  }
-                  // لا نحدّث events محلياً هنا؛ useBookings سيلتقط التغيير من الاشتراك
-                  
-                  // Clear dragging state after animation is configured
-                  setDraggingEventId(null);
-                }}
-                onDragStateChange={setIsAnyEventDragging}
-                isAnyEventDragging={isAnyEventDragging}
-                draggingEventId={draggingEventId}
-                setDraggingEventId={setDraggingEventId}
+                allowPersonalEventCells={personalEventCalendarActive}
               />
+              <View style={[{ position: 'absolute', top: 60, left: 0, right: 0, height: 60, zIndex: 1000 }, CALENDAR_LTR_ROW]} pointerEvents="box-none">
+                <TouchableOpacity 
+                  style={{ position: 'absolute', right: 6, top: 6, width: 48, height: 48, borderRadius: 12, backgroundColor: '#fff', justifyContent: 'center', alignItems: 'center', shadowColor: '#333', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.4, shadowRadius: 3, elevation: 5 }} 
+                  onPress={handleAddAppointmentClick}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="add" size={30} color="#9884b4" />
+                </TouchableOpacity>
+              </View>
             </View>
           ) : mode === 'week' ? (
             <View style={styles.dayViewWrapper}>
               <CustomWeekView
                 events={visibleEvents}
-                employees={employees}
+                employees={scheduleEmployees}
                 selectedDate={selectedDate}
                 displayDate={displayDate}
                 calendarType={calendarType}
@@ -4152,62 +4497,29 @@ const CalendarScreen: React.FC = () => {
                 onPreviousWeek={goToPreviousWeek}
                 onNextWeek={goToNextWeek}
                 onGoToToday={goToToday}
-                onShowDatePicker={() => setShowDatePicker(true)}
+                showDatePicker={showDatePicker}
+                onToggleDatePicker={toggleDatePicker}
+                onCloseDatePicker={closeDatePicker}
+                datePickerViewDate={datePickerViewDate}
+                onPickerPreviousMonth={goPickerPreviousMonth}
+                onPickerNextMonth={goPickerNextMonth}
+                onSelectDateFromPicker={selectDateFromPicker}
+                getHijriMonthLength={getHijriMonthLength}
                 cellRefs={cellRefs}
                 showPopoverForCell={showPopoverForCell}
-                onSearchPress={handleSearchPress}
                 isWithinWorkingHours={isWithinWorkingHoursSync}
                 isDateBookable={isDateBookable}
-                onMoveEvent={async (eventId, newStart, newEnd, newEmployeeId) => {
-                  // Check if expert can move this event (only their own events)
-                  const event = visibleEvents.find(e => e.id === eventId);
-                  if (!event) return;
-                  
-                  // STRICT: Check if new date is within max booking period
-                  const dateCheck = isDateBookable(newStart, newEmployeeId);
-                  if (!dateCheck.allowed) {
-                    const reason = dateCheck.reason?.includes('لا يمكن الحجز بعد') 
-                      ? 'هذا الحجز خارج فترة الإتاحة للحجوزات'
-                      : (dateCheck.reason || 'لا يمكن الحجز في هذا التاريخ');
-                    Alert.alert('غير متاح', reason);
-                    setDraggingEventId(null);
-                    return;
-                  }
-                  
-                  const eventEmpId = String(event.employeeId || '');
-                  const currentEmpId = String(currentEmployeeId || '');
-                  const canMove =
-                    isAdmin ||
-                    (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
-
-                  if (!canMove) {
-                    Alert.alert('غير مصرح', 'لا يمكنك تعديل مواعيد الآخرين.');
-                    setDraggingEventId(null);
-                    return;
-                  }
-
-                  LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-
-                  try {
-                    await rescheduleBookingInFirestore(eventId, {
-                      start: newStart,
-                      end: newEnd,
-                      employeeId: newEmployeeId,
-                    });
-                  } catch (error) {
-                    console.error('Failed to reschedule booking:', error);
-                    Alert.alert('خطأ', 'تعذّر تحديث الموعد. حاولي مرة أخرى.');
-                  }
-                  // لا نحدّث events محلياً هنا؛ useBookings سيلتقط التغيير من الاشتراك
-                  
-                  // Clear dragging state after animation is configured
-                  setDraggingEventId(null);
-                }}
-                onDragStateChange={setIsAnyEventDragging}
-                isAnyEventDragging={isAnyEventDragging}
-                draggingEventId={draggingEventId}
-                setDraggingEventId={setDraggingEventId}
+                allowPersonalEventCells={personalEventCalendarActive}
               />
+              <View style={[{ position: 'absolute', top: 60, left: 0, right: 0, height: 60, zIndex: 1000 }, CALENDAR_LTR_ROW]} pointerEvents="box-none">
+                <TouchableOpacity 
+                  style={{ position: 'absolute', right: 6, top: 6, width: 48, height: 48, borderRadius: 12, backgroundColor: '#fff', justifyContent: 'center', alignItems: 'center', shadowColor: '#333', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.4, shadowRadius: 3, elevation: 5 }} 
+                  onPress={handleAddAppointmentClick}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons name="add" size={30} color="#9884b4" />
+                </TouchableOpacity>
+              </View>
             </View>
           ) : (
             <View style={styles.dayViewWrapper}>
@@ -4229,7 +4541,6 @@ const CalendarScreen: React.FC = () => {
                 onPreviousYear={goToPreviousYear}
                 onNextYear={goToNextYear}
                 onGoToToday={goToToday}
-                onSearchPress={handleSearchPress}
               />
             </View>
           )}
@@ -4237,43 +4548,89 @@ const CalendarScreen: React.FC = () => {
       ) : (
         /* Appointments List View - Shows appointments for selected date only */
         <View style={styles.appointmentsListContainer}>
-          <View style={styles.appointmentsListHeader}>
-            <View>
-              <Text style={styles.appointmentsListTitle}>المواعيد</Text>
-              <Text style={[styles.appointmentsListSubtitle, { marginTop: 4, fontSize: 12 }]}>
-                {(() => {
-                  const dayNames = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-                  const monthNames = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
-                  const dayName = dayNames[selectedDate.getDay()];
-                  const day = selectedDate.getDate();
-                  const month = monthNames[selectedDate.getMonth()];
-                  return `${dayName} ${day} ${month}`;
-                })()}
-              </Text>
+          {showDatePicker && (
+            <Pressable style={styles.datePickerScrim} onPress={closeDatePicker} />
+          )}
+          <View style={[styles.dateHeaderSection, styles.dateHeaderSectionListDivider, showDatePicker && styles.dateHeaderSectionOpen]}>
+            <View style={[styles.stickyDateHeader, CALENDAR_LTR_ROW]}>
+              <TouchableOpacity
+                onPress={mode === 'week' ? goToPreviousWeek : goToPreviousDay}
+                style={styles.dateNavButton}
+              >
+                <Ionicons name="chevron-back" size={22} color={DesignSystem.colors.calendarSecondary} />
+              </TouchableOpacity>
+              <View style={styles.dateDisplayAnchor}>
+                <TouchableOpacity
+                  style={styles.dateDisplay}
+                  onPress={toggleDatePicker}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.dateText}>
+                    {calendarType === 'gregorian'
+                      ? `${selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${selectedDate.getDate()} ${getWesternMonthName(selectedDate)}`
+                      : (() => {
+                          const hijriDate = gregorianToHijri(selectedDate);
+                          const dayName = selectedDate.toLocaleDateString('ar-SA-u-nu-latn', {
+                            weekday: 'long',
+                          });
+                          return `${dayName} ${hijriDate.day} ${getHijriMonthName(selectedDate)}`;
+                        })()}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <TouchableOpacity
+                onPress={mode === 'week' ? goToNextWeek : goToNextDay}
+                style={styles.dateNavButton}
+              >
+                <Ionicons name="chevron-forward" size={22} color={DesignSystem.colors.calendarSecondary} />
+              </TouchableOpacity>
+              <TouchableOpacity onPress={goToToday} style={styles.todayButton}>
+                <Text style={styles.todayButtonText}>اليوم</Text>
+              </TouchableOpacity>
             </View>
-            <Text style={styles.appointmentsListSubtitle}>
-              {(() => {
-                // Helper function to normalize dates to local date string (YYYY-MM-DD) for comparison
-                const getLocalDateString = (d: Date): string => {
-                  const year = d.getFullYear();
-                  const month = d.getMonth();
-                  const day = d.getDate();
-                  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-                };
-                
-                // Filter events for selected date only
-                const selectedDateString = getLocalDateString(selectedDate);
-                const filteredEvents = visibleEvents.filter(event => {
-                  const eventStart = new Date(event.start);
-                  const eventDateString = getLocalDateString(eventStart);
-                  return eventDateString === selectedDateString;
-                });
-                
-                return filteredEvents.length;
-              })()} موعد
-            </Text>
+            {showDatePicker && (
+              <View style={styles.inlineDatePickerWrap}>
+                <MiniCalendarDropdown
+                  calendarType={calendarType}
+                  selectedDate={selectedDate}
+                  viewDate={datePickerViewDate}
+                  gregorianToHijri={gregorianToHijri}
+                  getWesternMonthName={getWesternMonthName}
+                  getHijriMonthName={getHijriMonthName}
+                  getHijriMonthLength={getHijriMonthLength}
+                  onPreviousMonth={goPickerPreviousMonth}
+                  onNextMonth={goPickerNextMonth}
+                  onSelectDate={selectDateFromPicker}
+                />
+              </View>
+            )}
           </View>
-          
+
+          <View style={[styles.appointmentsListHeader, CALENDAR_LTR_ROW]}>
+            <View style={styles.appointmentsCountColumn}>
+              <View style={styles.appointmentsCountBadge}>
+                <Text style={styles.appointmentsCountText}>
+                  {(() => {
+                    const getLocalDateString = (d: Date): string => {
+                      const year = d.getFullYear();
+                      const month = d.getMonth();
+                      const day = d.getDate();
+                      return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                    };
+                    const selectedDateString = getLocalDateString(selectedDate);
+                    return visibleEvents.filter((event) => {
+                      const eventStart = new Date(event.start);
+                      return getLocalDateString(eventStart) === selectedDateString;
+                    }).length;
+                  })()}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.appointmentsListHeaderText}>
+              <Text style={styles.appointmentsListTitle}>المواعيد</Text>
+            </View>
+          </View>
+
           <FlatList
             // CRITICAL: Filter appointments to show only those for the selected date
             // This keeps the appointments list synchronized with the calendar view
@@ -4427,7 +4784,7 @@ const CalendarScreen: React.FC = () => {
                   console.log('⚠️ NOTE: This booking is missing providerName in Firestore!');
                   console.log('⚠️ Please update the booking document to include providerName field.');
                 } else {
-                  employeeName = 'موظف غير معروف';
+                  employeeName = 'خبيرة غير معروفة';
                 }
               }
               
@@ -4437,88 +4794,52 @@ const CalendarScreen: React.FC = () => {
               const eventEmpId = String(item.employeeId || '');
               const currentEmpId = String(user?.employeeId || '');
               const canDeleteItem = isAdmin || (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
-              const canChangeStatus = canOpenBookingStatusModal(item.bookingStatus, canDeleteItem);
+              const canChangeStatus = !isPersonalEvent(item) && canOpenBookingStatusModal(item.bookingStatus, canDeleteItem);
               
               return (
                 <AppointmentCard
-                  key={item.id}
                   event={item}
                   employeeName={employeeName}
                   canUpdateStatus={canChangeStatus}
                   onPress={handlePressEvent}
-                  onStatusPress={(event) => {
-                    setSelectedEventForStatus(event);
-                    setStatusModalVisible(true);
-                  }}
+                  onFinalPricePress={handleOpenFinalPrice}
                   formatDate={formatEventDate}
                   variant="calendar"
                 />
               );
             }}
             style={styles.appointmentsList}
-          />
-        </View>
-        )
-      ) : (
-        <View style={{ flex: 1, backgroundColor: '#ffffff' }}>
-          <WorkingHoursView
-            employeeId={
-              user?.teamMemberId ||
-              user?.employeeId ||
-              providerProfile?.team?.find((m) => m.employeeRole === 'admin')?.id ||
-              user?.stylistId ||
-              user?.id ||
-              employees[0]?.id ||
-              ''
-            }
+            contentContainerStyle={[styles.appointmentsListContent, { paddingBottom: tabBottomPadding }]}
+            showsVerticalScrollIndicator={false}
           />
         </View>
       )}
-      
-      {/* Floating Action Button - hidden in Working Hours mode; LTR host keeps physical bottom-right */}
-      {hoursMode === 'schedule' && (
-      <View style={styles.fabHost} pointerEvents="box-none">
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={() => {
-          // Create appointment on the CURRENT visible day/page (not tomorrow).
-          const baseDay = new Date(selectedDate);
-          baseDay.setHours(10, 0, 0, 0);
+          </>
+        }
+        hours={
+          <>
+            <View style={[styles.hoursScreenHeader, CALENDAR_LTR_ROW]}>
+              <View style={styles.hoursScreenHeaderSide} />
+              <Text style={styles.hoursScreenTitle}>الدوام</Text>
+              <BackButton onPress={() => void handleSelectHoursMode('schedule')} />
+            </View>
+            <View style={{ flex: 1, backgroundColor: DesignSystem.colors.screenGrouped }}>
+              <WorkingHoursView
+                employeeId={
+                  user?.teamMemberId ||
+                  user?.employeeId ||
+                  providerProfile?.team?.find((m) => m.employeeRole === 'admin')?.id ||
+                  user?.stylistId ||
+                  user?.id ||
+                  employees[0]?.id ||
+                  ''
+                }
+              />
+            </View>
+          </>
+        }
+      />
 
-          // If current page is today and 10:00 is already too near/past, move to >= 2h from now.
-          let appointmentTime = new Date(baseDay);
-          const now = new Date();
-          const twoHoursFromNow = roundToNearestQuarter(
-            new Date(now.getTime() + 2 * 60 * 60 * 1000)
-          );
-          if (appointmentTime <= twoHoursFromNow) {
-            appointmentTime = new Date(twoHoursFromNow);
-          }
-          
-          const { durationMinutes: defaultServiceDuration } = getDefaultServiceSpec();
-          const numberOfPeople = 1;
-          const totalDurationMinutes = defaultServiceDuration * numberOfPeople;
-          
-          setNewEvent({
-            title: '',
-            start: appointmentTime,
-            end: addMinutes(appointmentTime, totalDurationMinutes),
-            type: '',
-            serviceName: undefined,
-            notes: '',
-            employeeId: '',
-            numberOfPeople: numberOfPeople,
-          });
-          setShouldReopenAddModal(false); // Reset when opening from FAB
-          setModalVisible(true);
-        }}
-        activeOpacity={0.8}
-      >
-        <Ionicons name="add" size={28} color="#fff" />
-      </TouchableOpacity>
-      </View>
-      )}
-      
       {/* Add Event Modal - Glassmorphism Style */}
       <GlassModal
         visible={modalVisible}
@@ -4541,7 +4862,7 @@ const CalendarScreen: React.FC = () => {
                 onPress={() => showDropdown('service', serviceRef)}
                 activeOpacity={0.7}
               >
-                <Text style={styles.timeInputText}>
+                <Text selectable={false} style={styles.timeInputText}>
                   {selectedServiceLabel}
                 </Text>
                 <View style={styles.timeInputIconDivider}>
@@ -4560,7 +4881,9 @@ const CalendarScreen: React.FC = () => {
                   const numberOfPeople = newEvent.numberOfPeople || 1;
                   const totalDurationMinutes = baseDurationMinutes * numberOfPeople;
                   let keepEmployeeId = '';
-                  if (selectedService && providerProfile?.team) {
+                  if (employees.length === 1) {
+                    keepEmployeeId = employees[0].id;
+                  } else if (selectedService && providerProfile?.team) {
                     const day = new Date(newEvent.start);
                     const ok = providerProfile.team.filter((m) => {
                       if (!teamMemberOffersService(toTeamMemberForBooking(m), selectedService)) return false;
@@ -4573,7 +4896,7 @@ const CalendarScreen: React.FC = () => {
                   }
                   let nextStart = newEvent.start;
                   let nextEnd = addMinutes(newEvent.start, totalDurationMinutes);
-                  if (keepEmployeeId && selectedService && providerProfile?.team) {
+                  if (keepEmployeeId && providerProfile?.team) {
                     const member = providerProfile.team.find((t) => t.id === keepEmployeeId);
                     if (member) {
                       const day = new Date(
@@ -4581,7 +4904,7 @@ const CalendarScreen: React.FC = () => {
                         newEvent.start.getMonth(),
                         newEvent.start.getDate()
                       );
-                      const slotDur = selectedService.durationMinutes * numberOfPeople;
+                      const slotDur = (selectedService?.durationMinutes || 60) * numberOfPeople;
                       const dates = buildManualBookingSlotDates({
                         day,
                         member: toTeamMemberForBooking(member),
@@ -4595,10 +4918,8 @@ const CalendarScreen: React.FC = () => {
                         })),
                         employeeId: keepEmployeeId,
                       });
-                      if (dates[0]) {
-                        nextStart = dates[0];
-                        nextEnd = addMinutes(nextStart, slotDur);
-                      }
+                      // Preserve the user's selected time instead of jumping to the first slot of the day
+                      nextEnd = addMinutes(nextStart, slotDur);
                     }
                   } else if (!keepEmployeeId) {
                     nextEnd = addMinutes(newEvent.start, totalDurationMinutes);
@@ -4619,7 +4940,7 @@ const CalendarScreen: React.FC = () => {
             </View>
             {!newEvent.type ? (
               <Text style={{ color: '#888', fontFamily: 'NotoNaskhArabic_400Regular', marginBottom: 12, textAlign: 'right' }}>
-                اختر الخدمة أولاً لعرض الخبيرات المتاحة والأوقات حسب جدول كل خبيرة.
+                اختاري الخدمة أولاً لعرض الخبيرات المتاحة والأوقات حسب جدول كل خبيرة.
               </Text>
             ) : (
               <>
@@ -4641,7 +4962,7 @@ const CalendarScreen: React.FC = () => {
                         (newEvent.serviceType || 'location') === 'location' && styles.serviceTypeOptionTextActive,
                       ]}
                     >
-                      بالموقع
+                      {ARTIST_STUDIO_LOCATION_BTN_LABEL}
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
@@ -4667,9 +4988,27 @@ const CalendarScreen: React.FC = () => {
             <Text style={styles.label}>العميلة</Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
               <View style={{ flex: 1, paddingVertical: 12, paddingHorizontal: 12, borderRadius: 8, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#e9ecef' }}>
-                <Text style={{ color: (selectedClient || newEvent.clientName) ? '#333' : '#999', fontFamily: 'NotoNaskhArabic_400Regular' }}>
-                  {selectedClient?.name || newEvent.clientName || 'لم يتم اختيار عميل'}
-                </Text>
+                {(selectedClient || newEvent.clientName) ? (
+                  <ClientNameWithAvatar
+                    name={selectedClient?.name || newEvent.clientName}
+                    salonClientId={selectedClient?.id}
+                    userId={selectedClient?.userId || newEvent.clientId}
+                    imageUri={selectedClient?.avatarUrl}
+                    colorIndex={selectedClient?.avatarColorIndex}
+                    size={28}
+                    textStyle={{
+                      color: '#333',
+                      fontFamily: 'NotoNaskhArabic_400Regular',
+                      fontSize: 15,
+                      flex: undefined,
+                    }}
+                    numberOfLines={1}
+                  />
+                ) : (
+                  <Text style={{ color: '#999', fontFamily: 'NotoNaskhArabic_400Regular' }}>
+                    لم يتم اختيار عميلة
+                  </Text>
+                )}
               </View>
               <TouchableOpacity 
                 onPress={() => {
@@ -4699,76 +5038,79 @@ const CalendarScreen: React.FC = () => {
               }}
               textAlign="right"
             />
-            <Text style={styles.label}>الخبيرة</Text>
-            <View style={{ position: 'relative', marginBottom: 12 }}>
-              <TouchableOpacity
-                ref={employeeRef}
-                style={[styles.timeInput, activeDropdown === 'employee' && styles.timeInputActive]}
-                onPress={() => showDropdown('employee', employeeRef)}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.timeInputText}>
-                  {selectedEmployeeLabel}
-                </Text>
-                <View style={styles.timeInputIconDivider}>
-                  <Ionicons 
-                    name={activeDropdown === 'employee' ? "chevron-up" : "chevron-down"} 
-                    size={20} 
-                    color="rgba(152, 132, 180, 0.6)" 
-                  />
+            {employees.length > 1 && (
+              <>
+                <Text style={styles.label}>الخبيرة</Text>
+                <View style={{ position: 'relative', marginBottom: 12 }}>
+                  <TouchableOpacity
+                    ref={employeeRef}
+                    style={[styles.timeInput, activeDropdown === 'employee' && styles.timeInputActive]}
+                    onPress={() => showDropdown('employee', employeeRef)}
+                    activeOpacity={0.7}
+                  >
+                    <Text selectable={false} style={styles.timeInputText}>
+                      {selectedEmployeeLabel}
+                    </Text>
+                    <View style={styles.timeInputIconDivider}>
+                      <Ionicons 
+                        name={activeDropdown === 'employee' ? "chevron-up" : "chevron-down"} 
+                        size={20} 
+                        color="rgba(152, 132, 180, 0.6)" 
+                      />
+                    </View>
+                  </TouchableOpacity>
+                  {activeDropdown === 'employee' && renderEmployeeDropdown(
+                    (val) => {
+                      const svc = providerServices.find(s => s.id === newEvent.type);
+                      if (!svc || !providerProfile?.team) {
+                        setNewEvent({ ...newEvent, employeeId: val });
+                        setActiveDropdown(null);
+                        return;
+                      }
+                      const member = providerProfile.team.find((t) => t.id === val);
+                      if (!member) {
+                        setNewEvent({ ...newEvent, employeeId: val });
+                        setActiveDropdown(null);
+                        return;
+                      }
+                      const slotDur = svc.durationMinutes * (newEvent.numberOfPeople || 1);
+                      const day = new Date(
+                        newEvent.start.getFullYear(),
+                        newEvent.start.getMonth(),
+                        newEvent.start.getDate()
+                      );
+                      const dates = buildManualBookingSlotDates({
+                        day,
+                        member: toTeamMemberForBooking(member),
+                        slotDurationMinutes: slotDur,
+                        bufferMinutes: providerProfile.bufferTimeMinutes ?? 0,
+                        events: events.map((e) => ({
+                          start: e.start,
+                          end: e.end,
+                          employeeId: e.employeeId,
+                          bookingStatus: e.bookingStatus,
+                        })),
+                        employeeId: val,
+                      });
+                      const newEnd = addMinutes(newEvent.start, slotDur);
+                      setNewEvent({
+                        ...newEvent,
+                        employeeId: val,
+                        start: newEvent.start,
+                        end: newEnd,
+                      });
+                      setActiveDropdown(null);
+                    },
+                    () => setActiveDropdown(null),
+                    newEvent.employeeId,
+                    eligibleManualBookingEmployees
+                  )}
                 </View>
-              </TouchableOpacity>
-              {activeDropdown === 'employee' && renderEmployeeDropdown(
-                (val) => {
-                  const svc = providerServices.find(s => s.id === newEvent.type);
-                  if (!svc || !providerProfile?.team) {
-                    setNewEvent({ ...newEvent, employeeId: val });
-                    setActiveDropdown(null);
-                    return;
-                  }
-                  const member = providerProfile.team.find((t) => t.id === val);
-                  if (!member) {
-                    setNewEvent({ ...newEvent, employeeId: val });
-                    setActiveDropdown(null);
-                    return;
-                  }
-                  const slotDur = svc.durationMinutes * (newEvent.numberOfPeople || 1);
-                  const day = new Date(
-                    newEvent.start.getFullYear(),
-                    newEvent.start.getMonth(),
-                    newEvent.start.getDate()
-                  );
-                  const dates = buildManualBookingSlotDates({
-                    day,
-                    member: toTeamMemberForBooking(member),
-                    slotDurationMinutes: slotDur,
-                    bufferMinutes: providerProfile.bufferTimeMinutes ?? 0,
-                    events: events.map((e) => ({
-                      start: e.start,
-                      end: e.end,
-                      employeeId: e.employeeId,
-                      bookingStatus: e.bookingStatus,
-                    })),
-                    employeeId: val,
-                  });
-                  const first = dates[0] ?? newEvent.start;
-                  const newEnd = addMinutes(first, slotDur);
-                  setNewEvent({
-                    ...newEvent,
-                    employeeId: val,
-                    start: first,
-                    end: newEnd,
-                  });
-                  setActiveDropdown(null);
-                },
-                () => setActiveDropdown(null),
-                newEvent.employeeId,
-                eligibleManualBookingEmployees
-              )}
-            </View>
+              </>
+            )}
             {eligibleManualBookingEmployees.length === 0 && (
               <Text style={{ color: '#c62828', fontSize: 13, marginBottom: 8, textAlign: 'right', fontFamily: 'NotoNaskhArabic_400Regular' }}>
-                لا توجد خبيرة متاحة لهذه الخدمة في هذا اليوم (تحقق من مجموعات الخدمات أو الإجازات).
+                لا توجد خبيرة متاحة لهذه الخدمة في هذا اليوم (تحققي من مجموعات الخدمات أو الإجازات).
               </Text>
             )}
             <Text style={styles.label}>وقت البداية</Text>
@@ -4779,16 +5121,16 @@ const CalendarScreen: React.FC = () => {
                   styles.timeInput,
                   activeDropdown === 'start' && styles.timeInputActive,
                   activeDropdown === 'start' && styles.timeInputConnected,
-                  (!newEvent.employeeId || (manualBookingSlotLabels?.length ?? 0) === 0) && { opacity: 0.55 },
+                  (!newEvent.type || (!newEvent.employeeId && employees.length > 1) || (manualBookingSlotLabels?.length ?? 0) === 0) && { opacity: 0.55 },
                 ]}
                 onPress={() => {
-                  if (!newEvent.employeeId) return;
+                  if (!newEvent.type || (!newEvent.employeeId && employees.length > 1)) return;
                   showDropdown('start', startTimeRef);
                 }}
                 activeOpacity={0.7}
-                disabled={!newEvent.employeeId || (manualBookingSlotLabels?.length ?? 0) === 0}
+                disabled={!newEvent.type || (!newEvent.employeeId && employees.length > 1) || (manualBookingSlotLabels?.length ?? 0) === 0}
               >
-                <Text style={styles.timeInputText}>
+                <Text selectable={false} style={styles.timeInputText}>
                   {selectedStartTimeLabel}
                 </Text>
                 <View style={styles.timeInputIconDivider}>
@@ -4821,7 +5163,7 @@ const CalendarScreen: React.FC = () => {
               )}
             </View>
             <Text style={styles.label}>عدد الأشخاص</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+            <View style={[styles.peopleStepperRow, CALENDAR_LTR_ROW]}>
               <TouchableOpacity
                 onPress={() => {
                   if (newEvent.numberOfPeople > 1) {
@@ -4995,7 +5337,7 @@ const CalendarScreen: React.FC = () => {
       >
         <View style={styles.glassModalContent}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
-          <Text style={styles.modalTitle}>اختيار العميل</Text>
+          <Text style={styles.modalTitle}>اختيار العميلة</Text>
           <TouchableOpacity onPress={() => {
             setClientPickerOpen(false);
             if (shouldReopenAddModal) {
@@ -5014,7 +5356,7 @@ const CalendarScreen: React.FC = () => {
             try {
               const c = await clientsFirebaseApi.getClient(id);
               if (!c) {
-                Alert.alert('خطأ', 'تعذر تحميل بيانات العميل');
+                Alert.alert('خطأ', 'تعذر تحميل بيانات العميلة');
                 return;
               }
               setSelectedClient(c);
@@ -5061,6 +5403,16 @@ const CalendarScreen: React.FC = () => {
         
         {/* Action buttons */}
         <View style={styles.emptyCellPopupActions}>
+          {personalEventCalendarActive ? (
+            <TouchableOpacity 
+              style={[styles.emptyCellPopupButton, styles.addAppointmentButton]}
+              onPress={handleAddAppointmentFromPopup}
+            >
+              <Ionicons name="calendar-outline" size={20} color="#fff" />
+              <Text style={styles.emptyCellPopupButtonText}>حدث شخصي</Text>
+            </TouchableOpacity>
+          ) : (
+            <>
           <TouchableOpacity 
             style={[styles.emptyCellPopupButton, styles.addAppointmentButton]}
             onPress={handleAddAppointmentFromPopup}
@@ -5076,209 +5428,84 @@ const CalendarScreen: React.FC = () => {
             <Ionicons name="color-palette" size={20} color="#666" />
             <Text style={[styles.emptyCellPopupButtonText, styles.highlightButtonText]}>تظليل</Text>
           </TouchableOpacity>
+            </>
+          )}
         </View>
       </Popover>
-      
-      {/* Date Picker Dropdown */}
-      {showDatePicker && (
-        <TouchableWithoutFeedback onPress={() => setShowDatePicker(false)}>
-          <View style={styles.dropdownOverlay}>
-          <View style={styles.calendarDropdown}>
-            {/* Month/Year Header */}
-            <View style={styles.calendarDropdownHeader}>
-              <TouchableOpacity onPress={() => {
-                if (calendarType === 'gregorian') {
-                  const newDate = new Date(selectedDate);
-                  newDate.setMonth(newDate.getMonth() - 1);
-                  setSelectedDate(newDate);
-                } else {
-                  // Hijri month navigation
-                  const currentHijri = gregorianToHijri(selectedDate);
-                  let newHijriMonth = currentHijri.month - 1;
-                  let newHijriYear = currentHijri.year;
-                  
-                  if (newHijriMonth < 1) {
-                    newHijriMonth = 12;
-                    newHijriYear -= 1;
-                  }
-                  
-                  // Convert back to Gregorian date
-                  const newGregorianDate = moment().iYear(newHijriYear).iMonth(newHijriMonth - 1).iDate(1).toDate();
-                  setSelectedDate(newGregorianDate);
-                }
-              }}>
-                <Ionicons name="chevron-back" size={14} color={DesignSystem.colors.calendarSecondary} />
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.calendarDropdownTitle}>
-                <Text style={styles.calendarDropdownTitleText}>
-                  {calendarType === 'gregorian' 
-                    ? `${getWesternMonthName(selectedDate)} ${selectedDate.getFullYear()}`
-                    : `${getHijriMonthName(selectedDate)} ${gregorianToHijri(selectedDate).year}`
-                  }
-                </Text>
-                <Ionicons name="chevron-down" size={10} color="#666" style={styles.calendarDropdownArrow} />
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => {
-                if (calendarType === 'gregorian') {
-                  const newDate = new Date(selectedDate);
-                  newDate.setMonth(newDate.getMonth() + 1);
-                  setSelectedDate(newDate);
-                } else {
-                  // Hijri month navigation
-                  const currentHijri = gregorianToHijri(selectedDate);
-                  let newHijriMonth = currentHijri.month + 1;
-                  let newHijriYear = currentHijri.year;
-                  
-                  if (newHijriMonth > 12) {
-                    newHijriMonth = 1;
-                    newHijriYear += 1;
-                  }
-                  
-                  // Convert back to Gregorian date
-                  const newGregorianDate = moment().iYear(newHijriYear).iMonth(newHijriMonth - 1).iDate(1).toDate();
-                  setSelectedDate(newGregorianDate);
-                }
-              }}>
-                <Ionicons name="chevron-forward" size={14} color={DesignSystem.colors.calendarSecondary} />
-              </TouchableOpacity>
-            </View>
-            
-            {/* Days of Week */}
-            <View style={styles.calendarDropdownDays}>
-              {['ح', 'ن', 'ث', 'ر', 'خ', 'ج', 'س'].map((day, index) => (
-                <View key={index} style={styles.calendarDropdownDayHeader}>
-                  <Text style={styles.calendarDropdownDayText}>{day}</Text>
-                </View>
-              ))}
-            </View>
-            
-            {/* Calendar Grid */}
-            <View style={styles.calendarDropdownGrid}>
-              {(() => {
-                if (calendarType === 'gregorian') {
-                  // Gregorian calendar grid
-                  const currentDate = new Date(selectedDate);
-                  const firstDay = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-                  const lastDay = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
-                  const startDate = new Date(firstDay);
-                  startDate.setDate(startDate.getDate() - firstDay.getDay());
-                  
-                  const days = [];
-                  for (let i = 0; i < 42; i++) {
-                    const date = new Date(startDate);
-                    date.setDate(startDate.getDate() + i);
-                    days.push(date);
-                  }
-                  
-                  return days.map((date, index) => {
-                    const isCurrentMonth = date.getMonth() === currentDate.getMonth();
-                    const isSelected = date.getDate() === selectedDate.getDate() && 
-                                     date.getMonth() === selectedDate.getMonth() && 
-                                     date.getFullYear() === selectedDate.getFullYear();
-                    
-                    return (
-                      <TouchableOpacity
-                        key={index}
-                        style={[
-                          styles.calendarDropdownDay,
-                          isSelected && styles.calendarDropdownDaySelected,
-                          !isCurrentMonth && styles.calendarDropdownDayOther
-                        ]}
-                        onPress={() => {
-                          setSelectedDate(date);
-                          setShowDatePicker(false);
-                        }}
-                      >
-                        <Text style={[
-                          styles.calendarDropdownDayNumber,
-                          isSelected && styles.calendarDropdownDayNumberSelected,
-                          !isCurrentMonth && styles.calendarDropdownDayNumberOther
-                        ]}>
-                          {date.getDate().toString()}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  });
-                } else {
-                  // Hijri calendar grid
-                  const currentHijri = gregorianToHijri(selectedDate);
-                  const hijriMonthLength = getHijriMonthLength(currentHijri.year, currentHijri.month);
-                  
-                  // Get the first day of the Hijri month as a Gregorian date
-                  const firstHijriDay = moment().iYear(currentHijri.year).iMonth(currentHijri.month - 1).iDate(1).toDate();
-                  const firstDayOfWeek = firstHijriDay.getDay();
-                  
-                  const days = [];
-                  
-                  // Add empty days before the first day of the month
-                  for (let i = 0; i < firstDayOfWeek; i++) {
-                    days.push(null);
-                  }
-                  
-                  // Add all days of the Hijri month
-                  for (let day = 1; day <= hijriMonthLength; day++) {
-                    const hijriMoment = moment().iYear(currentHijri.year).iMonth(currentHijri.month - 1).iDate(day);
-                    days.push(hijriMoment.toDate());
-                  }
-                  
-                  // Fill remaining slots to complete 6 weeks (42 days total)
-                  while (days.length < 42) {
-                    days.push(null);
-                  }
-                  
-                  return days.map((date, index) => {
-                    if (!date) {
-                      return (
-                        <View key={index} style={[styles.calendarDropdownDay, styles.calendarDropdownDayOther]}>
-                          <Text style={styles.calendarDropdownDayNumberOther}></Text>
-                        </View>
-                      );
-                    }
-                    
-                    const dateHijri = gregorianToHijri(date);
-                    const isCurrentMonth = dateHijri.month === currentHijri.month;
-                    const isSelected = dateHijri.day === currentHijri.day && 
-                                     dateHijri.month === currentHijri.month && 
-                                     dateHijri.year === currentHijri.year;
-                    
-                    return (
-                      <TouchableOpacity
-                        key={index}
-                        style={[
-                          styles.calendarDropdownDay,
-                          isSelected && styles.calendarDropdownDaySelected,
-                          !isCurrentMonth && styles.calendarDropdownDayOther
-                        ]}
-                        onPress={() => {
-                          setSelectedDate(date);
-                          setShowDatePicker(false);
-                        }}
-                      >
-                        <Text style={[
-                          styles.calendarDropdownDayNumber,
-                          isSelected && styles.calendarDropdownDayNumberSelected,
-                          !isCurrentMonth && styles.calendarDropdownDayNumberOther
-                        ]}>
-                          {dateHijri.day.toString()}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  });
-                }
-              })()}
-            </View>
-          </View>
-        </View>
-      </TouchableWithoutFeedback>
-      )}
 
-      {/* Booking Status Modal */}
-      <StatusModal
-        visible={statusModalVisible}
-        event={selectedEventForStatus}
-        onClose={() => setStatusModalVisible(false)}
+      <EventDetailsModal
+        visible={appointmentModalStep === 'details'}
+        onClose={closeAppointmentModal}
+        event={appointmentModalEventResolved}
+        employees={employees}
+        providerServices={providerServices}
+        isAdmin={isAdmin}
+        isExpert={isExpert}
+        currentEmployeeId={currentEmployeeId ?? undefined}
         formatEventDate={formatEventDate}
         formatTimeRange={formatTimeRange}
+        onRequestFinalPrice={handleRequestFinalPriceFromDetails}
+        onDeletePress={handleEventDeletePress}
+      />
+
+      <FinalPriceModal
+        visible={appointmentModalStep === 'finalPrice'}
+        event={appointmentModalEventResolved}
+        onClose={handleFinalPriceModalClose}
+        onSaved={handleFinalPriceSaved}
+        formatEventDate={formatEventDate}
+        formatTimeRange={formatTimeRange}
+      />
+
+      <PersonalEventModal
+        visible={personalEventModalVisible}
+        onClose={() => {
+          setPersonalEventModalVisible(false);
+          setPersonalEventEditingId(null);
+        }}
+        day={personalEventDay}
+        initialStart={personalEventStart}
+        initialEnd={personalEventEnd}
+        eventTitle={personalEventTitle}
+        placeName={personalEventPlace}
+        personName={personalEventPerson}
+        eventColor={personalEventColor}
+        onEventTitleChange={setPersonalEventTitle}
+        onPlaceNameChange={setPersonalEventPlace}
+        onPersonNameChange={setPersonalEventPerson}
+        onColorChange={setPersonalEventColor}
+        onStartChange={setPersonalEventStart}
+        onEndChange={setPersonalEventEnd}
+        onSave={handleSavePersonalEvent}
+        saving={personalEventSaving}
+        isEdit={!!personalEventEditingId}
+      />
+
+      <PersonalEventDetailsModal
+        visible={personalEventDetailsVisible}
+        onClose={() => {
+          setPersonalEventDetailsVisible(false);
+          setPersonalEventDetailsEvent(null);
+        }}
+        event={personalEventDetailsEvent}
+        artistName={resolveArtistDisplayName()}
+        salonName={providerProfile?.name}
+        canEdit={
+          personalEventCalendarActive ||
+          isAdmin ||
+          (isExpert &&
+            String(personalEventDetailsEvent?.employeeId || '') === String(currentEmployeeId || ''))
+        }
+        canDelete={
+          personalEventCalendarActive ||
+          isAdmin ||
+          (isExpert &&
+            String(personalEventDetailsEvent?.employeeId || '') === String(currentEmployeeId || ''))
+        }
+        onEdit={() => {
+          if (personalEventDetailsEvent) openPersonalEventEditModal(personalEventDetailsEvent);
+        }}
+        onDelete={handleDeletePersonalEvent}
       />
       
       {/* Color Picker Modal */}
@@ -5291,15 +5518,80 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: DesignSystem.colors.calendarChrome,
   },
+  headerWrap: {
+    position: 'relative',
+    zIndex: 30,
+    backgroundColor: DesignSystem.colors.calendarChrome,
+  },
   header: {
     paddingHorizontal: 12,
     paddingVertical: 8,
     backgroundColor: DesignSystem.colors.calendarChrome,
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    borderBottomWidth: 1,
+    gap: 8,
+    zIndex: 20,
+  },
+  headerSearchBar: {
+    flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
+    height: 42,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    borderRadius: 21,
+    borderWidth: 1,
+    borderColor: DesignSystem.colors.calendarHairline,
+    paddingHorizontal: 12,
+    gap: 8,
+  },
+  headerSearchInput: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 14,
+    color: DesignSystem.colors.calendarTitle,
+    fontFamily: 'NotoNaskhArabic_400Regular',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+    paddingVertical: 0,
+  },
+  headerSearchClear: {
+    padding: 2,
+  },
+  headerSearchResults: {
+    position: 'absolute',
+    top: '100%',
+    left: 12,
+    right: 12,
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: DesignSystem.colors.calendarHairline,
+    maxHeight: 280,
+    zIndex: 1000,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.12,
+    shadowRadius: 12,
+    elevation: 8,
+    overflow: 'hidden',
+  },
+  hoursScreenHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 10,
+    backgroundColor: DesignSystem.colors.calendarChrome,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: DesignSystem.colors.calendarHairline,
+  },
+  hoursScreenHeaderSide: {
+    width: 34,
+  },
+  hoursScreenTitle: {
+    ...workingHoursScreenTitleStyle,
   },
   headerTitle: {
     fontSize: 24,
@@ -5315,14 +5607,17 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   calendarTypeButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: DesignSystem.colors.calendarChrome,
+    paddingHorizontal: 16,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: '#ffffff',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: DesignSystem.colors.calendarHairline,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
     minWidth: 72,
   },
   calendarTypeButtonText: {
@@ -5363,13 +5658,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 6,
-    backgroundColor: DesignSystem.colors.calendarChrome,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    backgroundColor: '#ffffff',
+    height: 42,
+    borderRadius: 21,
+    paddingHorizontal: 16,
     minWidth: 88,
-    borderWidth: 1,
-    borderColor: DesignSystem.colors.calendarHairline,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
   },
   viewDropdownButtonText: {
     fontSize: 13,
@@ -5413,7 +5711,34 @@ const styles = StyleSheet.create({
   },
   dayViewWrapper: {
     flex: 1,
+    position: 'relative',
     backgroundColor: DesignSystem.colors.calendarChrome,
+  },
+  dateHeaderSection: {
+    position: 'relative',
+    zIndex: 100,
+    backgroundColor: DesignSystem.colors.calendarChrome,
+  },
+  dateHeaderSectionOpen: {
+    zIndex: 101,
+  },
+  dateHeaderSectionListDivider: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: DesignSystem.colors.calendarHairline,
+  },
+  datePickerScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.3)',
+    zIndex: 99,
+  },
+  inlineDatePickerWrap: {
+    position: 'absolute',
+    top: '100%',
+    left: 0,
+    right: 0,
+    alignItems: 'center',
+    paddingTop: 4,
+    zIndex: 102,
   },
   dateHeader: {
     flexDirection: 'row',
@@ -5422,8 +5747,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     backgroundColor: DesignSystem.colors.calendarChrome,
-    borderBottomWidth: 1,
-    borderBottomColor: DesignSystem.colors.calendarHairline,
   },
   dateNavButton: {
     width: 40,
@@ -5432,6 +5755,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: 'transparent',
+  },
+  dateDisplayAnchor: {
+    flex: 1,
+    minWidth: 0,
   },
   dateDisplay: {
     flex: 1,
@@ -5472,12 +5799,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     alignSelf: 'flex-start',
     flexWrap: 'nowrap',
-    backgroundColor: 'rgba(95, 99, 104, 0.08)',
-    borderRadius: 14,
+    backgroundColor: '#ffffff',
+    borderRadius: 20,
     padding: 3,
     gap: 2,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(60, 64, 67, 0.08)',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
   },
   modeToggleSegment: {
     alignItems: 'center',
@@ -5489,9 +5819,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   modeToggleSegmentActive: {
-    backgroundColor: DesignSystem.colors.calendarChrome,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(60, 64, 67, 0.1)',
+    backgroundColor: 'rgba(152, 132, 180, 0.15)',
+    borderRadius: 16,
   },
   modeToggleSegmentPressed: {
     opacity: 0.88,
@@ -5509,7 +5838,7 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#fff',
+    backgroundColor: DesignSystem.colors.screenGrouped,
   },
   loadingText: {
     fontSize: 18,
@@ -5585,39 +5914,43 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0, 0, 0, 0.3)',
     zIndex: 999,
   },
-  calendarDropdown: {
-    position: 'absolute',
-    top: 200,
-    left: 50,
-    right: 50,
+  calendarDropdownCard: {
+    width: MINI_CALENDAR_WIDTH,
+    maxWidth: '92%',
     backgroundColor: '#fff',
-    borderRadius: 8,
+    borderRadius: 12,
     padding: 12,
     shadowColor: '#000',
     shadowOpacity: 0.2,
     shadowOffset: { width: 0, height: 2 },
     shadowRadius: 8,
     elevation: 6,
-    zIndex: 1000,
-    maxWidth: 280,
-    alignSelf: 'center',
   },
   calendarDropdownHeader: {
-    flexDirection: 'row',
+    flexDirection: 'row-reverse',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
+    direction: 'ltr',
+  },
+  calendarDropdownNavBtn: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   calendarDropdownTitle: {
-    flexDirection: 'row',
+    flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   calendarDropdownTitleText: {
     fontSize: 14,
     fontWeight: '600',
     color: '#333',
-    marginRight: 6,
     fontFamily: 'NotoNaskhArabic_600SemiBold',
+    textAlign: 'center',
+    writingDirection: 'rtl',
   },
   calendarDropdownArrow: {
     marginLeft: 4,
@@ -5625,6 +5958,7 @@ const styles = StyleSheet.create({
   calendarDropdownDays: {
     flexDirection: 'row',
     marginBottom: 6,
+    direction: 'ltr',
   },
   calendarDropdownDayHeader: {
     flex: 1,
@@ -5636,13 +5970,19 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#666',
     fontFamily: 'NotoNaskhArabic_600SemiBold',
+    textAlign: 'center',
+    writingDirection: 'rtl',
   },
   calendarDropdownGrid: {
+    width: '100%',
+  },
+  calendarDropdownWeekRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    width: '100%',
+    direction: 'ltr',
   },
   calendarDropdownDay: {
-    width: '14.28%',
+    flex: 1,
     aspectRatio: 1,
     justifyContent: 'center',
     alignItems: 'center',
@@ -5659,6 +5999,8 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#333',
     fontFamily: 'NotoNaskhArabic_400Regular',
+    textAlign: 'center',
+    writingDirection: 'rtl',
   },
   calendarDropdownDayNumberSelected: {
     color: '#fff',
@@ -5671,8 +6013,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'stretch',
     backgroundColor: DesignSystem.colors.calendarChrome,
-    borderBottomWidth: 1,
-    borderBottomColor: DesignSystem.colors.calendarHairline,
+    zIndex: 10,
   },
   scrollableDayRow: {
     flexDirection: 'row',
@@ -5687,8 +6028,6 @@ const styles = StyleSheet.create({
   timeColumn: {
     width: 60,
     backgroundColor: DesignSystem.colors.calendarChrome,
-    borderLeftWidth: StyleSheet.hairlineWidth,
-    borderLeftColor: DesignSystem.colors.calendarHairline,
   },
   timeHeader: {
     height: 60,
@@ -5699,8 +6038,6 @@ const styles = StyleSheet.create({
     flex: 1,
     alignSelf: 'stretch',
     backgroundColor: DesignSystem.colors.calendarChrome,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: DesignSystem.colors.calendarHairline,
   },
   timeSlot: {
     height: 60,
@@ -5715,8 +6052,8 @@ const styles = StyleSheet.create({
     flex: 0,
     backgroundColor: DesignSystem.colors.calendarChrome,
     borderRadius: 0,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: DesignSystem.colors.calendarHairline,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderLeftColor: DesignSystem.colors.calendarHairline,
   },
   timeText: {
     fontSize: 11,
@@ -5730,6 +6067,10 @@ const styles = StyleSheet.create({
     backgroundColor: DesignSystem.colors.calendarChrome,
     overflow: 'visible',
     position: 'relative',
+  },
+  weekDayColumnBorder: {
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderLeftColor: DesignSystem.colors.calendarHairline,
   },
   employeeHeader: {
     height: 60,
@@ -5774,7 +6115,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: DesignSystem.colors.calendarHairline,
     overflow: 'visible',
-    backgroundColor: DesignSystem.colors.calendarChrome,
+    backgroundColor: DesignSystem.colors.calendarWorkingSlot,
   },
   employeeTimeSlotActive: {
     // الخانة التي تحتوي الموعد الجاري سحبه تكون فوق باقي الخانات
@@ -5796,6 +6137,8 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: DesignSystem.colors.calendarTitle,
     fontFamily: 'NotoNaskhArabic_600SemiBold',
+    textAlign: 'right',
+    writingDirection: 'rtl',
     textShadowColor: 'transparent',
     textShadowOffset: { width: 0, height: 0 },
     textShadowRadius: 0,
@@ -5852,17 +6195,20 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.6)',
     fontFamily: 'NotoNaskhArabic_400Regular',
     // تأثير زجاجي خفيف
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
   label: {
     fontSize: 14,
     color: '#666',
     marginBottom: 4,
     fontFamily: 'NotoNaskhArabic_500Medium',
+  },
+  peopleStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 12,
+    alignSelf: 'stretch',
   },
   typeRow: {
     flexDirection: 'row',
@@ -5908,11 +6254,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 2,
-    elevation: 1,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
   timeInputActive: {
     borderColor: '#9884b4',
@@ -5932,13 +6274,8 @@ const styles = StyleSheet.create({
     color: '#333',
     fontFamily: 'NotoNaskhArabic_400Regular',
     flex: 1,
-    textAlign: 'right',
   },
   timeInputIconDivider: {
-    borderLeftWidth: 1,
-    borderLeftColor: 'rgba(152, 132, 180, 0.2)',
-    paddingLeft: 10,
-    marginLeft: 10,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -6146,9 +6483,6 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     marginVertical: 2,
     width: '100%',
-    backgroundColor: DesignSystem.colors.calendarEventFill,
-    borderLeftWidth: 3,
-    borderLeftColor: DesignSystem.colors.primary,
   },
   monthEventText: {
     fontSize: 10,
@@ -6234,11 +6568,7 @@ const styles = StyleSheet.create({
     margin: 3,
     borderWidth: 2,
     borderColor: '#fff',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.25,
-    shadowRadius: 3.84,
-    elevation: 5,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
 
   colorPickerButtons: {
@@ -6273,8 +6603,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 10,
     backgroundColor: DesignSystem.colors.calendarChrome,
-    borderBottomWidth: 1,
-    borderBottomColor: DesignSystem.colors.calendarHairline,
     zIndex: 10,
   },
   stickyEmployeeHeaders: {
@@ -6523,14 +6851,7 @@ const styles = StyleSheet.create({
     right: 88, // Account for the cancel button width (16 + 72)
     backgroundColor: '#ffffff',
     borderRadius: 8,
-    shadowColor: '#000',
-    shadowOffset: {
-      width: 0,
-      height: 2,
-    },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
     maxHeight: 300,
     zIndex: 1000,
   },
@@ -6571,19 +6892,65 @@ const styles = StyleSheet.create({
   appointmentsListContainer: {
     backgroundColor: DesignSystem.colors.calendarChrome,
     flex: 1,
+    position: 'relative',
   },
   appointmentsListHeader: {
-    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingLeft: APPOINTMENT_LIST_HORIZONTAL_PADDING,
+    paddingVertical: 12,
     backgroundColor: DesignSystem.colors.calendarChrome,
-    borderBottomWidth: 1,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: DesignSystem.colors.calendarHairline,
   },
+  appointmentsListHeaderText: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+    alignItems: 'flex-end',
+    paddingLeft: APPOINTMENT_LIST_COLUMN_GAP,
+    paddingRight: APPOINTMENT_LIST_HORIZONTAL_PADDING,
+  },
   appointmentsListTitle: {
-    fontSize: 20,
+    fontSize: 17,
     fontWeight: '600',
     color: DesignSystem.colors.calendarTitle,
     fontFamily: 'NotoNaskhArabic_600SemiBold',
-    marginBottom: 4,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  appointmentsListDate: {
+    fontSize: 12,
+    color: DesignSystem.colors.calendarSecondary,
+    fontFamily: 'NotoNaskhArabic_400Regular',
+    marginTop: 2,
+    textAlign: 'right',
+    writingDirection: 'rtl',
+  },
+  appointmentsCountColumn: {
+    width: APPOINTMENT_LIST_TIME_COLUMN_WIDTH,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderRightColor: DesignSystem.colors.calendarHairline,
+    paddingRight: APPOINTMENT_LIST_TIME_COLUMN_PADDING_RIGHT,
+  },
+  appointmentsCountBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: DesignSystem.colors.calendarHairline,
+  },
+  appointmentsCountText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: DesignSystem.colors.calendarTitle,
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+    textAlign: 'center',
   },
   appointmentsListSubtitle: {
     fontSize: 14,
@@ -6592,9 +6959,18 @@ const styles = StyleSheet.create({
   },
   appointmentsList: {
     flex: 1,
+    backgroundColor: DesignSystem.colors.calendarChrome,
+  },
+  appointmentsListContent: {
+    paddingTop: 0,
+    paddingBottom: 0,
+  },
+  appointmentListSeparator: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: DesignSystem.colors.calendarHairline,
   },
   appointmentItem: {
-    backgroundColor: DesignSystem.colors.background, // توحيد الخلفية
+    backgroundColor: DesignSystem.colors.calendarChrome, // توحيد الخلفية
     padding: 16,
     marginVertical: 4,
     marginHorizontal: 8,
@@ -6620,7 +6996,7 @@ const styles = StyleSheet.create({
   appointmentTitle: {
     fontSize: 18,
     fontWeight: '600',
-    color: '#241b49',
+    color: '#333333',
     flex: 1,
     fontFamily: 'NotoNaskhArabic_600SemiBold',
   },
@@ -6752,7 +7128,7 @@ const styles = StyleSheet.create({
   statusModalTitle: {
     fontSize: 20,
     fontFamily: 'NotoNaskhArabic_600SemiBold',
-    color: '#241b49',
+    color: '#333333',
   },
   statusModalList: {
     paddingHorizontal: 20,
@@ -6850,11 +7226,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#2196F3',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#2196F3',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.2,
-    shadowRadius: 2,
-    elevation: 2,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   appointmentMapsButtonCompact: {
     width: 32,
@@ -6863,11 +7235,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#4CAF50',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#4CAF50',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.2,
-    shadowRadius: 2,
-    elevation: 2,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   appointmentActions: {
     flexDirection: 'row',
@@ -6882,11 +7250,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#2196F3',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#2196F3',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 3,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   appointmentMapsButton: {
     width: 40,
@@ -6895,11 +7259,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#4CAF50',
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#4CAF50',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 3,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   appointmentDetails: {
     flexDirection: 'row',
@@ -6986,11 +7346,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 8,
     backgroundColor: '#2196F3', // Blue background like a button/tab
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    elevation: 2,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
   appointmentClientPhoneButtonText: {
     fontSize: 13,
@@ -7022,14 +7378,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     borderBottomLeftRadius: 8,
     borderBottomRightRadius: 8,
-    shadowColor: '#000',
-    shadowOffset: {
-      width: 0,
-      height: 2,
-    },
-    shadowOpacity: 0.25,
-    shadowRadius: 3.84,
-    elevation: 5,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
     maxHeight: 300,
   },
   searchResultsSeparator: {
@@ -7045,14 +7394,7 @@ const styles = StyleSheet.create({
     maxHeight: 300,
     backgroundColor: '#fff',
     borderRadius: 8,
-    shadowColor: '#000',
-    shadowOffset: {
-      width: 0,
-      height: 2,
-    },
-    shadowOpacity: 0.25,
-    shadowRadius: 3.84,
-    elevation: 5,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
     zIndex: 1000,
   },
   searchResultsContainer: {
@@ -7157,11 +7499,7 @@ const styles = StyleSheet.create({
     borderColor: '#9884b4',
     borderRadius: 12,
     padding: 0,
-    shadowColor: '#9884b4',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.4,
-    shadowRadius: 12,
-    elevation: 12,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
     zIndex: 1000,
   },
   ghostEventContent: {
@@ -7212,11 +7550,7 @@ const styles = StyleSheet.create({
     padding: 20,
     minWidth: 280,
     maxWidth: 320,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
-    elevation: 8,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
     pointerEvents: 'auto', // Allow touches on the popup itself
   },
   emptyCellPopupHeader: {

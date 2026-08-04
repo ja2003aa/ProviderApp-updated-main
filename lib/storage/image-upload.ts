@@ -242,7 +242,7 @@ export async function uploadImage(
     
     // Provide user-friendly error messages
     if (error?.code === 'storage/unauthorized') {
-      throw new Error('ليس لديك صلاحية للرفع. تحقق من أن قواعد Firebase Storage منشورة بشكل صحيح');
+      throw new Error('ليس لديكِ صلاحية للرفع. تحققي من أن قواعد Firebase Storage منشورة بشكل صحيح');
     } else if (error?.code === 'storage/quota-exceeded') {
       throw new Error('تم تجاوز مساحة التخزين المتاحة');
     } else if (error?.code === 'storage/unauthenticated') {
@@ -260,8 +260,8 @@ export async function uploadImage(
         `الكود: ${error?.code}\n` +
         `الحالة: ${statusCode}\n\n` +
         `الحلول المقترحة:\n` +
-        `1. تحقق من نشر قواعد Firebase Storage\n` +
-        `2. تأكد من تسجيل الدخول\n` +
+        `1. تحققي من نشر قواعد Firebase Storage\n` +
+        `2. تأكدي من تسجيل الدخول\n` +
         `3. أعد تشغيل التطبيق`
       );
     } else if (error?.message) {

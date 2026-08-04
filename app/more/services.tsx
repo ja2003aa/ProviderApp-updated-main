@@ -16,7 +16,7 @@ import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNa
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { AppHeader } from '../../components/ui';
+import { AppHeader, BackButton, SarAmount, SarAmountRange } from '../../components/ui';
 import { DesignSystem } from '../../utils/designSystem';
 import { pickImage, uploadImage, validateImageSize, formatFileSize } from '../../lib/storage/image-upload';
 import {
@@ -29,6 +29,7 @@ import {
   applyDiscountToRangeBounds,
 } from '../../lib/services/firebase-service';
 import type { ServiceDocument } from '../../lib/services/types';
+import { formatSar, formatSarRange, SAR_IN_PARENS } from '../../lib/currency/sar';
 
 const ACCENT = DesignSystem.colors.primary;
 
@@ -370,7 +371,7 @@ export default function ServicesPage() {
   const handleDelete = async (serviceId: string, serviceName: string) => {
     Alert.alert(
       'تأكيد الحذف',
-      `هل أنت متأكدة من حذف الخدمة "${serviceName}"؟`,
+      `هل أنتِ متأكدة من حذف الخدمة "${serviceName}"؟`,
       [
         { text: 'إلغاء', style: 'cancel' },
         {
@@ -398,9 +399,7 @@ export default function ServicesPage() {
     <SafeAreaView style={styles.container}>
       <AppHeader />
       <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => router.back()}>
-          <Ionicons name="arrow-forward" size={24} color="#241b49" />
-        </TouchableOpacity>
+        <BackButton onPress={() => router.back()} iconColor="#333333" />
         <Text style={styles.headerTitle}>إدارة الخدمات</Text>
         <TouchableOpacity
           style={styles.addBtn}
@@ -436,12 +435,19 @@ export default function ServicesPage() {
                 <Text style={styles.serviceName}>{service.name}</Text>
                 <Text style={styles.serviceGroup}>{service.group}</Text>
                 <View style={styles.serviceDetails}>
-                  <Text style={styles.serviceDetail}>
-                    <Ionicons name="cash-outline" size={14} color="#666" />{' '}
-                    {service.priceType === 'range'
-                      ? `${service.minPrice || 0} - ${service.maxPrice || 0} ر.س`
-                      : `${service.price || 0} ر.س`}
-                  </Text>
+                  <View style={styles.serviceDetailPriceRow}>
+                    <Ionicons name="cash-outline" size={14} color="#666" />
+                    {service.priceType === 'range' ? (
+                      <SarAmountRange
+                        min={service.minPrice || 0}
+                        max={service.maxPrice || 0}
+                        style={styles.serviceDetail}
+                        inline
+                      />
+                    ) : (
+                      <SarAmount amount={service.price || 0} style={styles.serviceDetail} inline />
+                    )}
+                  </View>
                   <Text style={styles.serviceDetail}>
                     <Ionicons name="time-outline" size={14} color="#666" /> {service.duration} دقيقة
                   </Text>
@@ -452,14 +458,16 @@ export default function ServicesPage() {
                 service.discountedMaxPrice != null ? (
                   <View style={styles.discountBadge}>
                     <Text style={styles.discountText}>
-                      خصم {service.discountPercentage}% — النطاق بعد الخصم: {service.discountedMinPrice} –{' '}
-                      {service.discountedMaxPrice} ر.س
+                      خصم {service.discountPercentage}% — النطاق بعد الخصم: {formatSarRange(
+                        service.discountedMinPrice!,
+                        service.discountedMaxPrice!
+                      )}
                     </Text>
                   </View>
                 ) : service.discountedPrice != null && service.discountPercentage != null ? (
                   <View style={styles.discountBadge}>
                     <Text style={styles.discountText}>
-                      خصم {service.discountPercentage}% — السعر بعد الخصم: {service.discountedPrice} ر.س
+                      خصم {service.discountPercentage}% — السعر بعد الخصم: {formatSar(service.discountedPrice!)}
                     </Text>
                   </View>
                 ) : null}
@@ -761,7 +769,7 @@ function ServiceModal({
           {priceType === 'fixed' ? (
             <View style={styles.row}>
               <View style={[styles.field, { flex: 1 }]}>
-                <Text style={styles.label}>السعر (ر.س) *</Text>
+                <Text style={styles.label}>السعر {SAR_IN_PARENS} *</Text>
                 <TextInput
                   value={price}
                   onChangeText={setPrice}
@@ -787,7 +795,7 @@ function ServiceModal({
             <>
               <View style={styles.row}>
                 <View style={[styles.field, { flex: 1 }]}>
-                  <Text style={styles.label}>السعر الأدنى (ر.س) *</Text>
+                  <Text style={styles.label}>السعر الأدنى {SAR_IN_PARENS} *</Text>
                   <TextInput
                     value={minPrice}
                     onChangeText={setMinPrice}
@@ -798,7 +806,7 @@ function ServiceModal({
                   />
                 </View>
                 <View style={[styles.field, { flex: 1, marginRight: 12 }]}>
-                  <Text style={styles.label}>السعر الأعلى (ر.س) *</Text>
+                  <Text style={styles.label}>السعر الأعلى {SAR_IN_PARENS} *</Text>
                   <TextInput
                     value={maxPrice}
                     onChangeText={setMaxPrice}
@@ -826,7 +834,7 @@ function ServiceModal({
           {/* Discount Section */}
           <View style={[styles.field, { marginTop: 24 }]}>
             <Text style={styles.label}>الخصم (اختياري)</Text>
-            <Text style={styles.hint}>يمكنك إضافة خصم على الخدمة</Text>
+            <Text style={styles.hint}>يمكنكِ إضافة خصم على الخدمة</Text>
 
             {/* Discount Dates */}
             <View style={styles.row}>
@@ -839,8 +847,8 @@ function ServiceModal({
                   <Ionicons name="calendar-outline" size={20} color={ACCENT} />
                   <Text style={styles.dateButtonText}>
                     {discountStartDate
-                      ? discountStartDate.toLocaleDateString('ar-SA')
-                      : 'اختر التاريخ'}
+                      ? discountStartDate.toLocaleDateString('ar-SA-u-nu-latn')
+                      : 'اختاري التاريخ'}
                   </Text>
                 </TouchableOpacity>
                 {showStartDatePicker && (
@@ -867,8 +875,8 @@ function ServiceModal({
                   <Ionicons name="calendar-outline" size={20} color={ACCENT} />
                   <Text style={styles.dateButtonText}>
                     {discountEndDate
-                      ? discountEndDate.toLocaleDateString('ar-SA')
-                      : 'اختر التاريخ'}
+                      ? discountEndDate.toLocaleDateString('ar-SA-u-nu-latn')
+                      : 'اختاري التاريخ'}
                   </Text>
                 </TouchableOpacity>
                 {showEndDatePicker && (
@@ -908,7 +916,7 @@ function ServiceModal({
               <View style={[styles.field, { flex: 1, marginRight: 12 }]}>
                 {priceType === 'range' ? (
                   <>
-                    <Text style={styles.label}>النطاق بعد الخصم (ر.س)</Text>
+                    <Text style={styles.label}>النطاق بعد الخصم {SAR_IN_PARENS}</Text>
                     <View style={[styles.input, styles.rangeDiscountPreviewBox]}>
                       <Text
                         style={styles.rangeDiscountPreviewText}
@@ -920,7 +928,7 @@ function ServiceModal({
                   </>
                 ) : (
                   <>
-                    <Text style={styles.label}>السعر بعد الخصم (ر.س)</Text>
+                    <Text style={styles.label}>السعر بعد الخصم {SAR_IN_PARENS}</Text>
                     <TextInput
                       value={discountedPrice}
                       onChangeText={onDiscountedPriceChange}
@@ -963,7 +971,7 @@ function ServiceModal({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#fff',
+    backgroundColor: '#f2f2f7',
   },
   header: {
     flexDirection: 'row',
@@ -981,7 +989,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 20,
-    color: '#241b49',
+    color: '#333333',
     flex: 1,
     textAlign: 'right',
   },
@@ -1027,11 +1035,7 @@ const styles = StyleSheet.create({
     borderColor: '#e0e0e0',
     padding: 16,
     marginBottom: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 2,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
   serviceImage: {
     width: 80,
@@ -1045,7 +1049,7 @@ const styles = StyleSheet.create({
   serviceName: {
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 16,
-    color: 'black',
+    color: '#333333',
     marginBottom: 4,
   },
   serviceGroup: {
@@ -1057,6 +1061,11 @@ const styles = StyleSheet.create({
   serviceDetails: {
     flexDirection: 'row',
     gap: 16,
+  },
+  serviceDetailPriceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   serviceDetail: {
     fontFamily: 'NotoNaskhArabic_400Regular',
@@ -1110,7 +1119,7 @@ const styles = StyleSheet.create({
   modalTitle: {
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 20,
-    color: '#241b49',
+    color: '#333333',
   },
   field: {
     marginBottom: 16,
@@ -1143,7 +1152,7 @@ const styles = StyleSheet.create({
   rangeDiscountPreviewText: {
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 16,
-    color: '#241b49',
+    color: '#333333',
     textAlign: 'left',
   },
   hint: {
@@ -1297,7 +1306,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   dropdownOptionTextSelected: {
-    color: '#241b49',
+    color: '#333333',
     fontFamily: 'NotoNaskhArabic_600SemiBold',
   },
   dropdownDivider: {

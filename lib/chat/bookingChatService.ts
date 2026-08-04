@@ -16,6 +16,8 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { getFunctions, httpsCallable } from 'firebase/functions';
+import { resolveUserAvatarUrl, normalizeAvatarColorIndex } from '../avatar/personAvatar';
+import { resolveChatClientAvatarColorIndex } from '../avatar/clientAvatarFirestore';
 import { db, storage } from '../firebase';
 import {
   computeBookingChatExpiresAtTimestamp,
@@ -31,9 +33,339 @@ export const TYPING_STALE_MS = 5000;
 export type ChatSenderRole = 'client' | 'admin';
 export type ChatMessageType = 'text' | 'image' | 'audio';
 
-const bookingChatRef = (bookingId: string) => doc(db, BOOKING_CHATS_COLLECTION, bookingId);
-const messagesCol = (bookingId: string) =>
-  collection(db, BOOKING_CHATS_COLLECTION, bookingId, 'messages');
+const bookingChatRef = (chatId: string) => doc(db, BOOKING_CHATS_COLLECTION, chatId);
+const messagesCol = (chatId: string) =>
+  collection(db, BOOKING_CHATS_COLLECTION, chatId, 'messages');
+
+/** One chat per client per salon — not per booking. */
+export function buildClientChatId(stylistId: string, userId: string): string {
+  return `client_${stylistId}_${userId}`;
+}
+
+export function timestampMs(value: unknown): number {
+  if (!value) return 0;
+  if (typeof (value as { toMillis?: () => number }).toMillis === 'function') {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  const d = new Date(value as string | number);
+  return Number.isNaN(d.getTime()) ? 0 : d.getTime();
+}
+
+/** Provider inbox: after admin delete, hide old preview until a new message arrives. */
+export function getAdminChatPreview(chat: Record<string, unknown>) {
+  const clearedAt = timestampMs(chat.adminClearedAt);
+  const lastAt = timestampMs(chat.lastMessageAt);
+  if (clearedAt > 0 && lastAt <= clearedAt) {
+    return { text: 'ابدئي المحادثة مع العميلة', type: null as string | null };
+  }
+  return {
+    text: String(chat.lastMessageText || '').trim() || 'ابدئي المحادثة مع العميلة',
+    type: (chat.lastMessageType as string) || null,
+  };
+}
+
+export function getAdminUnreadCount(chat: Record<string, unknown>) {
+  const clearedAt = timestampMs(chat.adminClearedAt);
+  const lastAt = timestampMs(chat.lastMessageAt);
+  if (clearedAt > 0 && lastAt <= clearedAt) return 0;
+  return Number(chat.unreadForAdmin) || 0;
+}
+
+/** Provider sees only messages after she deleted the chat locally. */
+export function filterMessagesForAdminView(
+  messages: Record<string, unknown>[],
+  chat: Record<string, unknown> | null
+) {
+  const clearedAt = timestampMs(chat?.adminClearedAt);
+  if (!clearedAt) return messages;
+  return messages.filter((m) => timestampMs(m.createdAt) > clearedAt);
+}
+
+/** Client sees only messages after she deleted the chat locally. */
+export function filterMessagesForClientView(
+  messages: Record<string, unknown>[],
+  chat: Record<string, unknown> | null
+) {
+  const clearedAt = timestampMs(chat?.userClearedAt);
+  if (!clearedAt) return messages;
+  return messages.filter((m) => timestampMs(m.createdAt) > clearedAt);
+}
+
+function resolveClientNameFromChat(...chats: Record<string, unknown>[]): string {
+  for (const chat of chats) {
+    const name = typeof chat.clientName === 'string' ? chat.clientName.trim() : '';
+    if (name && name !== 'عميلة') return name;
+  }
+  for (const chat of chats) {
+    const name = typeof chat.clientName === 'string' ? chat.clientName.trim() : '';
+    if (name) return name;
+  }
+  return 'عميلة';
+}
+
+function resolveClientAvatarFromChat(...chats: Record<string, unknown>[]): string | null {
+  for (const chat of chats) {
+    const url =
+      (typeof chat.clientAvatarUrl === 'string' && chat.clientAvatarUrl.trim()) ||
+      (typeof chat.clientPhotoUrl === 'string' && chat.clientPhotoUrl.trim()) ||
+      '';
+    if (url) return url;
+  }
+  return null;
+}
+
+function resolveClientAvatarColorFromChat(...chats: Record<string, unknown>[]): number | null {
+  for (const chat of chats) {
+    const index = normalizeAvatarColorIndex(chat.clientAvatarColorIndex);
+    if (index !== null) return index;
+  }
+  return null;
+}
+
+function mergeSalonChatRows(
+  existing: Record<string, unknown>,
+  incoming: Record<string, unknown>
+): Record<string, unknown> {
+  const existingAt = timestampMs(existing.lastMessageAt);
+  const incomingAt = timestampMs(incoming.lastMessageAt);
+  const newer = incomingAt >= existingAt ? incoming : existing;
+  const older = newer === incoming ? existing : incoming;
+  const clientName = resolveClientNameFromChat(newer, older);
+  const clientAvatarUrl = resolveClientAvatarFromChat(newer, older);
+  const clientAvatarColorIndex = resolveClientAvatarColorFromChat(newer, older);
+  const merged: Record<string, unknown> = { ...newer };
+  if (clientName !== newer.clientName) merged.clientName = clientName;
+  if (clientAvatarUrl && clientAvatarUrl !== newer.clientAvatarUrl) {
+    merged.clientAvatarUrl = clientAvatarUrl;
+  }
+  if (
+    clientAvatarColorIndex !== null &&
+    clientAvatarColorIndex !== normalizeAvatarColorIndex(newer.clientAvatarColorIndex)
+  ) {
+    merged.clientAvatarColorIndex = clientAvatarColorIndex;
+  }
+  return merged;
+}
+
+/** Admin inbox: hide deleted chats and keep one row per client. */
+export function normalizeSalonChatsForAdmin(rows: Record<string, unknown>[]) {
+  const visible = rows.filter((row) => row.hiddenForAdmin !== true);
+  const byClient = new Map<string, Record<string, unknown>>();
+
+  visible.forEach((chat) => {
+    const userId = String(chat.userId || '');
+    const key = userId || String(chat.id);
+    const existing = byClient.get(key);
+    byClient.set(key, existing ? mergeSalonChatRows(existing, chat) : chat);
+  });
+
+  return Array.from(byClient.values()).sort(
+    (a, b) => timestampMs(b.lastMessageAt) - timestampMs(a.lastMessageAt)
+  );
+}
+
+async function fetchUserProfile(
+  userId: string
+): Promise<{ name: string | null; avatarUrl: string | null }> {
+  if (!userId) return { name: null, avatarUrl: null };
+  try {
+    const snap = await getDoc(doc(db, 'users', userId));
+    if (!snap.exists()) return { name: null, avatarUrl: null };
+    const data = snap.data() as Record<string, unknown>;
+    const name =
+      (typeof data.name === 'string' && data.name.trim()) ||
+      (typeof data.displayName === 'string' && data.displayName.trim()) ||
+      null;
+    return { name, avatarUrl: resolveUserAvatarUrl(data) };
+  } catch {
+    return { name: null, avatarUrl: null };
+  }
+}
+
+async function fetchUserDisplayName(userId: string): Promise<string | null> {
+  const profile = await fetchUserProfile(userId);
+  return profile.name;
+}
+
+function chatNeedsProfileEnrichment(chat: Record<string, unknown>): boolean {
+  const name = typeof chat.clientName === 'string' ? chat.clientName.trim() : '';
+  const avatar =
+    (typeof chat.clientAvatarUrl === 'string' && chat.clientAvatarUrl.trim()) || '';
+  const colorIndex = normalizeAvatarColorIndex(chat.clientAvatarColorIndex);
+  const userId = typeof chat.userId === 'string' ? chat.userId : '';
+  if (!userId) return !name || !avatar || colorIndex === null;
+  return !name || !avatar || colorIndex === null;
+}
+
+/** Fill missing clientName / clientAvatarUrl / clientAvatarColorIndex. */
+export async function enrichSalonChatsForAdmin(
+  chats: Record<string, unknown>[]
+): Promise<Record<string, unknown>[]> {
+  if (!chats.some(chatNeedsProfileEnrichment)) return chats;
+
+  const userIds = [
+    ...new Set(
+      chats
+        .filter(chatNeedsProfileEnrichment)
+        .map((chat) => String(chat.userId))
+        .filter(Boolean)
+    ),
+  ];
+
+  const profileByUserId = new Map<string, { name: string | null; avatarUrl: string | null }>();
+  await Promise.all(
+    userIds.map(async (userId) => {
+      profileByUserId.set(userId, await fetchUserProfile(userId));
+    })
+  );
+
+  return Promise.all(
+    chats.map(async (chat) => {
+      if (!chatNeedsProfileEnrichment(chat)) return chat;
+
+      const userId = typeof chat.userId === 'string' ? chat.userId : '';
+      const stylistId = typeof chat.stylistId === 'string' ? chat.stylistId : '';
+      const currentName = typeof chat.clientName === 'string' ? chat.clientName.trim() : '';
+      const currentAvatar =
+        (typeof chat.clientAvatarUrl === 'string' && chat.clientAvatarUrl.trim()) || '';
+
+      const profile = userId ? profileByUserId.get(userId) : undefined;
+      const next: Record<string, unknown> = { ...chat };
+
+      if (!currentName && profile?.name) next.clientName = profile.name;
+      if (!currentAvatar && profile?.avatarUrl) next.clientAvatarUrl = profile.avatarUrl;
+
+      if (normalizeAvatarColorIndex(next.clientAvatarColorIndex) === null) {
+        const index = await resolveChatClientAvatarColorIndex({
+          stylistId,
+          userId: userId || null,
+          chatColorIndex: next.clientAvatarColorIndex,
+        });
+        next.clientAvatarColorIndex = index;
+        const chatId = String(chat.id || '');
+        if (chatId) {
+          updateDoc(bookingChatRef(chatId), { clientAvatarColorIndex: index }).catch(() => {});
+        }
+      }
+
+      return next;
+    })
+  );
+}
+
+/** @deprecated Use enrichSalonChatsForAdmin */
+export async function enrichSalonChatsClientNames(
+  chats: Record<string, unknown>[]
+): Promise<Record<string, unknown>[]> {
+  return enrichSalonChatsForAdmin(chats);
+}
+
+async function migrateLegacyBookingChatIfNeeded(legacyBookingId: string, canonicalChatId: string) {
+  if (legacyBookingId === canonicalChatId) return;
+
+  const legacyRef = bookingChatRef(legacyBookingId);
+  const legacySnap = await getDoc(legacyRef);
+  if (!legacySnap.exists()) return;
+
+  const legacyData = legacySnap.data() as Record<string, unknown>;
+  if (legacyData.mergedIntoChatId || legacyData.hiddenForAdmin === true) return;
+
+  const canonRef = bookingChatRef(canonicalChatId);
+  const canonSnap = await getDoc(canonRef);
+
+  const legacyMsgsSnap = await getDocs(query(messagesCol(legacyBookingId), orderBy('createdAt', 'asc')));
+  if (!legacyMsgsSnap.empty) {
+    let batch = writeBatch(db);
+    let ops = 0;
+    for (const msgDoc of legacyMsgsSnap.docs) {
+      batch.set(
+        doc(db, BOOKING_CHATS_COLLECTION, canonicalChatId, 'messages', msgDoc.id),
+        msgDoc.data(),
+        { merge: true }
+      );
+      ops += 1;
+      if (ops >= 400) {
+        await batch.commit();
+        batch = writeBatch(db);
+        ops = 0;
+      }
+    }
+    if (ops > 0) await batch.commit();
+  }
+
+  const legacyAt = timestampMs(legacyData.lastMessageAt);
+  const canonAt = canonSnap.exists() ? timestampMs(canonSnap.data()?.lastMessageAt) : 0;
+
+  if (legacyAt >= canonAt && legacyData.lastMessageText) {
+    const mergedClientName = resolveClientNameFromChat(
+      canonSnap.exists() ? (canonSnap.data() as Record<string, unknown>) : {},
+      legacyData
+    );
+    await updateDoc(canonRef, {
+      lastMessageText: legacyData.lastMessageText,
+      lastMessageType: legacyData.lastMessageType ?? null,
+      lastMessageAt: legacyData.lastMessageAt,
+      lastMessageSenderRole: legacyData.lastMessageSenderRole ?? null,
+      ...(mergedClientName !== 'عميلة' ? { clientName: mergedClientName } : {}),
+      ...(resolveClientAvatarFromChat(legacyData, canonSnap.exists() ? (canonSnap.data() as Record<string, unknown>) : {})
+        ? {
+            clientAvatarUrl: resolveClientAvatarFromChat(
+              legacyData,
+              canonSnap.exists() ? (canonSnap.data() as Record<string, unknown>) : {}
+            ),
+          }
+        : {}),
+      unreadForAdmin: Math.max(
+        (canonSnap.data()?.unreadForAdmin as number) || 0,
+        (legacyData.unreadForAdmin as number) || 0
+      ),
+      unreadForUser: Math.max(
+        (canonSnap.data()?.unreadForUser as number) || 0,
+        (legacyData.unreadForUser as number) || 0
+      ),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  await updateDoc(legacyRef, {
+    hiddenForAdmin: true,
+    hiddenForUser: true,
+    mergedIntoChatId: canonicalChatId,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function resolveChatDocumentId(idOrBookingId: string): Promise<string> {
+  const directSnap = await getDoc(bookingChatRef(idOrBookingId));
+  if (directSnap.exists()) {
+    const data = directSnap.data() as Record<string, unknown>;
+    if (typeof data.mergedIntoChatId === 'string' && data.mergedIntoChatId.length > 0) {
+      return data.mergedIntoChatId;
+    }
+    const userId = data.userId as string | undefined;
+    const stylistId = data.stylistId as string | undefined;
+    if (userId && stylistId) {
+      const canonicalId = buildClientChatId(stylistId, userId);
+      if (canonicalId !== idOrBookingId) {
+        const canonicalSnap = await getDoc(bookingChatRef(canonicalId));
+        if (canonicalSnap.exists() && canonicalSnap.data()?.hiddenForAdmin !== true) {
+          return canonicalId;
+        }
+      }
+    }
+    return idOrBookingId;
+  }
+
+  const bookingSnap = await getDoc(doc(db, 'bookings', idOrBookingId));
+  if (bookingSnap.exists()) {
+    const booking = bookingSnap.data() as Record<string, unknown>;
+    if (booking.userId && booking.stylistId) {
+      return buildClientChatId(booking.stylistId as string, booking.userId as string);
+    }
+  }
+
+  return idOrBookingId;
+}
 
 async function findSalonAdminUserId(stylistId: string) {
   const usersRef = collection(db, 'users');
@@ -53,46 +385,80 @@ function previewForMessage(type: ChatMessageType, text: string | null) {
   return (text || '').slice(0, 120);
 }
 
-export async function ensureBookingChatForBooking(
-  bookingId: string,
-  booking: Record<string, unknown>,
-  clientProfile?: { name?: string } | null
-) {
-  if (!bookingId || !booking?.userId || !booking?.stylistId) {
-    throw new Error('بيانات الحجز غير مكتملة');
-  }
-  const expiresAt = computeBookingChatExpiresAtTimestamp(
-    booking.date as string,
-    booking.endTime as string,
-    booking.startTime as string,
-    (booking.durationMinSnapshot as number) ?? null
-  );
-  if (!expiresAt) throw new Error('تعذر حساب مدة المحادثة');
+type ClientChatProfile = {
+  name?: string;
+  avatarUrl?: string | null;
+  avatarColorIndex?: number | null;
+};
 
-  const adminUserId = await findSalonAdminUserId(booking.stylistId as string);
-  const chatRef = bookingChatRef(bookingId);
+async function upsertClientSalonChatDoc(params: {
+  stylistId: string;
+  userId: string;
+  clientProfile?: ClientChatProfile | null;
+  bookingFields?: Record<string, unknown>;
+  reopenForAdmin?: boolean;
+}) {
+  const { stylistId, userId, clientProfile, bookingFields, reopenForAdmin = true } = params;
+  const chatId = buildClientChatId(stylistId, userId);
+  const expiresAt = computeBookingChatExpiresAtTimestamp();
+  const adminUserId = await findSalonAdminUserId(stylistId);
+  const chatRef = bookingChatRef(chatId);
   const existing = await getDoc(chatRef);
-  const payload = {
-    bookingId,
-    userId: booking.userId,
-    stylistId: booking.stylistId,
-    orderId: booking.orderId || null,
+  const existingData = existing.exists()
+    ? (existing.data() as Record<string, unknown>)
+    : null;
+  const clientAvatarColorIndex = await resolveChatClientAvatarColorIndex({
+    stylistId,
+    userId,
+    chatColorIndex:
+      clientProfile?.avatarColorIndex ??
+      existingData?.clientAvatarColorIndex ??
+      bookingFields?.clientAvatarColorIndex,
+  });
+
+  const payload: Record<string, unknown> = {
+    userId,
+    stylistId,
     adminUserId,
-    clientName: clientProfile?.name || booking.clientNameSnapshot || 'عميلة',
-    salonName: booking.stylistNameSnapshot || null,
-    serviceName: booking.serviceNameSnapshot || null,
-    bookingDate: booking.date || null,
-    bookingStartTime: booking.startTime || null,
-    bookingEndTime: booking.endTime || null,
+    clientName:
+      clientProfile?.name ||
+      bookingFields?.clientNameSnapshot ||
+      existingData?.clientName ||
+      'عميلة',
+    clientAvatarUrl:
+      clientProfile?.avatarUrl ||
+      (typeof bookingFields?.clientAvatarUrl === 'string' ? bookingFields.clientAvatarUrl : null) ||
+      existingData?.clientAvatarUrl ||
+      null,
+    clientAvatarColorIndex,
+    salonName: bookingFields?.stylistNameSnapshot || existingData?.salonName || null,
     expiresAt,
-    hiddenForUser: false,
     retainedForAdmin: true,
     updatedAt: serverTimestamp(),
   };
 
+  if (bookingFields?.bookingId) {
+    payload.bookingId = bookingFields.bookingId;
+    payload.lastBookingId = bookingFields.bookingId;
+  } else if (existingData?.lastBookingId) {
+    payload.lastBookingId = existingData.lastBookingId;
+    payload.bookingId = existingData.bookingId ?? existingData.lastBookingId;
+  }
+
+  if (bookingFields?.orderId !== undefined) payload.orderId = bookingFields.orderId;
+  if (bookingFields?.serviceNameSnapshot) payload.serviceName = bookingFields.serviceNameSnapshot;
+  if (bookingFields?.date) payload.bookingDate = bookingFields.date;
+  if (bookingFields?.startTime) payload.bookingStartTime = bookingFields.startTime;
+  if (bookingFields?.endTime) payload.bookingEndTime = bookingFields.endTime;
+
+  if (reopenForAdmin) {
+    payload.hiddenForAdmin = false;
+  }
+
   if (!existing.exists()) {
     await setDoc(chatRef, {
       ...payload,
+      hiddenForUser: false,
       lastMessageText: null,
       lastMessageType: null,
       lastMessageAt: serverTimestamp(),
@@ -106,7 +472,80 @@ export async function ensureBookingChatForBooking(
   } else {
     await updateDoc(chatRef, payload);
   }
-  return bookingId;
+
+  return chatId;
+}
+
+/** One persistent chat per client + salon — works with or without a booking. */
+export async function ensureClientSalonChat(
+  stylistId: string,
+  userId: string,
+  clientProfile?: ClientChatProfile | null,
+  options?: { salonName?: string | null; reopenForAdmin?: boolean }
+) {
+  if (!stylistId || !userId) {
+    throw new Error('بيانات المحادثة غير مكتملة');
+  }
+
+  const chatId = await upsertClientSalonChatDoc({
+    stylistId,
+    userId,
+    clientProfile,
+    bookingFields: options?.salonName ? { stylistNameSnapshot: options.salonName } : undefined,
+    reopenForAdmin: options?.reopenForAdmin !== false,
+  });
+
+  await ensureConversationChatsOpen(stylistId, userId);
+  return chatId;
+}
+
+export async function ensureBookingChatForBooking(
+  bookingId: string,
+  booking: Record<string, unknown>,
+  clientProfile?: ClientChatProfile | null
+) {
+  if (!bookingId || !booking?.userId || !booking?.stylistId) {
+    throw new Error('بيانات الحجز غير مكتملة');
+  }
+
+  const stylistId = booking.stylistId as string;
+  const userId = booking.userId as string;
+
+  const chatId = await upsertClientSalonChatDoc({
+    stylistId,
+    userId,
+    clientProfile,
+    bookingFields: {
+      bookingId,
+      orderId: booking.orderId || null,
+      clientNameSnapshot: booking.clientNameSnapshot,
+      clientAvatarUrl: booking.clientAvatarUrl,
+      clientAvatarColorIndex: booking.clientAvatarColorIndex,
+      stylistNameSnapshot: booking.stylistNameSnapshot,
+      serviceNameSnapshot: booking.serviceNameSnapshot,
+      date: booking.date,
+      startTime: booking.startTime,
+      endTime: booking.endTime,
+    },
+    reopenForAdmin: true,
+  });
+
+  if (bookingId !== chatId) {
+    await migrateLegacyBookingChatIfNeeded(bookingId, chatId);
+  }
+
+  await ensureConversationChatsOpen(stylistId, userId);
+
+  return chatId;
+}
+
+export async function reopenBookingChatForAdmin(chatId: string) {
+  const snap = await getDoc(bookingChatRef(chatId));
+  if (!snap.exists()) return;
+  await updateDoc(bookingChatRef(chatId), {
+    hiddenForAdmin: false,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 export function subscribeBookingChat(
@@ -146,16 +585,160 @@ export function subscribeSalonBookingChats(
   );
   return onSnapshot(
     q,
-    (snap) => onData(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+    (snap) => {
+      const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      onData(normalizeSalonChatsForAdmin(rows));
+    },
     onError
   );
 }
 
-export async function assertCanSendMessage(chat: Record<string, unknown>, senderRole: ChatSenderRole) {
-  if (!chat) throw new Error('المحادثة غير موجودة');
-  if (isBookingChatExpired(chat.expiresAt as { toMillis?: () => number })) {
-    throw new Error('انتهت مدة المحادثة لهذا الحجز');
+/** Hide chat from provider inbox only; client keeps full history. */
+export async function hideBookingChatForAdmin(chatId: string) {
+  await updateDoc(bookingChatRef(chatId), {
+    hiddenForAdmin: true,
+    adminClearedAt: serverTimestamp(),
+    unreadForAdmin: 0,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/** Hide chat from client inbox only; provider keeps full history. */
+export async function hideBookingChatForUser(chatId: string) {
+  await updateDoc(bookingChatRef(chatId), {
+    hiddenForUser: true,
+    userClearedAt: serverTimestamp(),
+    unreadForUser: 0,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+async function fetchConversationChatIds(stylistId: string, userId: string): Promise<string[]> {
+  const canonicalId = buildClientChatId(stylistId, userId);
+  const ids = new Set<string>([canonicalId]);
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, BOOKING_CHATS_COLLECTION),
+        where('stylistId', '==', stylistId),
+        where('userId', '==', userId)
+      )
+    );
+    snap.forEach((d) => ids.add(d.id));
+  } catch (err) {
+    console.warn('fetchConversationChatIds:', err);
   }
+  return Array.from(ids);
+}
+
+/** Keep every chat row for this client/salon open and visible to both apps. */
+async function ensureConversationChatsOpen(stylistId: string, userId: string) {
+  const expiresAt = computeBookingChatExpiresAtTimestamp();
+  const chatIds = await fetchConversationChatIds(stylistId, userId);
+  const canonicalId = buildClientChatId(stylistId, userId);
+
+  await Promise.all(
+    chatIds.map(async (chatId) => {
+      const isCanonical = chatId === canonicalId;
+      const patch: Record<string, unknown> = {
+        expiresAt,
+        updatedAt: serverTimestamp(),
+      };
+      if (!isCanonical) {
+        patch.mergedIntoChatId = canonicalId;
+      }
+      await updateDoc(bookingChatRef(chatId), patch).catch(() => {});
+    })
+  );
+}
+
+/** Sync one message to every chat document for this client/salon (provider + customer apps). */
+async function broadcastMessageToConversation(params: {
+  stylistId: string;
+  userId: string;
+  messageId: string;
+  senderId: string;
+  senderRole: ChatSenderRole;
+  type: ChatMessageType;
+  text?: string | null;
+  mediaUrl?: string | null;
+  mediaStoragePath?: string | null;
+  audioDurationMs?: number | null;
+}) {
+  const {
+    stylistId,
+    userId,
+    messageId,
+    senderId,
+    senderRole,
+    type,
+    text,
+    mediaUrl,
+    mediaStoragePath,
+    audioDurationMs,
+  } = params;
+  const chatIds = await fetchConversationChatIds(stylistId, userId);
+  const payload = {
+    senderId,
+    senderRole,
+    type,
+    text: text ?? null,
+    mediaUrl: mediaUrl ?? null,
+    mediaStoragePath: mediaStoragePath ?? null,
+    audioDurationMs: audioDurationMs ?? null,
+    createdAt: serverTimestamp(),
+    clientDeliveredAt: null,
+    clientReadAt: null,
+    adminDeliveredAt: null,
+    adminReadAt: null,
+  };
+
+  await Promise.all(
+    chatIds.map((chatId) =>
+      setDoc(doc(db, BOOKING_CHATS_COLLECTION, chatId, 'messages', messageId), payload, {
+        merge: true,
+      })
+    )
+  );
+}
+
+async function broadcastChatMetadataToConversation(params: {
+  stylistId: string;
+  userId: string;
+  chat: Record<string, unknown>;
+  senderRole: ChatSenderRole;
+  type: ChatMessageType;
+  text?: string | null;
+}) {
+  const { stylistId, userId, chat, senderRole, type, text } = params;
+  const chatIds = await fetchConversationChatIds(stylistId, userId);
+  const chatUpdates: Record<string, unknown> = {
+    lastMessageText: previewForMessage(type, text ?? null),
+    lastMessageType: type,
+    lastMessageAt: serverTimestamp(),
+    lastMessageSenderRole: senderRole,
+    typingRole: null,
+    typingUpdatedAt: null,
+    updatedAt: serverTimestamp(),
+    expiresAt: computeBookingChatExpiresAtTimestamp(),
+  };
+  if (senderRole === 'client') {
+    chatUpdates.unreadForAdmin = ((chat.unreadForAdmin as number) || 0) + 1;
+    chatUpdates.hiddenForAdmin = false;
+    chatUpdates.hiddenForUser = false;
+  } else {
+    chatUpdates.unreadForUser = ((chat.unreadForUser as number) || 0) + 1;
+    chatUpdates.hiddenForUser = false;
+  }
+
+  await Promise.all(
+    chatIds.map((chatId) => updateDoc(bookingChatRef(chatId), chatUpdates).catch(() => {}))
+  );
+}
+
+export async function assertCanSendMessage(chat: Record<string, unknown>, _senderRole: ChatSenderRole) {
+  if (!chat) throw new Error('المحادثة غير موجودة');
+  // No expiry / status gate — chat stays open for both parties.
 }
 
 async function sendMessageCore(params: {
@@ -169,41 +752,50 @@ async function sendMessageCore(params: {
   mediaStoragePath?: string | null;
   audioDurationMs?: number | null;
 }) {
-  const { bookingId, chat, senderId, senderRole, type, text, mediaUrl, mediaStoragePath, audioDurationMs } =
+  const { chat, senderId, senderRole, type, text, mediaUrl, mediaStoragePath, audioDurationMs } =
     params;
-  await addDoc(messagesCol(bookingId), {
+  const stylistId = String(chat.stylistId || '');
+  const userId = String(chat.userId || '');
+  if (!stylistId || !userId) {
+    throw new Error('بيانات المحادثة غير مكتملة');
+  }
+
+  await ensureConversationChatsOpen(stylistId, userId);
+
+  const messageId = doc(collection(db, BOOKING_CHATS_COLLECTION)).id;
+
+  await broadcastMessageToConversation({
+    stylistId,
+    userId,
+    messageId,
     senderId,
     senderRole,
     type,
-    text: text ?? null,
-    mediaUrl: mediaUrl ?? null,
-    mediaStoragePath: mediaStoragePath ?? null,
-    audioDurationMs: audioDurationMs ?? null,
-    createdAt: serverTimestamp(),
-    clientDeliveredAt: null,
-    clientReadAt: null,
-    adminDeliveredAt: null,
-    adminReadAt: null,
+    text,
+    mediaUrl,
+    mediaStoragePath,
+    audioDurationMs,
   });
 
-  const chatUpdates: Record<string, unknown> = {
-    lastMessageText: previewForMessage(type, text ?? null),
-    lastMessageType: type,
-    lastMessageAt: serverTimestamp(),
-    lastMessageSenderRole: senderRole,
-    typingRole: null,
-    typingUpdatedAt: null,
-    updatedAt: serverTimestamp(),
-  };
-  if (senderRole === 'client') {
-    chatUpdates.unreadForAdmin = ((chat.unreadForAdmin as number) || 0) + 1;
-  } else {
-    chatUpdates.unreadForUser = ((chat.unreadForUser as number) || 0) + 1;
-  }
-  await updateDoc(bookingChatRef(bookingId), chatUpdates);
+  await broadcastChatMetadataToConversation({
+    stylistId,
+    userId,
+    chat,
+    senderRole,
+    type,
+    text,
+  });
 
+  const canonicalId = buildClientChatId(stylistId, userId);
   const fns = getFunctions(undefined, 'us-central1');
-  httpsCallable(fns, 'sendChatPushNotification')({ bookingId }).catch((err) => {
+  httpsCallable(fns, 'sendChatPushNotification')({
+    bookingId: canonicalId,
+    senderRole,
+    senderId,
+    messageId,
+    messageType: type,
+    messageText: text ?? null,
+  }).catch((err) => {
     console.warn('Chat push notification failed:', err);
   });
 }
@@ -318,13 +910,18 @@ export function isOtherPartyTyping(
 export async function markMessagesRead(
   bookingId: string,
   messages: Record<string, unknown>[],
-  recipientRole: ChatSenderRole
+  recipientRole: ChatSenderRole,
+  chat?: Record<string, unknown> | null
 ) {
+  const visible =
+    recipientRole === 'admin'
+      ? filterMessagesForAdminView(messages, chat ?? null)
+      : filterMessagesForClientView(messages, chat ?? null);
   const deliveredField = recipientRole === 'client' ? 'clientDeliveredAt' : 'adminDeliveredAt';
   const readField = recipientRole === 'client' ? 'clientReadAt' : 'adminReadAt';
   const batch = writeBatch(db);
   let count = 0;
-  messages.forEach((msg) => {
+  visible.forEach((msg) => {
     if (msg.senderRole === recipientRole || msg[readField]) return;
     const updates: Record<string, unknown> = { [readField]: serverTimestamp() };
     if (!msg[deliveredField]) updates[deliveredField] = serverTimestamp();

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -15,10 +15,16 @@ import {
   Platform,
 } from "react-native";
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from "@expo-google-fonts/noto-naskh-arabic";
+import { Calendar, LocaleConfig } from "react-native-calendars";
 import { Ionicons } from "@expo/vector-icons";
 import { Dimensions } from "react-native";
+import * as Print from "expo-print";
+import * as Sharing from "expo-sharing";
 import { SimpleBarChart } from "../../components/home/SimpleBarChart";
+import { AnimatedSegmentToggle } from "../../components/ui/AnimatedSegmentToggle";
+import { ClientNameWithAvatar } from "../../components/clients/ClientNameWithAvatar";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useTabScreenBottomPadding } from "../../hooks/useTabScreenBottomPadding";
 import { Picker } from "@react-native-picker/picker";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import {
@@ -29,39 +35,82 @@ import {
   type OrderPaymentLedgerEntry,
 } from "../../lib/sales/firebase";
 import { clientsFirebaseApi } from "../../lib/clients/firebase-clients-api";
-import { inventoryApi } from "../../lib/inventory/api";
 import { providerFirebaseApi as providerApi } from "../../lib/provider/firebase-provider-api";
 import type { Sale, SalesPeriod, SalesSummary, SaleItem, PaymentMethod, OrderPriceRollupStatus } from "../../lib/sales/types";
 import { OrderItemFinalPriceStatus } from "../../lib/constants/orderItemFinalPrice";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams } from "expo-router";
+import { copyTextToClipboard } from "../../lib/copyToClipboard";
 import type { ClientProfile } from "../../lib/clients/types";
-import type { Product } from "../../lib/inventory/types";
 import { normalizeArabicDigits } from "../../lib/arabicDigits";
 import moment from "moment-hijri";
 import { useAuth } from "../../context/AuthContext";
 import { usePermissions } from "../../hooks/usePermissions";
 import { AppHeader } from "../../components/ui";
+import { SarAmount } from "../../components/ui/SarAmount";
 import { DesignSystem } from "../../utils/designSystem";
+import { OrderSettlementModal } from "../../components/sales/OrderSettlementModal";
+import {
+  canConfirmRemainingCashForSale,
+  getSettlementButtonState,
+  hasPendingCustomerSettlement,
+} from "../../lib/sales/settlementHelpers";
+import { formatSar, formatSarLtr } from "../../lib/currency/sar";
+import {
+  OFF_APP_PAYMENT_LABEL_AR,
+  ledgerGatewayLabelAr,
+  ledgerPaymentTypeLabelAr,
+  ledgerStatusLabelAr,
+  paymentMethodLabelAr,
+  remainingPaymentMethodLabelAr,
+} from "../../lib/sales/paymentLabels";
 
 const ACCENT = DesignSystem.colors.primary;
 const DS = DesignSystem.colors;
-const SUBTLE_FILL = "rgba(152, 132, 180, 0.1)";
-const SUBTLE_BORDER = "rgba(152, 132, 180, 0.3)";
+const NEUTRAL_BG = "#f3f3f8";
+const NEUTRAL_BORDER = "#e5e5ef";
+const NEUTRAL_ICON = "#666666";
+const SUBTLE_FILL = NEUTRAL_BG;
+const SUBTLE_BORDER = NEUTRAL_BORDER;
 const CHIP_IDLE_BG = "#f3f3f8";
 const CHIP_IDLE_BORDER = "#e5e5ef";
+/** غلاف ثابت يمنع ميل التقويم تحت forceRTL؛ الصفوف نفسها RTL عبر row-reverse */
+const CALENDAR_LTR = { direction: "ltr" as const };
+
+LocaleConfig.locales.ar = {
+  monthNames: [
+    "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+    "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
+  ],
+  monthNamesShort: [
+    "ينا", "فبر", "مارس", "أبر", "مايو", "يون",
+    "يول", "أغس", "سبتم", "أكت", "نوف", "ديس",
+  ],
+  dayNames: ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"],
+  dayNamesShort: ["أحد", "إثن", "ثلث", "أرب", "خمس", "جمع", "سبت"],
+  today: "اليوم",
+};
+LocaleConfig.defaultLocale = "ar";
 /** ظل وحدود بطاقات — قيم ثابتة داخل StyleSheet لتفادي أخطاء المراجع عند التحميل */
-const SALES_CARD_BORDER = "#eceaf3";
+const SALES_SCREEN_BG = "#f2f2f7";
+type SalesFilterPeriod = "today" | "thisWeek" | "thisMonth";
+const SALES_PERIOD_OPTIONS: { value: SalesFilterPeriod; label: string }[] = [
+  { value: "thisMonth", label: "هذا الشهر" },
+  { value: "thisWeek", label: "هذا الأسبوع" },
+  { value: "today", label: "اليوم" },
+];
+const SALES_CARD_BORDER = "#f5f5f5";
 const SALES_CARD_SHADOW = {
-  shadowColor: "#000",
-  shadowOffset: { width: 0, height: 2 },
-  shadowOpacity: 0.04,
-  shadowRadius: 6,
-  elevation: 1,
+  shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
 } as const;
 
-// Helper to format currency
-const formatCurrency = (amount: number): string => {
-  return `${amount.toLocaleString("en-US")} ر.س`;
+const formatCurrency = (amount: number): string => formatSar(amount);
+
+/** YYYY-MM-DD in device local calendar — avoids UTC shift from toISOString(). */
+const localDateYmd = (date: Date): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 };
 
 // Helper to format date - uses date directly from database without conversion
@@ -101,19 +150,41 @@ const formatTime = (dateString: string): string => {
   return `${displayHours}:${minutes.toString().padStart(2, "0")} ${period}`;
 };
 
-// Helper to get payment method label
-const getPaymentMethodLabel = (method: string): string => {
-  switch (method) {
-    case "cash":
-      return "نقدي";
-    case "card":
-      return "بطاقة";
-    case "transfer":
-      return "تحويل";
-    default:
-      return "أخرى";
+/** Appointment clock from booking (e.g. "10:00 AM" → "10:00 ص") */
+const formatAppointmentTime = (time: string | null | undefined): string => {
+  if (!time) return "";
+  const raw = time.trim();
+  const m12 = raw.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m12) {
+    const h = Number(m12[1]);
+    const min = m12[2];
+    const ap = m12[3].toUpperCase() === "PM" ? "م" : "ص";
+    const displayH = h === 0 ? 12 : h > 12 ? h - 12 : h;
+    return `${displayH}:${min} ${ap}`;
   }
+  if (/ص|م/.test(raw)) return raw;
+  const m24 = raw.match(/^(\d{1,2}):(\d{2})/);
+  if (m24) {
+    const h = Number(m24[1]);
+    const min = m24[2];
+    const ap = h >= 12 ? "م" : "ص";
+    const displayH = h % 12 === 0 ? 12 : h % 12;
+    return `${displayH}:${min} ${ap}`;
+  }
+  return raw;
 };
+
+/** Duplicate services collapse to count prefix: 2 مكياج سهرة */
+function serviceLineDisplayName(item: SaleItem): string {
+  return item.name.trim() || "خدمة";
+}
+
+async function copyBookingIdToClipboard(bookingId: string): Promise<void> {
+  await copyTextToClipboard(bookingId);
+}
+
+// Helper to get payment method label
+const getPaymentMethodLabel = (method: string): string => paymentMethodLabelAr(method);
 
 // Helper to get status label
 const getStatusLabel = (status: string): string => {
@@ -125,11 +196,83 @@ const getStatusLabel = (status: string): string => {
     case "refunded":
       return "مسترجع";
     case "no_show":
-      return "لم يحضر";
+      return "لم تحضر";
     default:
       return "—";
   }
 };
+
+function getSalesPeriodLabel(
+  period: SalesPeriod,
+  customDateRange: { start: string; end: string } | null
+): string {
+  if (period === "custom" && customDateRange) {
+    return `من ${formatDate(customDateRange.start)} إلى ${formatDate(customDateRange.end)}`;
+  }
+  if (period === "today") return "اليوم";
+  if (period === "thisWeek") return "هذا الأسبوع";
+  if (period === "thisMonth") return "هذا الشهر";
+  return "جميع المبيعات";
+}
+
+async function printSalesLog(salesToPrint: Sale[], dateInfo: string) {
+  if (salesToPrint.length === 0) {
+    Alert.alert("لا توجد مبيعات", "لا توجد مبيعات في هذه الفترة للطباعة");
+    return;
+  }
+
+  const totalSales = salesToPrint.reduce((sum, s) => sum + s.total, 0);
+  const totalPaid = salesToPrint.reduce((sum, s) => sum + (s.paidAmount ?? 0), 0);
+  const totalOutstanding = salesToPrint.reduce(
+    (sum, s) => sum + (s.outstandingTotal ?? 0),
+    0
+  );
+
+  const html = `
+    <html dir="rtl">
+      <head>
+        <meta charset="utf-8" />
+        <style>
+          body { font-family: sans-serif; padding: 20px; color: #333; }
+          h1 { color: #6b5a84; text-align: center; margin-bottom: 20px; }
+          .header-info { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; margin-bottom: 10px; color: #666; font-size: 14px; }
+          .header-date { text-align: center; color: #333; font-size: 16px; font-weight: bold; margin-bottom: 20px; }
+          .order-block { border: 1px solid #ddd; border-radius: 8px; margin-bottom: 16px; overflow: hidden; page-break-inside: avoid; }
+          .order-head { display: flex; justify-content: space-between; gap: 12px; padding: 12px 14px; background: #f5f3f8; border-bottom: 1px solid #e5e5ef; }
+          .order-head-main { display: flex; flex-direction: column; gap: 4px; }
+          .order-head-meta { color: #666; font-size: 13px; }
+          .order-head-amounts { display: flex; flex-direction: column; gap: 4px; font-size: 13px; text-align: left; }
+          table { width: 100%; border-collapse: collapse; }
+          th, td { border: 1px solid #e8e8ee; padding: 8px 10px; text-align: right; font-size: 13px; }
+          th { background-color: #fafafa; color: #6b5a84; font-weight: bold; }
+          .meta-table th { width: 18%; white-space: nowrap; }
+          .items-table { margin-top: 0; }
+        </style>
+      </head>
+      <body>
+        <h1>سجل المبيعات</h1>
+        <div class="header-date">
+          الفترة: ${escapePrintHtml(dateInfo)}
+        </div>
+        <div class="header-info">
+          <span>تاريخ الطباعة: ${new Date().toLocaleDateString("ar-SA-u-nu-latn")}</span>
+          <span>عدد العمليات: ${salesToPrint.length}</span>
+          <span>إجمالي المبيعات: ${formatSarLtr(totalSales)}</span>
+          <span>إجمالي المدفوع: ${formatSarLtr(totalPaid)}</span>
+          <span>إجمالي المتبقي: ${formatSarLtr(totalOutstanding)}</span>
+        </div>
+        ${salesToPrint.map((sale) => buildSalePrintBlock(sale)).join("")}
+      </body>
+    </html>
+  `;
+
+  const { uri } = await Print.printToFileAsync({ html });
+  if (Platform.OS === "ios") {
+    await Sharing.shareAsync(uri, { UTI: ".pdf", mimeType: "application/pdf" });
+  } else {
+    await Print.printAsync({ uri });
+  }
+}
 
 /** Uses order amounts — deposit+cash flow never shows “مدفوع بالكامل” until cash is confirmed */
 function paymentStatusSuffix(sale: Sale): string {
@@ -147,14 +290,14 @@ function paymentStatusSuffix(sale: Sale): string {
     if (paid > 0.005 && o < total - 0.005) {
       return "مدفوع جزئياً (العربون فقط)";
     }
-    return "بانتظار تأكيد النقد";
+    return "بانتظار تأكيد الدفع خارج التطبيق";
   }
 
   if (o > 0.005) {
     if (paid > 0.005 && o < total - 0.005) {
       return "مدفوع جزئياً";
     }
-    return "غير مكتمل الدفع";
+    return "بانتظار الدفع";
   }
   if (ps === "partially_paid") {
     return "مدفوع جزئياً";
@@ -196,6 +339,10 @@ function paymentBadgeKind(sale: Sale): PaymentBadgeKind {
   }
   if (sale.status === "paid") return "paid_green";
   return "neutral";
+}
+
+function isSaleFullyPaid(sale: Sale): boolean {
+  return paymentBadgeKind(sale) === "paid_green";
 }
 
 /** Order-level pricing rollup (from items[]), not payment — shown next to payment badge */
@@ -247,7 +394,7 @@ function linePricingChip(
     case OrderItemFinalPriceStatus.FINALIZED:
       return {
         title: "سعر معتمد",
-        subtitle: item.finalPrice != null ? formatCurrency(item.finalPrice) : null,
+        subtitle: null,
         tone: "success",
       };
     case OrderItemFinalPriceStatus.NOT_NEEDED:
@@ -280,59 +427,265 @@ function formatOrderPaymentStatusAr(raw: string | null | undefined): string {
 
 function formatPaymentPlanTypeAr(raw: string | null | undefined): string {
   if (raw == null || raw === "") return "—";
-  if (raw === "deposit_then_remaining") return "عربون ثم المتبقي";
-  return raw;
+  const s = raw.toLowerCase().trim();
+  if (s === "deposit_then_remaining") return "عربون ثم المتبقي";
+  if (s === "pay_later" || s === "paylater") return "دفع لاحقاً";
+  if (s === "full_payment" || s === "pay_now" || s === "full") return "دفع كامل";
+  if (s === "deposit_only") return "عربون فقط";
+  return raw.replace(/_/g, " ");
 }
 
-function formatSettlementMethodAr(raw: string | null | undefined): string {
-  if (raw == null || raw === "") return "—";
-  const s = raw.toLowerCase();
-  if (s === "cash") return "نقدي";
-  if (s === "card") return "بطاقة";
-  if (s === "transfer") return "تحويل";
-  return raw;
+function escapePrintHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
-function footerPaymentLabel(sale: Sale): string {
-  const o = sale.outstandingTotal ?? 0;
-  if (sale.orderPaymentPlanType === "deposit_then_remaining") {
-    const parts: string[] = ["عربون عبر المنصة"];
-    if (o > 0.005 && sale.orderRemainingSettlementMethod) {
-      parts.push(`متبقي: ${formatSettlementMethodAr(sale.orderRemainingSettlementMethod)}`);
-    }
-    return parts.join(" · ");
-  }
-  if (o > 0.005 && sale.orderRemainingSettlementMethod) {
-    return formatSettlementMethodAr(sale.orderRemainingSettlementMethod);
-  }
-  return getPaymentMethodLabel(sale.paymentMethod);
+function buildSalePrintBlock(sale: Sale): string {
+  const paid = sale.paidAmount ?? 0;
+  const outstanding = sale.outstandingTotal ?? 0;
+  const appointmentLine = [
+    formatDate(sale.date),
+    sale.time ? formatAppointmentTime(sale.time) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const itemRows = sale.items
+    .map((item) => {
+      const chip = linePricingChip(item);
+      const statusNote = chip.subtitle ? ` (${chip.subtitle})` : "";
+      return `
+        <tr>
+          <td>${escapePrintHtml(serviceLineDisplayName(item))}</td>
+          <td>${escapePrintHtml(chip.title)}${escapePrintHtml(statusNote)}</td>
+          <td>${formatSarLtr(item.total)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="order-block">
+      <div class="order-head">
+        <div class="order-head-main">
+          <strong>${escapePrintHtml(sale.clientName || "عميلة")}</strong>
+          <span class="order-head-meta">${escapePrintHtml(appointmentLine)}</span>
+        </div>
+        <div class="order-head-amounts">
+          <span><strong>الإجمالي:</strong> ${formatSarLtr(sale.total)}</span>
+          <span><strong>المدفوع:</strong> ${formatSarLtr(paid)}</span>
+          <span><strong>المتبقي:</strong> ${formatSarLtr(outstanding)}</span>
+        </div>
+      </div>
+      <table class="meta-table">
+        <tr>
+          <th>رقم الحجز</th>
+          <td>${escapePrintHtml(sale.bookingId || "—")}</td>
+          <th>الموظفة</th>
+          <td>${escapePrintHtml(sale.employeeName || "—")}</td>
+        </tr>
+        <tr>
+          <th>تاريخ الطلب</th>
+          <td>${escapePrintHtml(formatDate(sale.createdAt))} ${escapePrintHtml(formatTime(sale.createdAt))}</td>
+          <th>حالة الدفع</th>
+          <td>${escapePrintHtml(paymentStatusSuffix(sale))}</td>
+        </tr>
+        <tr>
+          <th>خطة الدفع</th>
+          <td>${escapePrintHtml(formatPaymentPlanTypeAr(sale.orderPaymentPlanType))}</td>
+          <th>طريقة دفع المتبقي</th>
+          <td>${escapePrintHtml(remainingPaymentMethodLabelAr(sale.orderRemainingSettlementMethod))}</td>
+        </tr>
+        <tr>
+          <th>حالة التسعير</th>
+          <td colspan="3">${escapePrintHtml(orderPriceRollupLabelAr(sale.orderPriceRollupStatus))}</td>
+        </tr>
+      </table>
+      <table class="items-table">
+        <thead>
+          <tr>
+            <th>الخدمة / المنتج</th>
+            <th>حالة السعر</th>
+            <th>المبلغ</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${itemRows || `<tr><td colspan="3">—</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function OrderDetailSectionCard({
+  children,
+  style,
+}: {
+  children: React.ReactNode;
+  style?: object;
+}) {
+  return <View style={[styles.orderDetailCard, style]}>{children}</View>;
+}
+
+function OrderDetailSectionHeader({
+  icon,
+  title,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+}) {
+  return (
+    <View style={styles.orderDetailSectionHeader}>
+      <Text style={styles.orderDetailSectionTitle}>{title}</Text>
+      <Ionicons name={icon} size={17} color={NEUTRAL_ICON} />
+    </View>
+  );
+}
+
+function OrderDetailRow({
+  label,
+  value,
+  isLast,
+  highlight,
+  danger,
+  success,
+}: {
+  label: string;
+  value: React.ReactNode;
+  isLast?: boolean;
+  highlight?: boolean;
+  danger?: boolean;
+  success?: boolean;
+}) {
+  return (
+    <View style={[styles.orderDetailRow, isLast && styles.orderDetailRowLast]}>
+      <Text style={styles.orderDetailLabel}>{label}</Text>
+      {typeof value === "string" || typeof value === "number" ? (
+        <Text
+          style={[
+            styles.orderDetailValue,
+            highlight && styles.orderDetailValueHighlight,
+            danger && styles.orderDetailValueDanger,
+            success && styles.orderDetailValueSuccess,
+          ]}
+        >
+          {value}
+        </Text>
+      ) : (
+        <View style={styles.orderDetailValueWrap}>{value}</View>
+      )}
+    </View>
+  );
+}
+
+function OrderFinancialHighlight({
+  total,
+  paid,
+  outstanding,
+}: {
+  total: number;
+  paid: number;
+  outstanding: number;
+}) {
+  const hasOutstanding = outstanding > 0.005;
+
+  return (
+    <View style={styles.orderFinancialBar}>
+      <View style={styles.orderFinancialMetric}>
+        <Text style={styles.orderFinancialLabel}>الإجمالي</Text>
+        <SarAmount
+          amount={total}
+          style={styles.orderFinancialAmount}
+          rowStyle={styles.orderFinancialAmountRow}
+        />
+      </View>
+      <View style={styles.orderFinancialDivider} />
+      <View style={styles.orderFinancialMetric}>
+        <Text style={styles.orderFinancialLabel}>المدفوع</Text>
+        <SarAmount
+          amount={paid}
+          style={[styles.orderFinancialAmount, styles.orderDetailValueSuccess]}
+          rowStyle={styles.orderFinancialAmountRow}
+        />
+      </View>
+      <View style={styles.orderFinancialDivider} />
+      <View style={styles.orderFinancialMetric}>
+        <Text style={styles.orderFinancialLabel}>المتبقي</Text>
+        <SarAmount
+          amount={outstanding}
+          style={[
+            styles.orderFinancialAmount,
+            hasOutstanding ? styles.orderDetailValueDanger : styles.orderDetailValueMuted,
+          ]}
+          rowStyle={styles.orderFinancialAmountRow}
+        />
+      </View>
+    </View>
+  );
+}
+
+function formatRemainingPaymentMethodAr(raw: string | null | undefined): string {
+  return remainingPaymentMethodLabelAr(raw);
 }
 
 function ledgerTypeLabelAr(type: string): string {
-  const t = type.toLowerCase();
-  if (t === "deposit") return "عربون (دفع إلكتروني)";
-  if (t === "remaining_cash") return "المتبقي نقداً";
-  return `دفعة (${type})`;
-}
-
-function ledgerGatewayAr(gateway: string | null | undefined): string {
-  if (gateway == null || gateway === "") return "";
-  const g = gateway.toLowerCase();
-  if (g === "moyasar") return "مويسر";
-  if (g === "cash") return "نقدي";
-  return gateway;
+  return ledgerPaymentTypeLabelAr(type);
 }
 
 function ledgerSucceededAr(entry: OrderPaymentLedgerEntry): string {
-  const s = entry.status?.toLowerCase();
-  if (s === "succeeded" || s === "paid") return "تم الدفع";
-  return entry.status ?? "—";
+  return ledgerStatusLabelAr(entry.status);
+}
+
+function formatLedgerDetailLine(entry: OrderPaymentLedgerEntry): string | null {
+  const parts: string[] = [];
+  if (entry.isMonetaryCharge) {
+    const paymentWay = ledgerGatewayAr(entry.gateway, entry.method);
+    const status = ledgerSucceededAr(entry);
+    if (paymentWay) {
+      parts.push(
+        status && status !== "—" ? `${status} · ${paymentWay}` : paymentWay
+      );
+    } else if (status && status !== "—") {
+      parts.push(status);
+    }
+  }
+  if (
+    entry.previousGrandTotal != null &&
+    entry.newGrandTotal != null &&
+    entry.previousGrandTotal !== entry.newGrandTotal
+  ) {
+    parts.push(`الإجمالي: ${entry.previousGrandTotal} ← ${entry.newGrandTotal} ر.س`);
+  }
+  if (
+    entry.previousOutstanding != null &&
+    entry.newOutstanding != null &&
+    entry.previousOutstanding !== entry.newOutstanding
+  ) {
+    parts.push(`المتبقي: ${entry.previousOutstanding} ← ${entry.newOutstanding} ر.س`);
+  }
+  if (entry.reasonDetails?.trim()) {
+    parts.push(entry.reasonDetails.trim());
+  } else if (entry.note?.trim()) {
+    parts.push(entry.note.trim());
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function ledgerGatewayAr(
+  gateway: string | null | undefined,
+  method?: string | null
+): string {
+  return ledgerGatewayLabelAr(gateway, method);
 }
 
 type OrderPaymentDetailsProps = {
   sale: Sale;
   onConfirmRemainingCash?: (orderId: string) => void;
   cashConfirmingOrderId?: string | null;
+  onOpenSettlement?: (sale: Sale) => void;
 };
 
 function OrderPaymentDetailsSection({
@@ -351,130 +704,207 @@ function OrderPaymentDetailsSection({
   const hasConfirmedCashLedger = ledger.some(
     (e) => e.type.toLowerCase() === "remaining_cash" && e.status?.toLowerCase() === "succeeded"
   );
-  const showCashConfirm =
-    String(sale.orderRemainingSettlementMethod ?? "").toLowerCase() === "cash" &&
-    outstanding > 0.005 &&
-    !hasConfirmedCashLedger;
+  const showCashConfirm = canConfirmRemainingCashForSale(sale) && !hasConfirmedCashLedger;
 
-  const depositEntries = ledger.filter((e) => e.type.toLowerCase() === "deposit");
-  const remainingCashEntries = ledger.filter((e) => e.type.toLowerCase() === "remaining_cash");
-  const otherEntries = ledger.filter(
-    (e) => !["deposit", "remaining_cash"].includes(e.type.toLowerCase())
-  );
+  const timeline = useMemo(() => {
+    const entries: OrderPaymentLedgerEntry[] = [...ledger];
+
+    if (
+      sale.settlement &&
+      !entries.some((e) => e.type === "artist_settlement")
+    ) {
+      const s = sale.settlement;
+      entries.push({
+        id: `legacy-settlement-${sale.id}`,
+        orderId: sale.id,
+        type: "artist_settlement",
+        amount: s.proposedOutstanding,
+        status: "applied",
+        previousOutstanding: s.previousOutstanding,
+        newOutstanding: s.proposedOutstanding,
+        reasonDetails: s.reasonDetails ?? s.reason ?? null,
+        note: "تسوية المبلغ (سجل سابق)",
+        atMs: new Date(s.at).getTime() || 0,
+        isMonetaryCharge: false,
+      });
+    }
+
+    if (
+      sale.settlementProposal?.status === "pending_customer" &&
+      !entries.some((e) => e.type === "settlement_proposal")
+    ) {
+      const p = sale.settlementProposal;
+      entries.push({
+        id: `legacy-proposal-${sale.id}`,
+        orderId: sale.id,
+        type: "settlement_proposal",
+        amount: p.proposedOutstanding,
+        status: "pending_customer",
+        previousOutstanding: p.previousOutstanding,
+        newOutstanding: p.proposedOutstanding,
+        reasonDetails: p.reasonDetails ?? p.reason ?? null,
+        note: "بانتظار موافقة العميلة",
+        atMs: new Date(p.proposedAt).getTime() || 0,
+        isMonetaryCharge: false,
+      });
+    }
+
+    return entries.sort((a, b) => a.atMs - b.atMs);
+  }, [ledger, sale]);
 
   return (
-    <View style={styles.orderSummary}>
-      <Text style={styles.orderSummaryTitle}>تفاصيل الطلب</Text>
-      <View style={styles.orderSummaryRow}>
-        <Text style={styles.orderSummaryLabel}>المجموع الفرعي:</Text>
-        <Text style={styles.orderSummaryValue}>{formatCurrency(sale.subtotal)}</Text>
-      </View>
-      {sale.extraFee != null && sale.extraFee > 0 && (
-        <View style={styles.orderSummaryRow}>
-          <Text style={styles.orderSummaryLabel}>الرسوم الإضافية:</Text>
-          <Text style={[styles.orderSummaryValue, { color: ACCENT }]}>{formatCurrency(sale.extraFee)}</Text>
-        </View>
-      )}
-      {sale.discount != null && sale.discount > 0 && (
-        <View style={styles.orderSummaryRow}>
-          <Text style={styles.orderSummaryLabel}>الخصم:</Text>
-          <Text style={[styles.orderSummaryValue, styles.orderSummaryAccent]}>-{formatCurrency(sale.discount)}</Text>
-        </View>
-      )}
-      {sale.tax != null && sale.tax > 0 && (
-        <View style={styles.orderSummaryRow}>
-          <Text style={styles.orderSummaryLabel}>الضريبة:</Text>
-          <Text style={styles.orderSummaryValue}>{formatCurrency(sale.tax)}</Text>
-        </View>
-      )}
+    <View style={styles.orderDetailsRoot}>
+      <SaleStatusBadges sale={sale} />
 
-      <Text style={styles.orderPaymentSubtitle}>ملخص الدفع (مستند الطلب)</Text>
-      <View style={styles.orderSummaryRow}>
-        <Text style={styles.orderSummaryLabel}>الإجمالي:</Text>
-        <Text style={styles.orderSummaryTotalValue}>{formatCurrency(sale.total)}</Text>
-      </View>
-      <View style={styles.orderSummaryRow}>
-        <Text style={styles.orderSummaryLabel}>إجمالي المدفوع:</Text>
-        <Text style={[styles.orderSummaryValue, styles.orderSummaryAccent]}>
-          {formatCurrency(sale.paidAmount ?? 0)}
-        </Text>
-      </View>
-      <View style={styles.orderSummaryRow}>
-        <Text style={styles.orderSummaryLabel}>المتبقي:</Text>
-        <Text
-          style={[
-            styles.orderSummaryValue,
-            outstanding > 0.005 ? styles.orderPaymentOutstandingValue : undefined,
-          ]}
+      {showPaidPricingMismatchNote(sale) ? (
+        <View style={styles.orderDetailNotice}>
+          <Text style={styles.orderDetailNoticeText}>
+            تم استلام الدفع على الطلب، بينما اعتماد السعر النهائي لبعض الخدمات لا يزال قيد المراجعة.
+          </Text>
+          <Ionicons name="information-circle-outline" size={16} color={DS.textSecondary} />
+        </View>
+      ) : null}
+
+      {sale.bookingId ? (
+        <TouchableOpacity
+          style={styles.orderBookingRow}
+          onPress={() => copyBookingIdToClipboard(sale.bookingId!)}
+          activeOpacity={0.75}
         >
-          {formatCurrency(outstanding)}
-        </Text>
-      </View>
-      <View style={styles.orderSummaryRow}>
-        <Text style={styles.orderSummaryLabel}>حالة الدفع:</Text>
-        <Text style={styles.orderSummaryValue}>{formatOrderPaymentStatusAr(sale.orderPaymentStatus)}</Text>
-      </View>
-      <View style={styles.orderSummaryRow}>
-        <Text style={styles.orderSummaryLabel}>خطة الدفع:</Text>
-        <Text style={styles.orderSummaryValue}>{formatPaymentPlanTypeAr(sale.orderPaymentPlanType)}</Text>
-      </View>
-      <View style={styles.orderSummaryRow}>
-        <Text style={styles.orderSummaryLabel}>تسوية المتبقي:</Text>
-        <Text style={styles.orderSummaryValue}>{formatSettlementMethodAr(sale.orderRemainingSettlementMethod)}</Text>
-      </View>
-
-      <Text style={styles.orderPaymentSubtitle}>الدفعات (سجل منفصل)</Text>
-      <Text style={styles.ledgerHint}>
-        يظهر هنا كل دفعة على حدة: العربون عبر المنصة أولاً، ثم المتبقي نقداً بعد تأكيدك فقط.
-      </Text>
-
-      {depositEntries.map((e) => (
-        <View key={e.id} style={styles.ledgerCard}>
-          <View style={styles.ledgerCardTop}>
-            <Text style={styles.ledgerCardTitle}>{ledgerTypeLabelAr(e.type)}</Text>
-            <Text style={styles.ledgerCardAmount}>{formatCurrency(e.amount)}</Text>
-          </View>
-          {(e.gateway || e.status) && (
-            <Text style={styles.ledgerCardMeta}>
-              {[ledgerGatewayAr(e.gateway), ledgerSucceededAr(e)].filter(Boolean).join(" · ")}
+          <Ionicons name="copy-outline" size={16} color={NEUTRAL_ICON} />
+          <View style={styles.orderBookingTextCol}>
+            <Text style={styles.orderBookingLabel}>رقم الحجز</Text>
+            <Text style={styles.orderBookingValue} selectable numberOfLines={1}>
+              {sale.bookingId}
             </Text>
-          )}
-        </View>
-      ))}
-
-      {remainingCashEntries.map((e) => (
-        <View key={e.id} style={[styles.ledgerCard, styles.ledgerCardCashDone]}>
-          <View style={styles.ledgerCardTop}>
-            <Text style={styles.ledgerCardTitle}>{ledgerTypeLabelAr(e.type)}</Text>
-            <Text style={styles.ledgerCardAmount}>{formatCurrency(e.amount)}</Text>
           </View>
-          <Text style={styles.ledgerCardMeta}>تم تأكيد الاستلام · نقدي</Text>
-        </View>
-      ))}
+        </TouchableOpacity>
+      ) : null}
 
-      {otherEntries.map((e) => (
-        <View key={e.id} style={styles.ledgerCard}>
-          <View style={styles.ledgerCardTop}>
-            <Text style={styles.ledgerCardTitle}>{ledgerTypeLabelAr(e.type)}</Text>
-            <Text style={styles.ledgerCardAmount}>{formatCurrency(e.amount)}</Text>
+      <OrderDetailSectionCard>
+        <OrderDetailSectionHeader icon="calendar-outline" title="تفاصيل الطلب" />
+        <OrderDetailRow label="تاريخ الطلب" value={formatDate(sale.createdAt)} />
+        <OrderDetailRow label="وقت الطلب" value={formatTime(sale.createdAt)} isLast />
+      </OrderDetailSectionCard>
+
+      <OrderDetailSectionCard>
+        <OrderDetailSectionHeader icon="sparkles-outline" title="الخدمات" />
+        <SaleLineItemsList items={sale.items} embedded />
+      </OrderDetailSectionCard>
+
+      <OrderDetailSectionCard>
+        <OrderDetailSectionHeader icon="wallet-outline" title="الدفع" />
+        <OrderFinancialHighlight
+          total={sale.total}
+          paid={sale.paidAmount ?? 0}
+          outstanding={outstanding}
+        />
+
+        {(sale.extraFee != null && sale.extraFee > 0) ||
+        (sale.discount != null && sale.discount > 0) ||
+        (sale.tax != null && sale.tax > 0) ? (
+          <View style={styles.orderDetailSubsection}>
+            <View style={styles.orderDetailSubsectionTitleWrap}>
+              <Text style={styles.orderDetailSubsectionTitle}>تفصيل المبالغ</Text>
+            </View>
+            <OrderDetailRow
+              label="المجموع الفرعي"
+              value={<SarAmount amount={sale.subtotal} style={styles.orderDetailValue} />}
+            />
+            {sale.extraFee != null && sale.extraFee > 0 ? (
+              <OrderDetailRow
+                label="رسوم إضافية"
+                value={<SarAmount amount={sale.extraFee} style={styles.orderDetailValue} />}
+              />
+            ) : null}
+            {sale.discount != null && sale.discount > 0 ? (
+              <OrderDetailRow
+                label="الخصم"
+                value={
+                  <SarAmount
+                    amount={sale.discount}
+                    prefix="-"
+                    style={[styles.orderDetailValue, styles.orderDetailValueDanger]}
+                  />
+                }
+              />
+            ) : null}
+            {sale.tax != null && sale.tax > 0 ? (
+              <OrderDetailRow
+                label="الضريبة"
+                value={<SarAmount amount={sale.tax} style={styles.orderDetailValue} />}
+                isLast
+              />
+            ) : null}
           </View>
-        </View>
-      ))}
+        ) : null}
 
-      {ledger.length === 0 && (
-        <Text style={styles.ledgerEmpty}>لا توجد مستندات دفع مرتبطة بعد، أو جارٍ التحميل…</Text>
-      )}
+        <View style={styles.orderDetailSubsection}>
+          <View style={styles.orderDetailSubsectionTitleWrap}>
+            <Text style={styles.orderDetailSubsectionTitle}>معلومات الدفع</Text>
+          </View>
+          <OrderDetailRow label="حالة الدفع" value={formatOrderPaymentStatusAr(sale.orderPaymentStatus)} />
+          <OrderDetailRow label="خطة الدفع" value={formatPaymentPlanTypeAr(sale.orderPaymentPlanType)} />
+          <OrderDetailRow
+            label="طريقة دفع المتبقي"
+            value={formatRemainingPaymentMethodAr(sale.orderRemainingSettlementMethod)}
+            isLast
+          />
+        </View>
+
+        <View style={styles.orderDetailSubsection}>
+          <View style={styles.orderDetailSubsectionTitleWrap}>
+            <Text style={styles.orderDetailSubsectionTitle}>سجل الدفعات والتحديثات</Text>
+          </View>
+
+          {timeline.map((e) => {
+              const detail = formatLedgerDetailLine(e);
+              return (
+                <View
+                  key={e.id}
+                  style={[
+                    styles.ledgerCardCompact,
+                    e.type === "remaining_cash" ? styles.ledgerCardCompactOk : undefined,
+                    e.type === "settlement_proposal" ? styles.ledgerCardCompactPending : undefined,
+                    e.type === "artist_settlement" ? styles.ledgerCardCompactSettlement : undefined,
+                  ]}
+                >
+                  <View style={styles.ledgerCardCompactTop}>
+                    {e.isMonetaryCharge ? (
+                      <SarAmount
+                        amount={e.amount}
+                        style={styles.ledgerCardCompactAmount}
+                        inline
+                        rowStyle={styles.ledgerAmountRow}
+                      />
+                    ) : null}
+                    <Text style={styles.ledgerCardCompactTitle}>{ledgerTypeLabelAr(e.type)}</Text>
+                  </View>
+                  {detail ? (
+                    <View style={styles.ledgerCardCompactMetaWrap}>
+                      <Text style={styles.ledgerCardCompactMeta}>{detail}</Text>
+                    </View>
+                  ) : null}
+                </View>
+              );
+          })}
+
+          {ledger.length === 0 ? (
+            <View style={styles.ledgerEmptyRow}>
+              <Text style={styles.ledgerEmptyCompact}>لا توجد دفعات مسجّلة بعد</Text>
+              <Ionicons name="receipt-outline" size={18} color="#c8c8c8" />
+            </View>
+          ) : null}
+        </View>
+      </OrderDetailSectionCard>
 
       {showCashConfirm && (
-        <View style={styles.cashConfirmSection}>
-          <View style={styles.ledgerCardTop}>
-            <View style={{ flex: 1, paddingLeft: 8 }}>
-              <Text style={styles.cashConfirmTitle}>المتبقي نقداً (لم يُسجَّل بعد)</Text>
-              <Text style={styles.cashConfirmHint}>
-                الضغط أدناه يسجّل دفعة نقدية منفصلة ويُكمل الدفع — لا يُحتسب قبل التأكيد.
-              </Text>
+        <OrderDetailSectionCard style={styles.cashConfirmCard}>
+          <View style={styles.cashConfirmHeader}>
+            <SarAmount amount={outstanding} style={styles.cashConfirmAmount} inline />
+            <View style={styles.cashConfirmHeaderText}>
+              <Text style={styles.cashConfirmTitle}>دفع خارج التطبيق</Text>
             </View>
-            <Text style={styles.ledgerCardAmount}>{formatCurrency(outstanding)}</Text>
           </View>
           <TouchableOpacity
             style={[
@@ -487,10 +917,13 @@ function OrderPaymentDetailsSection({
             {cashConfirmingOrderId === sale.id ? (
               <ActivityIndicator color="#fff" />
             ) : (
-              <Text style={styles.cashConfirmButtonText}>تأكيد استلام النقد</Text>
+              <>
+                <Ionicons name="checkmark-circle-outline" size={18} color="#fff" />
+                <Text style={styles.cashConfirmButtonText}>تم الدفع</Text>
+              </>
             )}
           </TouchableOpacity>
-        </View>
+        </OrderDetailSectionCard>
       )}
     </View>
   );
@@ -520,38 +953,67 @@ function pricingBadgeStyles(tone: "ok" | "attention" | "neutral") {
   }
 }
 
+/** Show pricing rollup badge only when at least one line uses range pricing (artist final price). */
+function saleHasRangePricingItems(sale: Sale): boolean {
+  return sale.items.some((item) => item.pricingType === "range");
+}
+
 function SaleStatusBadges({ sale }: { sale: Sale }) {
   const payKind = paymentBadgeKind(sale);
+  const showPricingBadge = saleHasRangePricingItems(sale);
   const rollupTone = orderPriceRollupTone(sale.orderPriceRollupStatus);
   const payStyles = paymentBadgeStyles(payKind);
   const priceStyles = pricingBadgeStyles(rollupTone);
 
   return (
     <View style={styles.statusRow}>
-      <View style={[styles.statusPill, payStyles.pill]}>
-        <Text style={[styles.statusPillText, payStyles.text]} numberOfLines={2}>
-          {paymentStatusSuffix(sale)}
-        </Text>
+      <View style={[styles.statusPill, payStyles.pill, !showPricingBadge && styles.statusPillFull]}>
+        <View style={styles.statusPillInner}>
+          <Text
+            style={[styles.statusPillText, payStyles.text, styles.statusPillTextCentered]}
+            numberOfLines={2}
+          >
+            {paymentStatusSuffix(sale)}
+          </Text>
+        </View>
       </View>
-      <View style={[styles.statusPill, priceStyles.pill]}>
-        <Text style={[styles.statusPillText, priceStyles.text]} numberOfLines={2}>
-          {orderPriceRollupLabelAr(sale.orderPriceRollupStatus)}
-        </Text>
-      </View>
+      {showPricingBadge ? (
+        <View style={[styles.statusPill, priceStyles.pill]}>
+          <View style={styles.statusPillInner}>
+            <Text
+              style={[styles.statusPillText, priceStyles.text, styles.statusPillTextCentered]}
+              numberOfLines={2}
+            >
+              {orderPriceRollupLabelAr(sale.orderPriceRollupStatus)}
+            </Text>
+          </View>
+        </View>
+      ) : null}
     </View>
   );
 }
 
-function SaleLineItemsList({ items }: { items: SaleItem[] }) {
+function SaleLineItemsList({ items, embedded }: { items: SaleItem[]; embedded?: boolean }) {
   return (
-    <View style={styles.saleItems}>
-      {items.map((saleItem) => {
+    <View style={embedded ? styles.saleItemsEmbedded : styles.saleItems}>
+      {items.map((saleItem, index) => {
         const chip = linePricingChip(saleItem);
         const showChip = chip.tone === "warning" || chip.tone === "info";
+        const showMeta = chip.subtitle && chip.tone !== "success";
+        const isLast = index === items.length - 1;
         return (
-          <View key={saleItem.id} style={styles.saleItem}>
+          <View
+            key={saleItem.id}
+            style={[styles.saleItemRow, isLast && styles.saleItemRowLast]}
+          >
+            <SarAmount
+              amount={saleItem.total}
+              style={styles.saleItemPriceAmount}
+              inline
+              rowStyle={styles.saleItemPriceRow}
+            />
             <View style={styles.saleItemTextCol}>
-              <Text style={styles.saleItemName}>{saleItem.name}</Text>
+              <Text style={styles.saleItemName}>{serviceLineDisplayName(saleItem)}</Text>
               {showChip ? (
                 <Text
                   style={[
@@ -562,11 +1024,10 @@ function SaleLineItemsList({ items }: { items: SaleItem[] }) {
                   {chip.title}
                   {chip.subtitle ? ` · ${chip.subtitle}` : ""}
                 </Text>
-              ) : chip.subtitle ? (
+              ) : showMeta ? (
                 <Text style={styles.saleItemMeta}>{chip.subtitle}</Text>
               ) : null}
             </View>
-            <Text style={styles.saleItemPrice}>{formatCurrency(saleItem.total)}</Text>
           </View>
         );
       })}
@@ -584,8 +1045,10 @@ function CollapsibleOrderPaymentDetails(props: OrderPaymentDetailsProps) {
         onPress={() => setExpanded((v) => !v)}
         activeOpacity={0.75}
       >
-        <Text style={styles.detailsToggleText}>تفاصيل الدفع والطلب</Text>
-        <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={18} color={ACCENT} />
+        <View style={styles.detailsToggleContent}>
+          <Text style={styles.detailsToggleText}>تفاصيل الدفع والطلب</Text>
+        </View>
+        <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={18} color={NEUTRAL_ICON} />
       </TouchableOpacity>
       {expanded ? <OrderPaymentDetailsSection {...props} /> : null}
     </View>
@@ -593,7 +1056,6 @@ function CollapsibleOrderPaymentDetails(props: OrderPaymentDetailsProps) {
 }
 
 type SaleOrderCardProps = OrderPaymentDetailsProps & {
-  onBookingPress?: () => void;
   cardStyle?: object;
 };
 
@@ -601,72 +1063,100 @@ function SaleOrderCard({
   sale,
   onConfirmRemainingCash,
   cashConfirmingOrderId,
-  onBookingPress,
+  onOpenSettlement,
   cardStyle,
 }: SaleOrderCardProps) {
+  const settlementButton = getSettlementButtonState(sale);
+
   return (
     <View style={[styles.saleCard, cardStyle]}>
       <View style={styles.saleCardHeader}>
-        <View style={styles.saleCardHeaderLeft}>
-          <Text style={styles.saleClientName}>{sale.clientName || "عميلة"}</Text>
+        <View style={styles.saleCardHeaderMain}>
+          <ClientNameWithAvatar
+            name={sale.clientName}
+            userId={sale.clientId}
+            imageUri={sale.clientAvatarUrl}
+            colorIndex={sale.clientAvatarColorIndex}
+            size={34}
+            textStyle={styles.saleClientName}
+            style={styles.saleClientRow}
+            fallbackName="عميلة"
+          />
           <Text style={styles.saleDate}>
-            {formatDate(sale.date)} • {formatTime(sale.createdAt)}
+            {formatDate(sale.date)}
+            {sale.time ? ` • ${formatAppointmentTime(sale.time)}` : ""}
           </Text>
         </View>
-        <View style={styles.saleCardHeaderRight}>
-          <Text style={styles.saleAmount}>{formatCurrency(sale.total)}</Text>
-          {sale.outstandingTotal != null && sale.outstandingTotal > 0 ? (
-            <Text style={styles.outstandingAmount}>
-              المتبقي: {formatCurrency(sale.outstandingTotal)}
-            </Text>
+        <View style={styles.saleAmountWrap}>
+          <SarAmount
+            amount={sale.total}
+            style={styles.saleAmount}
+            rowStyle={styles.saleAmountRow}
+          />
+          {isSaleFullyPaid(sale) ? (
+            <Ionicons
+              name="checkmark-circle"
+              size={24}
+              color="#2E7D32"
+              style={styles.saleAmountPaidIcon}
+            />
           ) : null}
         </View>
       </View>
 
-      <SaleStatusBadges sale={sale} />
-
-      {showPaidPricingMismatchNote(sale) ? (
-        <View style={styles.paidPricingNote}>
-          <Ionicons name="information-circle-outline" size={16} color={DS.textSecondary} />
-          <Text style={styles.paidPricingNoteText}>
-            تم استلام الدفع على الطلب، بينما اعتماد السعر النهائي لبعض الخدمات لا يزال قيد المراجعة.
+      {hasPendingCustomerSettlement(sale) ? (
+        <View style={styles.settlementStatusBanner}>
+          <Text style={styles.settlementStatusBannerText}>
+            بانتظار موافقة العميلة على متبقٍ {formatCurrency(sale.settlementProposal?.proposedOutstanding ?? 0)}
           </Text>
+          <Ionicons name="hourglass-outline" size={15} color="#B26A00" />
         </View>
       ) : null}
 
-      {sale.bookingId ? (
-        <TouchableOpacity style={styles.bookingLink} onPress={onBookingPress}>
-          <Ionicons name="calendar-outline" size={16} color={ACCENT} />
-          <Text style={styles.bookingLinkText}>رقم الحجز: {sale.bookingId.substring(0, 8)}...</Text>
-          <Ionicons name="chevron-forward" size={16} color={ACCENT} />
-        </TouchableOpacity>
+      <TouchableOpacity
+        style={[
+          styles.settlementButton,
+          settlementButton.disabled && styles.settlementButtonDisabled,
+        ]}
+        onPress={() => onOpenSettlement?.(sale)}
+        disabled={settlementButton.disabled}
+        activeOpacity={0.8}
+      >
+        <Ionicons
+          name="calculator-outline"
+          size={18}
+          color={settlementButton.disabled ? "#9a9a9f" : NEUTRAL_ICON}
+        />
+        <Text
+          style={[
+            styles.settlementButtonText,
+            settlementButton.disabled && styles.settlementButtonTextDisabled,
+          ]}
+        >
+          تسوية المبلغ
+        </Text>
+      </TouchableOpacity>
+      {settlementButton.disabled && settlementButton.disabledReason ? (
+        <Text style={styles.settlementDisabledHint}>{settlementButton.disabledReason}</Text>
       ) : null}
-
-      <SaleLineItemsList items={sale.items} />
 
       <CollapsibleOrderPaymentDetails
         sale={sale}
         onConfirmRemainingCash={onConfirmRemainingCash}
         cashConfirmingOrderId={cashConfirmingOrderId}
+        onOpenSettlement={onOpenSettlement}
       />
-
-      <View style={styles.saleFooter}>
-        <View style={styles.saleFooterLeft}>
-          <Ionicons name="card-outline" size={14} color={DS.textSecondary} />
-          <Text style={styles.salePaymentMethod}>{footerPaymentLabel(sale)}</Text>
-        </View>
-        {sale.employeeName ? <Text style={styles.saleEmployee}>{sale.employeeName}</Text> : null}
-      </View>
     </View>
   );
 }
 
 export default function SalesScreen() {
-  const router = useRouter();
+  const tabBottomPadding = useTabScreenBottomPadding();
   const params = useLocalSearchParams<{ orderId?: string; bookingId?: string }>();
   const linkedOrderId = typeof params.orderId === "string" ? params.orderId : null;
   const linkedBookingId = typeof params.bookingId === "string" ? params.bookingId : null;
   const [cashConfirmingOrderId, setCashConfirmingOrderId] = useState<string | null>(null);
+  const [settlementSale, setSettlementSale] = useState<Sale | null>(null);
   const [fontsLoaded] = useFonts({
     NotoNaskhArabic_400Regular,
     NotoNaskhArabic_500Medium,
@@ -675,25 +1165,86 @@ export default function SalesScreen() {
   });
 
   const [period, setPeriod] = useState<SalesPeriod>("today");
+  const [customDateRange, setCustomDateRange] = useState<{ start: string; end: string } | null>(null);
+  const [tempDateRange, setTempDateRange] = useState<{ start: string; end: string } | null>(null);
+  const [showDatePicker, setShowDatePicker] = useState(false);
+  
   const [sales, setSales] = useState<Sale[]>([]);
   const [summary, setSummary] = useState<SalesSummary | null>(null);
   const [dailySales, setDailySales] = useState<Record<string, number>>({});
-  const [loading, setLoading] = useState(true);
+  const [contentLoading, setContentLoading] = useState(true);
+  const hasLoadedSalesOnce = useRef(false);
   const [salesLogOpen, setSalesLogOpen] = useState(false);
 
+  const onDayPress = (day: any) => {
+    if (!tempDateRange || (tempDateRange.start && tempDateRange.end)) {
+      setTempDateRange({ start: day.dateString, end: "" });
+    } else if (tempDateRange.start && !tempDateRange.end) {
+      const start = new Date(tempDateRange.start);
+      const end = new Date(day.dateString);
+      if (end < start) {
+        setTempDateRange({ start: day.dateString, end: tempDateRange.start });
+      } else {
+        setTempDateRange({ start: tempDateRange.start, end: day.dateString });
+      }
+    }
+  };
+
+  const getMarkedDates = () => {
+    const marked: any = {};
+    if (!tempDateRange?.start) return marked;
+    
+    if (tempDateRange.start && !tempDateRange.end) {
+      // row-reverse: startingDay/endingDay معكوسان بصرياً
+      marked[tempDateRange.start] = { startingDay: true, endingDay: true, color: ACCENT, textColor: 'white' };
+      return marked;
+    }
+
+    const start = new Date(tempDateRange.start);
+    const end = new Date(tempDateRange.end);
+    let current = new Date(start);
+
+    // مع row-reverse: بداية الفترة على اليمين → endingDay، والنهاية على اليسار → startingDay
+    marked[tempDateRange.start] = { endingDay: true, color: ACCENT, textColor: 'white' };
+    current.setDate(current.getDate() + 1);
+    
+    while (current < end) {
+      const dateString = localDateYmd(current);
+      marked[dateString] = { color: '#ececf2', textColor: 'black' };
+      current.setDate(current.getDate() + 1);
+    }
+    
+    marked[tempDateRange.end] = { startingDay: true, color: ACCENT, textColor: 'white' };
+    return marked;
+  };
+
   useEffect(() => {
-    setLoading(true);
+    if (hasLoadedSalesOnce.current) {
+      setContentLoading(true);
+    }
+
+    let startD: Date | undefined = undefined;
+    let endD: Date | undefined = undefined;
+
+    if (period === "custom" && customDateRange) {
+      startD = new Date(customDateRange.start);
+      endD = new Date(customDateRange.end);
+    }
+
     const unsubscribe = salesApi.subscribeToOrders(
       (nextSales) => {
         setSales(nextSales);
         setSummary(summarizeSalesList(nextSales));
         setDailySales(dailyTotalsFromSalesList(nextSales));
-        setLoading(false);
+        hasLoadedSalesOnce.current = true;
+        setContentLoading(false);
       },
-      period
+      period,
+      startD,
+      endD
     );
     return () => unsubscribe();
-  }, [period]);
+  }, [period, customDateRange]);
 
   useEffect(() => {
     if (linkedOrderId || linkedBookingId) {
@@ -705,7 +1256,7 @@ export default function SalesScreen() {
     setCashConfirmingOrderId(orderId);
     try {
       await salesApi.confirmRemainingCashReceived(orderId);
-      Alert.alert("تم", "تم تأكيد استلام المبلغ النقدي وتسجيل الدفع.");
+      Alert.alert("تم", `تم تسجيل ${OFF_APP_PAYMENT_LABEL_AR} بنجاح.`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       Alert.alert("تعذر التأكيد", msg);
@@ -714,83 +1265,154 @@ export default function SalesScreen() {
     }
   };
 
-  if (!fontsLoaded || loading) {
-  return (
-      <SafeAreaView style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color={ACCENT} />
-      </SafeAreaView>
-    );
+  const handlePrintSales = async () => {
+    try {
+      await printSalesLog(sales, getSalesPeriodLabel(period, customDateRange));
+    } catch (e) {
+      console.warn("Print error:", e);
+      Alert.alert("خطأ", "تعذر إنشاء ملف الطباعة");
+    }
+  };
+
+  if (!fontsLoaded) {
+    return null;
   }
 
   // Prepare chart data
   const chartData = (() => {
-    const days = Object.keys(dailySales).sort();
-    if (days.length === 0) {
-      return {
-        labels: ["لا توجد بيانات"],
-        datasets: [{ data: [0] }],
-      };
+    let startD = new Date();
+    let endD = new Date();
+
+    if (period === "today") {
+      startD.setDate(startD.getDate() - 6); // Last 7 days
+    } else if (period === "thisWeek") {
+      const day = startD.getDay();
+      const diff = startD.getDate() - day; // Sunday is 0
+      startD = new Date(startD.setDate(diff));
+      endD = new Date(startD);
+      endD.setDate(endD.getDate() + 6);
+    } else if (period === "thisMonth") {
+      startD = new Date(startD.getFullYear(), startD.getMonth(), 1);
+      endD = new Date(startD.getFullYear(), startD.getMonth() + 1, 0); // Last day of month
+    } else if (period === "custom" && customDateRange) {
+      startD = new Date(customDateRange.start);
+      endD = new Date(customDateRange.end);
     }
-    
-    // For today/week/month, show last 7 days or available days
-    const last7Days = days.slice(-7);
+
+    const dateArray: Date[] = [];
+    let current = new Date(startD);
+    while (current <= endD) {
+      dateArray.push(new Date(current));
+      current.setDate(current.getDate() + 1);
+    }
+
+    // Only show up to today if we are in this month/week to avoid empty future days? 
+    // Or just show them. Let's show up to today if it's this month, to not have 20 empty days.
+    const today = new Date();
+    const finalDateArray = period === "thisMonth" 
+      ? dateArray.filter(d => d.getTime() <= today.getTime() || d.getDate() === today.getDate())
+      : dateArray;
+
+    if (finalDateArray.length === 0) {
+      finalDateArray.push(today);
+    }
+
     return {
-      labels: last7Days.map((d) => {
-        const date = new Date(d);
+      labels: finalDateArray.map((date) => {
         const dayNames = ["أحد", "اثن", "ثلث", "أرب", "خمس", "جمع", "سبت"];
-        return dayNames[date.getDay()];
+        return `${dayNames[date.getDay()]} ${date.getDate()}`;
       }),
       datasets: [
         {
-          data: last7Days.map((d) => dailySales[d] || 0),
+          data: finalDateArray.map((date) => {
+            const dateString = localDateYmd(date);
+            return dailySales[dateString] || 0;
+          }),
         },
       ],
     };
   })();
 
+  // Compute active dates to pass to SalesLogModal
+  const getActiveDates = () => {
+    let start: Date | null = null;
+    let end: Date | null = null;
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+    if (period === 'today') {
+      start = new Date(today);
+      end = new Date(today.getTime() + 24 * 60 * 60 * 1000 - 1);
+    } else if (period === 'thisWeek') {
+      start = new Date(today);
+      start.setDate(today.getDate() - today.getDay());
+      end = now;
+    } else if (period === 'thisMonth') {
+      start = new Date(today.getFullYear(), today.getMonth(), 1);
+      end = now;
+    } else if (period === 'custom' && customDateRange) {
+      start = new Date(customDateRange.start);
+      end = new Date(customDateRange.end);
+    }
+    return { start, end };
+  };
+
+  const activeDates = getActiveDates();
+
   return (
     <SafeAreaView style={styles.container} edges={['left', 'right']}>
       <AppHeader />
-      <View style={styles.header}>
-        <View style={styles.headerRow}>
-          <Text style={styles.title}>المبيعات</Text>
-          <View style={styles.headerActions}>
-            <TouchableOpacity style={styles.logBtn} onPress={() => setSalesLogOpen(true)}>
-              <Ionicons name="document-text-outline" size={20} color={ACCENT} />
-            </TouchableOpacity>
-    </View>
-        </View>
-      </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: tabBottomPadding }]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Period Filter */}
-        <View style={styles.filterContainer}>
-          <TouchableOpacity
-            style={[styles.filterBtn, period === "today" && styles.filterBtnActive]}
-            onPress={() => setPeriod("today")}
+        <View style={[styles.filterContainer, CALENDAR_LTR]}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.filterCalendarBtn,
+              period === "custom" && styles.filterCalendarBtnActive,
+              pressed && styles.toolbarIconBtnPressed,
+            ]}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="اختيار فترة مخصصة"
+            onPress={() => {
+              setTempDateRange(customDateRange);
+              setShowDatePicker(true);
+            }}
           >
-            <Text style={[styles.filterBtnText, period === "today" && styles.filterBtnTextActive]}>
-              اليوم
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.filterBtn, period === "thisWeek" && styles.filterBtnActive]}
-            onPress={() => setPeriod("thisWeek")}
-          >
-            <Text style={[styles.filterBtnText, period === "thisWeek" && styles.filterBtnTextActive]}>
-              هذا الأسبوع
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.filterBtn, period === "thisMonth" && styles.filterBtnActive]}
-            onPress={() => setPeriod("thisMonth")}
-          >
-            <Text style={[styles.filterBtnText, period === "thisMonth" && styles.filterBtnTextActive]}>
-              هذا الشهر
-            </Text>
-          </TouchableOpacity>
+            <Ionicons
+              name="calendar-outline"
+              size={20}
+              color={period === "custom" ? ACCENT : NEUTRAL_ICON}
+            />
+          </Pressable>
+          <AnimatedSegmentToggle
+            value={period}
+            options={SALES_PERIOD_OPTIONS}
+            onChange={setPeriod}
+          />
         </View>
 
+        {period === "custom" && customDateRange && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 8 }}>
+            <Text style={{ fontSize: 13, color: DS.textSecondary, fontFamily: 'NotoNaskhArabic_400Regular' }}>
+              الفترة: {customDateRange.start} إلى {customDateRange.end}
+            </Text>
+            <TouchableOpacity onPress={() => setPeriod('today')} style={{ marginLeft: 8 }}>
+              <Ionicons name="close-circle" size={18} color={DS.textSecondary} />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {contentLoading ? (
+          <View style={styles.contentLoadingBox}>
+            <ActivityIndicator size="large" color={ACCENT} />
+          </View>
+        ) : (
+          <>
         {/* Summary */}
         {summary && (
           <View style={styles.summaryPanel}>
@@ -816,19 +1438,35 @@ export default function SalesScreen() {
           <View style={styles.chartCard}>
             <Text style={styles.chartTitle}>المبيعات اليومية</Text>
             <View style={styles.chartContainer}>
-              <SimpleBarChart
-                labels={chartData.labels}
-                values={chartData.datasets[0].data}
-                accentColor={ACCENT}
-                width={Dimensions.get("window").width - 64}
-              />
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 4 }}>
+                <SimpleBarChart
+                  labels={chartData.labels}
+                  values={chartData.datasets[0].data}
+                  accentColor={ACCENT}
+                  width={Math.max(Dimensions.get("window").width - 64, chartData.labels.length * 45)}
+                />
+              </ScrollView>
             </View>
           </View>
         )}
 
         {/* Sales List */}
         <View style={styles.salesListContainer}>
-          <Text style={styles.sectionTitle}>تفصيل المبيعات</Text>
+          <View style={[styles.sectionHeaderRow, CALENDAR_LTR]}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.toolbarIconBtn,
+                pressed && styles.toolbarIconBtnPressed,
+              ]}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="طباعة سجل المبيعات"
+              onPress={handlePrintSales}
+            >
+              <Ionicons name="print-outline" size={20} color={NEUTRAL_ICON} />
+            </Pressable>
+            <Text style={styles.sectionTitle}>تفصيل المبيعات</Text>
+          </View>
           {sales.length === 0 ? (
             <View style={styles.emptyContainer}>
               <Ionicons name="receipt-outline" size={36} color="#bbb" />
@@ -844,13 +1482,96 @@ export default function SalesScreen() {
                   sale={item}
                   onConfirmRemainingCash={handleConfirmRemainingCash}
                   cashConfirmingOrderId={cashConfirmingOrderId}
-                  onBookingPress={() => router.push("/calendar")}
+                  onOpenSettlement={setSettlementSale}
                 />
               )}
             />
           )}
         </View>
+          </>
+        )}
       </ScrollView>
+
+      {/* Date Picker Modal */}
+      <Modal visible={showDatePicker} transparent animationType="slide" onRequestClose={() => setShowDatePicker(false)}>
+        <View style={styles.calendarPickerOverlay}>
+          <View style={styles.calendarModalContent}>
+            <View style={styles.calendarModalTitleRow}>
+              <Text style={styles.calendarModalTitle}>اختاري نطاق التواريخ</Text>
+            </View>
+            <View style={[styles.calendarLtrWrap, CALENDAR_LTR]}>
+              <Calendar
+                markingType="period"
+                markedDates={getMarkedDates()}
+                onDayPress={onDayPress}
+                firstDay={0}
+                style={styles.calendarWidget}
+                theme={{
+                  todayTextColor: ACCENT,
+                  selectedDayBackgroundColor: ACCENT,
+                  arrowColor: ACCENT,
+                  monthTextColor: DS.textPrimary,
+                  textSectionTitleColor: DS.textSecondary,
+                  textDayFontFamily: 'NotoNaskhArabic_400Regular',
+                  textMonthFontFamily: 'NotoNaskhArabic_700Bold',
+                  textDayHeaderFontFamily: 'NotoNaskhArabic_500Medium',
+                  textMonthFontSize: 18,
+                  textDayHeaderFontSize: 13,
+                  'stylesheet.calendar.main': {
+                    week: {
+                      marginTop: 7,
+                      marginBottom: 7,
+                      flexDirection: 'row-reverse',
+                      justifyContent: 'space-around',
+                    },
+                  },
+                  'stylesheet.calendar.header': {
+                    header: {
+                      flexDirection: 'row-reverse',
+                      justifyContent: 'space-between',
+                      paddingLeft: 10,
+                      paddingRight: 10,
+                      alignItems: 'center',
+                    },
+                    week: {
+                      marginTop: 7,
+                      flexDirection: 'row-reverse',
+                      justifyContent: 'space-around',
+                    },
+                    dayHeader: {
+                      marginTop: 2,
+                      marginBottom: 7,
+                      width: 32,
+                      textAlign: 'center',
+                      fontFamily: 'NotoNaskhArabic_500Medium',
+                      fontSize: 13,
+                      color: DS.textSecondary,
+                    },
+                  },
+                }}
+              />
+            </View>
+            <View style={styles.calendarModalActions}>
+              <TouchableOpacity style={styles.calendarBtnCancel} onPress={() => setShowDatePicker(false)}>
+                <Text style={styles.calendarBtnCancelText}>إلغاء</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={[styles.calendarBtnConfirm, (!tempDateRange?.start || !tempDateRange?.end) && { opacity: 0.5 }]} 
+                disabled={!tempDateRange?.start || !tempDateRange?.end}
+                onPress={() => { 
+                  if (tempDateRange?.start && tempDateRange?.end) {
+                    setCustomDateRange(tempDateRange);
+                    setPeriod("custom");
+                    setShowDatePicker(false);
+                  }
+                }}
+              >
+                <Text style={styles.calendarBtnConfirmText}>تأكيد</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Sales Log Modal */}
       <SalesLogModal
@@ -858,6 +1579,19 @@ export default function SalesScreen() {
         onClose={() => setSalesLogOpen(false)}
         initialOrderId={linkedOrderId}
         initialBookingId={linkedBookingId}
+        initialStartDate={activeDates.start}
+        initialEndDate={activeDates.end}
+      />
+
+      <OrderSettlementModal
+        visible={!!settlementSale}
+        sale={settlementSale}
+        onClose={() => setSettlementSale(null)}
+        onCompleted={() => {
+          const id = settlementSale?.id;
+          if (!id) return;
+          setSettlementSale((prev) => sales.find((s) => s.id === id) ?? prev);
+        }}
       />
     </SafeAreaView>
   );
@@ -869,19 +1603,23 @@ function SalesLogModal({
   onClose,
   initialOrderId,
   initialBookingId,
+  initialStartDate,
+  initialEndDate,
 }: {
   visible: boolean;
   onClose: () => void;
   initialOrderId?: string | null;
   initialBookingId?: string | null;
+  initialStartDate?: Date | null;
+  initialEndDate?: Date | null;
 }) {
-  const router = useRouter();
   const [cashConfirmingOrderId, setCashConfirmingOrderId] = useState<string | null>(null);
+  const [settlementSale, setSettlementSale] = useState<Sale | null>(null);
   const [allSales, setAllSales] = useState<Sale[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
-  const [startDate, setStartDate] = useState<Date | null>(null);
-  const [endDate, setEndDate] = useState<Date | null>(null);
+  const [startDate, setStartDate] = useState<Date | null>(initialStartDate || null);
+  const [endDate, setEndDate] = useState<Date | null>(initialEndDate || null);
   const [showStartPicker, setShowStartPicker] = useState(false);
   const [showEndPicker, setShowEndPicker] = useState(false);
   const [calendarType, setCalendarType] = useState<"hijri" | "gregorian">("gregorian");
@@ -891,8 +1629,8 @@ function SalesLogModal({
       return;
     }
     setSearch("");
-    setStartDate(null);
-    setEndDate(null);
+    setStartDate(initialStartDate || null);
+    setEndDate(initialEndDate || null);
     setLoading(true);
     const unsubscribe = salesApi.subscribeToOrders((nextSales) => {
       setAllSales(nextSales);
@@ -905,7 +1643,7 @@ function SalesLogModal({
     setCashConfirmingOrderId(orderId);
     try {
       await salesApi.confirmRemainingCashReceived(orderId);
-      Alert.alert("تم", "تم تأكيد استلام المبلغ النقدي وتسجيل الدفع.");
+      Alert.alert("تم", `تم تسجيل ${OFF_APP_PAYMENT_LABEL_AR} بنجاح.`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       Alert.alert("تعذر التأكيد", msg);
@@ -926,7 +1664,7 @@ function SalesLogModal({
 
   // Helper to format date for display
   const formatDateForDisplay = (date: Date | null): string => {
-    if (!date) return "اختر التاريخ";
+    if (!date) return "اختاري التاريخ";
     
     if (calendarType === "hijri") {
       const hijriDate = gregorianToHijri(date);
@@ -936,7 +1674,7 @@ function SalesLogModal({
       ];
       return `${hijriDate.day} ${hijriMonthNames[hijriDate.month - 1]} ${hijriDate.year}`;
     } else {
-      return formatDate(date.toISOString().split("T")[0]);
+      return formatDate(localDateYmd(date));
     }
   };
 
@@ -1000,15 +1738,37 @@ function SalesLogModal({
     return filtered;
   }, [allSales, search, startDate, endDate, initialOrderId, initialBookingId]);
 
+  const handlePrint = async () => {
+    try {
+      const dateInfo = startDate && endDate
+        ? `من ${formatDateForDisplay(startDate)} إلى ${formatDateForDisplay(endDate)}`
+        : startDate
+        ? `من ${formatDateForDisplay(startDate)}`
+        : endDate
+        ? `حتى ${formatDateForDisplay(endDate)}`
+        : "جميع المبيعات";
+
+      await printSalesLog(filteredSales, dateInfo);
+    } catch (e) {
+      console.warn("Print error:", e);
+      Alert.alert("خطأ", "تعذر إنشاء ملف الطباعة");
+    }
+  };
+
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.modalOverlay}>
         <View style={styles.modalContent}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle}>سجل المبيعات</Text>
-            <TouchableOpacity onPress={onClose} style={styles.modalCloseBtn}>
-              <Ionicons name="close" size={24} color="#666" />
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <TouchableOpacity onPress={handlePrint} style={[styles.modalCloseBtn, { marginLeft: 16 }]}>
+                <Ionicons name="print-outline" size={24} color={NEUTRAL_ICON} />
+              </TouchableOpacity>
+              <TouchableOpacity onPress={onClose} style={styles.modalCloseBtn}>
+                <Ionicons name="close" size={24} color="#666" />
+              </TouchableOpacity>
+            </View>
           </View>
 
           <View style={styles.modalBody}>
@@ -1031,7 +1791,7 @@ function SalesLogModal({
                     sale={sale}
                     onConfirmRemainingCash={handleConfirmRemainingCash}
                     cashConfirmingOrderId={cashConfirmingOrderId}
-                    onBookingPress={() => router.push("/calendar")}
+                    onOpenSettlement={setSettlementSale}
                     cardStyle={styles.logCardSpacing}
                   />
                 ))}
@@ -1048,7 +1808,7 @@ function SalesLogModal({
             <View style={styles.datePickerContainer}>
               <View style={styles.datePickerHeader}>
                 <View style={styles.datePickerHeaderLeft}>
-                  <Text style={styles.datePickerTitle}>اختر تاريخ البداية</Text>
+                  <Text style={styles.datePickerTitle}>اختاري تاريخ البداية</Text>
                   <TouchableOpacity
                     style={styles.calendarToggle}
                     onPress={() => setCalendarType(calendarType === "hijri" ? "gregorian" : "hijri")}
@@ -1066,7 +1826,7 @@ function SalesLogModal({
                 {calendarType === "hijri" ? (
                   <View style={styles.hijriCalendarContainer}>
                     <Text style={styles.hijriCalendarNote}>
-                      التقويم الهجري: اختر التاريخ من التقويم أدناه
+                      التقويم الهجري: اختاري التاريخ من التقويم أدناه
                     </Text>
                     <View style={styles.hijriDateDisplay}>
                       {startDate && (
@@ -1095,7 +1855,7 @@ function SalesLogModal({
                       style={styles.datePicker}
                       themeVariant="light"
                       accentColor={ACCENT}
-                      textColor="#1f153b"
+                      textColor="#333333"
                     />
                   </View>
                 ) : (
@@ -1119,7 +1879,7 @@ function SalesLogModal({
                     style={styles.datePicker}
                     themeVariant="light"
                     accentColor={ACCENT}
-                    textColor="#1f153b"
+                    textColor="#333333"
                   />
                 )}
                 {Platform.OS === "ios" && (
@@ -1141,7 +1901,7 @@ function SalesLogModal({
             <View style={styles.datePickerContainer}>
               <View style={styles.datePickerHeader}>
                 <View style={styles.datePickerHeaderLeft}>
-                  <Text style={styles.datePickerTitle}>اختر تاريخ النهاية</Text>
+                  <Text style={styles.datePickerTitle}>اختاري تاريخ النهاية</Text>
                   <TouchableOpacity
                     style={styles.calendarToggle}
                     onPress={() => setCalendarType(calendarType === "hijri" ? "gregorian" : "hijri")}
@@ -1159,7 +1919,7 @@ function SalesLogModal({
                 {calendarType === "hijri" ? (
                   <View style={styles.hijriCalendarContainer}>
                     <Text style={styles.hijriCalendarNote}>
-                      التقويم الهجري: اختر التاريخ من التقويم أدناه
+                      التقويم الهجري: اختاري التاريخ من التقويم أدناه
                     </Text>
                     <View style={styles.hijriDateDisplay}>
                       {endDate && (
@@ -1188,7 +1948,7 @@ function SalesLogModal({
                       style={styles.datePicker}
                       themeVariant="light"
                       accentColor={ACCENT}
-                      textColor="#1f153b"
+                      textColor="#333333"
                     />
                   </View>
                 ) : (
@@ -1212,7 +1972,7 @@ function SalesLogModal({
                     style={styles.datePicker}
                     themeVariant="light"
                     accentColor={ACCENT}
-                    textColor="#1f153b"
+                    textColor="#333333"
                   />
                 )}
                 {Platform.OS === "ios" && (
@@ -1228,6 +1988,17 @@ function SalesLogModal({
           </View>
         </Modal>
       )}
+
+      <OrderSettlementModal
+        visible={!!settlementSale}
+        sale={settlementSale}
+        onClose={() => setSettlementSale(null)}
+        onCompleted={() => {
+          const id = settlementSale?.id;
+          if (!id) return;
+          setSettlementSale((prev) => allSales.find((s) => s.id === id) ?? prev);
+        }}
+      />
     </Modal>
   );
 }
@@ -1251,7 +2022,6 @@ function AddSaleModal({
   const [clients, setClients] = useState<ClientProfile[]>([]);
   const [clientSearch, setClientSearch] = useState("");
   const [items, setItems] = useState<SaleItem[]>([]);
-  const [itemType, setItemType] = useState<"service" | "product">("service");
   const [itemName, setItemName] = useState("");
   const [itemPrice, setItemPrice] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("cash");
@@ -1260,7 +2030,6 @@ function AddSaleModal({
   const [itemPickerOpen, setItemPickerOpen] = useState(false);
   const [itemSearch, setItemSearch] = useState("");
   const [notes, setNotes] = useState("");
-  const [products, setProducts] = useState<Product[]>([]);
   const [teamEmployees, setTeamEmployees] = useState<Array<{ id: string; name: string }>>([]);
   const [serviceNames, setServiceNames] = useState<string[]>([]);
 
@@ -1273,7 +2042,6 @@ function AddSaleModal({
           .then(setClients)
           .catch(() => setClients([]));
       }
-      inventoryApi.listProducts({ kind: "retail" }).then(setProducts);
       providerApi.getProfile().then((profile) => {
         const members = (profile.team || []).map((m) => ({
           id: m.id,
@@ -1328,7 +2096,7 @@ function AddSaleModal({
 
     const newItem: SaleItem = {
       id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      type: itemType,
+      type: "service",
       name: itemName.trim(),
       unitPrice: price,
       discount: 0,
@@ -1410,7 +2178,7 @@ function AddSaleModal({
                   onPress={() => setClientPickerOpen(true)}
                 >
                   <Text style={styles.clientSelectText}>
-                    {selectedClient ? selectedClient.name : "اختر العميلة (اختياري)"}
+                    {selectedClient ? selectedClient.name : "اختاري العميلة (اختياري)"}
                   </Text>
                   <Ionicons name="chevron-forward" size={20} color="#666" />
                 </TouchableOpacity>
@@ -1424,7 +2192,7 @@ function AddSaleModal({
                   onPress={() => setEmployeePickerOpen(true)}
                 >
                   <Text style={styles.clientSelectText}>
-                    {teamEmployees.find((e) => e.id === employeeId)?.name || "اختر الخبيرة"}
+                    {teamEmployees.find((e) => e.id === employeeId)?.name || "اختاري الخبيرة"}
                   </Text>
                   <Ionicons name="chevron-forward" size={20} color="#666" />
                 </TouchableOpacity>
@@ -1433,47 +2201,13 @@ function AddSaleModal({
               {/* Items */}
               <View style={styles.formSection}>
                 <Text style={styles.formLabel}>العناصر</Text>
-                <View style={styles.itemTypeSelector}>
-                  <TouchableOpacity
-                    style={[
-                      styles.itemTypeBtn,
-                      itemType === "service" && styles.itemTypeBtnActive,
-                    ]}
-                    onPress={() => setItemType("service")}
-                  >
-                    <Text
-                      style={[
-                        styles.itemTypeBtnText,
-                        itemType === "service" && styles.itemTypeBtnTextActive,
-                      ]}
-                    >
-                      خدمة
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[
-                      styles.itemTypeBtn,
-                      itemType === "product" && styles.itemTypeBtnActive,
-                    ]}
-                    onPress={() => setItemType("product")}
-                  >
-                    <Text
-                      style={[
-                        styles.itemTypeBtnText,
-                        itemType === "product" && styles.itemTypeBtnTextActive,
-                      ]}
-                    >
-                      منتج
-                    </Text>
-                  </TouchableOpacity>
-                </View>
 
                 <TouchableOpacity
                   style={styles.clientSelectBtn}
                   onPress={() => setItemPickerOpen(true)}
                 >
                   <Text style={styles.clientSelectText}>
-                    {itemName || (itemType === "service" ? "اختر الخدمة" : "اختر المنتج")}
+                    {itemName || "اختاري الخدمة"}
                   </Text>
                   <Ionicons name="chevron-forward" size={20} color="#666" />
                 </TouchableOpacity>
@@ -1545,7 +2279,7 @@ function AddSaleModal({
                     onValueChange={(value) => setPaymentMethod(value as PaymentMethod)}
                     style={styles.picker}
                   >
-                    <Picker.Item label="نقدي" value="cash" />
+                    <Picker.Item label={OFF_APP_PAYMENT_LABEL_AR} value="cash" />
                     <Picker.Item label="بطاقة" value="card" />
                     <Picker.Item label="تحويل" value="transfer" />
                     <Picker.Item label="أخرى" value="other" />
@@ -1560,7 +2294,7 @@ function AddSaleModal({
                   style={[styles.input, styles.textArea]}
                   value={notes}
                   onChangeText={setNotes}
-                  placeholder="أضف ملاحظات..."
+                  placeholder="أضيفي ملاحظات..."
                   multiline
                   numberOfLines={3}
                   textAlign="right"
@@ -1670,7 +2404,7 @@ function AddSaleModal({
                   >
                     <Text style={styles.clientOptionName}>{emp.name}</Text>
                     {employeeId === emp.id && (
-                      <Ionicons name="checkmark-circle" size={20} color={ACCENT} />
+                      <Ionicons name="checkmark-circle" size={20} color={NEUTRAL_ICON} />
                     )}
                   </Pressable>
                 ))}
@@ -1693,9 +2427,7 @@ function AddSaleModal({
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {itemType === "service" ? "اختيار الخدمة" : "اختيار المنتج"}
-              </Text>
+              <Text style={styles.modalTitle}>اختيار الخدمة</Text>
               <TouchableOpacity
                 onPress={() => {
                   setItemPickerOpen(false);
@@ -1709,163 +2441,81 @@ function AddSaleModal({
             <View style={styles.modalBody}>
               <TextInput
                 style={styles.searchInput}
-                placeholder={itemType === "service" ? "ابحث عن خدمة أو أدخل اسم جديد" : "ابحث عن منتج أو أدخل اسم جديد"}
+                placeholder="ابحث عن خدمة أو أدخلي اسم جديد"
                 value={itemSearch}
                 onChangeText={(text) => setItemSearch(normalizeArabicDigits(text))}
                 textAlign="right"
               />
-              
-              {itemType === "service" ? (
-                <>
-                  {(() => {
-                    const filtered = serviceNames.filter(
-                      (s) => !itemSearch || s.toLowerCase().includes(itemSearch.toLowerCase())
-                    );
-                    console.log("Services count:", serviceNames.length, "Filtered:", filtered.length, "Search:", itemSearch);
-                    
-                    if (filtered.length === 0 && itemSearch) {
-                      return (
-                        <View style={{ padding: 20, alignItems: "center" }}>
-                          <Text style={styles.emptyText}>لا توجد نتائج</Text>
-                          <Pressable
-                            onPress={() => {
-                              setItemName(itemSearch);
-                              setItemPickerOpen(false);
-                              setItemSearch("");
-                            }}
-                            style={[styles.clientOption, styles.newItemOption, { marginTop: 12 }]}
-                          >
-                            <Ionicons name="add-circle-outline" size={20} color={ACCENT} />
-                            <Text style={styles.clientOptionName}>إضافة "{itemSearch}" كخدمة جديدة</Text>
-                          </Pressable>
-                        </View>
-                      );
-                    }
-                    
-                    return (
-                      <ScrollView 
-                        style={{ maxHeight: 400 }} 
-                        showsVerticalScrollIndicator={true} 
-                        nestedScrollEnabled={true}
-                        contentContainerStyle={{ paddingBottom: 20 }}
+
+              {(() => {
+                const filtered = serviceNames.filter(
+                  (s) => !itemSearch || s.toLowerCase().includes(itemSearch.toLowerCase())
+                );
+
+                if (filtered.length === 0 && itemSearch) {
+                  return (
+                    <View style={{ padding: 20, alignItems: "center" }}>
+                      <Text style={styles.emptyText}>لا توجد نتائج</Text>
+                      <Pressable
+                        onPress={() => {
+                          setItemName(itemSearch);
+                          setItemPickerOpen(false);
+                          setItemSearch("");
+                        }}
+                        style={[styles.clientOption, styles.newItemOption, { marginTop: 12 }]}
                       >
-                        {filtered.map((service) => (
-                          <Pressable
-                            key={service}
-                            onPress={() => {
-                              console.log("Selected service:", service);
-                              setItemName(service);
-                              setItemPickerOpen(false);
-                              setItemSearch("");
-                            }}
-                            style={styles.clientOption}
-                          >
-                            <Text style={styles.clientOptionName}>{service}</Text>
-                          </Pressable>
-                        ))}
-                        {itemSearch && 
-                         !filtered.some((s) => s.toLowerCase() === itemSearch.toLowerCase()) && (
-                          <Pressable
-                            onPress={() => {
-                              setItemName(itemSearch);
-                              setItemPickerOpen(false);
-                              setItemSearch("");
-                            }}
-                            style={[styles.clientOption, styles.newItemOption, { marginTop: 8 }]}
-                          >
-                            <Ionicons name="add-circle-outline" size={20} color={ACCENT} />
-                            <Text style={styles.clientOptionName}>إضافة "{itemSearch}" كخدمة جديدة</Text>
-                          </Pressable>
-                        )}
-                      </ScrollView>
-                    );
-                  })()}
-                </>
-              ) : (
-                <>
-                  {(() => {
-                    const filtered = products.filter(
-                      (p) => !itemSearch || p.name.toLowerCase().includes(itemSearch.toLowerCase())
-                    );
-                    console.log("Products count:", products.length, "Filtered:", filtered.length, "Search:", itemSearch);
-                    
-                    if (products.length === 0) {
-                      return (
-                        <View style={{ padding: 20, alignItems: "center" }}>
-                          <Text style={styles.emptyText}>لا توجد منتجات متاحة</Text>
-                        </View>
-                      );
-                    }
-                    
-                    if (filtered.length === 0 && itemSearch) {
-                      return (
-                        <View style={{ padding: 20, alignItems: "center" }}>
-                          <Text style={styles.emptyText}>لا توجد نتائج</Text>
-                          <Pressable
-                            onPress={() => {
-                              setItemName(itemSearch);
-                              setItemPickerOpen(false);
-                              setItemSearch("");
-                            }}
-                            style={[styles.clientOption, styles.newItemOption, { marginTop: 12 }]}
-                          >
-                            <Ionicons name="add-circle-outline" size={20} color={ACCENT} />
-                            <Text style={styles.clientOptionName}>إضافة "{itemSearch}" كمنتج جديد</Text>
-                          </Pressable>
-                        </View>
-                      );
-                    }
-                    
-                    return (
-                      <ScrollView 
-                        style={{ maxHeight: 400 }} 
-                        showsVerticalScrollIndicator={true} 
-                        nestedScrollEnabled={true}
-                        contentContainerStyle={{ paddingBottom: 20 }}
+                        <Ionicons name="add-circle-outline" size={20} color={NEUTRAL_ICON} />
+                        <Text style={styles.clientOptionName}>إضافة "{itemSearch}" كخدمة جديدة</Text>
+                      </Pressable>
+                    </View>
+                  );
+                }
+
+                if (filtered.length === 0) {
+                  return (
+                    <View style={{ padding: 20, alignItems: "center" }}>
+                      <Text style={styles.emptyText}>لا توجد خدمات مسجّلة</Text>
+                    </View>
+                  );
+                }
+
+                return (
+                  <ScrollView
+                    style={{ maxHeight: 400 }}
+                    showsVerticalScrollIndicator={true}
+                    nestedScrollEnabled={true}
+                    contentContainerStyle={{ paddingBottom: 20 }}
+                  >
+                    {filtered.map((service) => (
+                      <Pressable
+                        key={service}
+                        onPress={() => {
+                          setItemName(service);
+                          setItemPickerOpen(false);
+                          setItemSearch("");
+                        }}
+                        style={styles.clientOption}
                       >
-                        {filtered.map((product) => (
-                          <Pressable
-                            key={product.id}
-                            onPress={() => {
-                              console.log("Selected product:", product.name);
-                              setItemName(product.name);
-                              if (product.salePrice) {
-                                setItemPrice(product.salePrice.toString());
-                              }
-                              setItemPickerOpen(false);
-                              setItemSearch("");
-                            }}
-                            style={styles.clientOption}
-                          >
-                            <View style={{ flex: 1 }}>
-                              <Text style={styles.clientOptionName}>{product.name}</Text>
-                              {product.salePrice && (
-                                <Text style={styles.clientOptionPhone}>
-                                  السعر: {formatCurrency(product.salePrice)}
-                                </Text>
-                              )}
-                            </View>
-                          </Pressable>
-                        ))}
-                        {itemSearch && 
-                         !filtered.some((p) => p.name.toLowerCase() === itemSearch.toLowerCase()) && (
-                          <Pressable
-                            onPress={() => {
-                              setItemName(itemSearch);
-                              setItemPickerOpen(false);
-                              setItemSearch("");
-                            }}
-                            style={[styles.clientOption, styles.newItemOption, { marginTop: 8 }]}
-                          >
-                            <Ionicons name="add-circle-outline" size={20} color={ACCENT} />
-                            <Text style={styles.clientOptionName}>إضافة "{itemSearch}" كمنتج جديد</Text>
-                          </Pressable>
-                        )}
-                      </ScrollView>
-                    );
-                  })()}
-                </>
-              )}
+                        <Text style={styles.clientOptionName}>{service}</Text>
+                      </Pressable>
+                    ))}
+                    {itemSearch &&
+                      !filtered.some((s) => s.toLowerCase() === itemSearch.toLowerCase()) && (
+                        <Pressable
+                          onPress={() => {
+                            setItemName(itemSearch);
+                            setItemPickerOpen(false);
+                            setItemSearch("");
+                          }}
+                          style={[styles.clientOption, styles.newItemOption, { marginTop: 8 }]}
+                        >
+                          <Ionicons name="add-circle-outline" size={20} color={NEUTRAL_ICON} />
+                          <Text style={styles.clientOptionName}>إضافة "{itemSearch}" كخدمة جديدة</Text>
+                        </Pressable>
+                      )}
+                  </ScrollView>
+                );
+              })()}
             </View>
           </View>
         </View>
@@ -1875,57 +2525,113 @@ function AddSaleModal({
 }
 
 const styles = StyleSheet.create({
+  calendarPickerOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 16,
+  },
+  calendarModalContent: {
+    width: "100%",
+    backgroundColor: "#fff",
+    borderRadius: 16,
+    padding: 16,
+    maxWidth: 400,
+    overflow: "hidden",
+    alignSelf: "center",
+  },
+  calendarLtrWrap: {
+    width: "100%",
+    alignItems: "stretch",
+    overflow: "hidden",
+  },
+  calendarWidget: {
+    width: "100%",
+    alignSelf: "center",
+  },
+  calendarModalTitleRow: {
+    width: "100%",
+    direction: "ltr",
+    alignItems: "flex-end",
+    marginBottom: 16,
+  },
+  calendarModalTitle: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 18,
+    color: "#333",
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  calendarModalActions: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    marginTop: 16,
+    gap: 12,
+  },
+  calendarBtnCancel: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    backgroundColor: "#f5f5f5",
+    alignItems: "center",
+  },
+  calendarBtnCancelText: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    color: "#666",
+  },
+  calendarBtnConfirm: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    backgroundColor: ACCENT,
+    alignItems: "center",
+  },
+  calendarBtnConfirmText: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    color: "#fff",
+  },
   container: {
     flex: 1,
-    backgroundColor: "#ffffff",
+    backgroundColor: SALES_SCREEN_BG,
   },
   loadingContainer: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#ffffff",
-  },
-  header: {
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-    backgroundColor: "#ffffff",
-  },
-  title: {
-    fontFamily: "NotoNaskhArabic_700Bold",
-    fontSize: 22,
-    color: "#241b49",
+    backgroundColor: SALES_SCREEN_BG,
   },
   content: {
     padding: 16,
-    paddingBottom: 32,
+  },
+  contentLoadingBox: {
+    minHeight: 220,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 48,
   },
   filterContainer: {
     flexDirection: "row",
+    alignItems: "center",
     gap: 8,
     marginBottom: 20,
   },
-  filterBtn: {
-    flex: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+  filterCalendarBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     backgroundColor: "#fff",
     alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
   },
-  filterBtnActive: {
-    backgroundColor: ACCENT,
-    borderColor: ACCENT,
-  },
-  filterBtnText: {
-    fontFamily: "NotoNaskhArabic_500Medium",
-    fontSize: 14,
-    color: "#666",
-  },
-  filterBtnTextActive: {
-    color: "#fff",
-    fontFamily: "NotoNaskhArabic_600SemiBold",
+  filterCalendarBtnActive: {
+    backgroundColor: "rgba(152, 132, 180, 0.15)",
   },
   summaryPanel: {
     flexDirection: "row",
@@ -1966,7 +2672,7 @@ const styles = StyleSheet.create({
   summaryCardValueHighlight: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 17,
-    color: ACCENT,
+    color: DS.textPrimary,
     textAlign: "center",
   },
   chartCard: {
@@ -1981,7 +2687,7 @@ const styles = StyleSheet.create({
   chartTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
-    color: "#1f153b",
+    color: "#333333",
     marginBottom: 16,
   },
   chartContainer: {
@@ -1994,11 +2700,20 @@ const styles = StyleSheet.create({
   salesListContainer: {
     marginTop: 8,
   },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+    marginBottom: 16,
+  },
   sectionTitle: {
+    flex: 1,
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
-    color: "#1f153b",
-    marginBottom: 16,
+    color: "#333333",
+    textAlign: "right",
+    writingDirection: "rtl",
   },
   emptyContainer: {
     alignItems: "center",
@@ -2019,52 +2734,77 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 16,
     marginBottom: 12,
-    borderWidth: 1,
-    borderColor: SALES_CARD_BORDER,
     ...SALES_CARD_SHADOW,
   },
   saleCardHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "flex-start",
+    gap: 12,
     marginBottom: 10,
   },
-  saleCardHeaderLeft: {
+  saleCardHeaderMain: {
     flex: 1,
+    minWidth: 0,
+    gap: 4,
+    direction: "ltr",
+    alignItems: "flex-end",
+    alignSelf: "stretch",
+  },
+  saleClientRow: {
+    maxWidth: "100%",
+    alignSelf: "stretch",
+    justifyContent: "flex-start",
   },
   saleClientName: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
-    color: "#1f153b",
-    marginBottom: 4,
+    color: "#333333",
+    textAlign: "right",
+    writingDirection: "rtl",
   },
   saleDate: {
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 13,
     color: "#666",
+    textAlign: "right",
+    writingDirection: "rtl",
+    width: "100%",
   },
-  saleCardHeaderRight: {
-    alignItems: "flex-end",
-    minWidth: 108,
+  saleAmountWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    direction: "ltr",
+    alignSelf: "flex-start",
+    flexShrink: 0,
+  },
+  saleAmountPaidIcon: {
+    marginTop: -3,
+  },
+  saleAmountRow: {
+    alignSelf: "flex-start",
+    flexShrink: 0,
   },
   saleAmount: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
-    color: ACCENT,
-    textAlign: "left",
+    color: DS.textPrimary,
   },
   outstandingAmount: {
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 12,
     color: DS.textSecondary,
     marginTop: 4,
-    textAlign: "left",
+    textAlign: "right",
   },
   statusRow: {
     flexDirection: "row",
     flexWrap: "wrap",
+    justifyContent: "flex-start",
     gap: 8,
     marginBottom: 12,
+    alignSelf: "stretch",
   },
   statusPill: {
     flexGrow: 1,
@@ -2075,12 +2815,28 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     backgroundColor: CHIP_IDLE_BG,
     borderColor: CHIP_IDLE_BORDER,
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 36,
+  },
+  statusPillFull: {
+    flexBasis: "100%",
+  },
+  statusPillInner: {
+    width: "100%",
+    alignItems: "center",
+    justifyContent: "center",
   },
   statusPillText: {
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 12,
-    textAlign: "right",
     lineHeight: 17,
+    alignSelf: "center",
+    maxWidth: "100%",
+  },
+  statusPillTextCentered: {
+    textAlign: "center",
+    writingDirection: "rtl",
   },
   statusPillNeutral: {
     backgroundColor: CHIP_IDLE_BG,
@@ -2090,25 +2846,25 @@ const styles = StyleSheet.create({
     color: DS.textSecondary,
   },
   statusPillDone: {
-    backgroundColor: SUBTLE_FILL,
-    borderColor: SUBTLE_BORDER,
+    backgroundColor: "#e8f5e9",
+    borderColor: "#c8e6c9",
   },
   statusPillTextDone: {
-    color: ACCENT,
+    color: "#2e7d32",
   },
   statusPillPending: {
     backgroundColor: CHIP_IDLE_BG,
     borderColor: CHIP_IDLE_BORDER,
   },
   statusPillTextPending: {
-    color: "#463a8d",
+    color: "#e65100",
   },
   statusPillAttention: {
     backgroundColor: CHIP_IDLE_BG,
     borderColor: CHIP_IDLE_BORDER,
   },
   statusPillTextAttention: {
-    color: "#1f153b",
+    color: "#333333",
     fontFamily: "NotoNaskhArabic_600SemiBold",
   },
   collapsibleDetails: {
@@ -2118,23 +2874,36 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    backgroundColor: SUBTLE_FILL,
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    backgroundColor: "#fff",
     borderWidth: 1,
-    borderColor: SUBTLE_BORDER,
-    marginBottom: 8,
+    borderColor: SALES_CARD_BORDER,
+    marginBottom: 10,
+    ...SALES_CARD_SHADOW,
+  },
+  detailsToggleContent: {
+    flex: 1,
+    direction: "ltr",
+    alignItems: "flex-end",
+    alignSelf: "stretch",
   },
   detailsToggleText: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
     color: DS.textPrimary,
+    textAlign: "right",
+    writingDirection: "rtl",
+    width: "100%",
   },
   bookingLink: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: 8,
     paddingVertical: 8,
     paddingHorizontal: 12,
     backgroundColor: SUBTLE_FILL,
@@ -2146,14 +2915,17 @@ const styles = StyleSheet.create({
   bookingLinkText: {
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 13,
-    color: ACCENT,
-    flex: 1,
+    color: DS.textPrimary,
+    flexShrink: 1,
+    flexWrap: "wrap",
   },
   statusBadge: {
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: CHIP_IDLE_BG,
+    borderWidth: 1,
+    borderColor: CHIP_IDLE_BORDER,
   },
   statusBadgePaid: {
     backgroundColor: "#e8f4ff",
@@ -2163,7 +2935,7 @@ const styles = StyleSheet.create({
   statusText: {
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 12,
-    color: "#5a43b8",
+    color: NEUTRAL_ICON,
   },
   statusTextPaid: {
     color: "#2e7d32",
@@ -2204,9 +2976,9 @@ const styles = StyleSheet.create({
     borderColor: "#ffcc80",
   },
   pricingRollupBadgeNeutral: {
-    backgroundColor: "rgba(152, 132, 180, 0.12)",
+    backgroundColor: "#f5f5f5",
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.35)",
+    borderColor: "#f5f5f5",
   },
   pricingRollupTextOk: {
     color: "#1b5e20",
@@ -2220,7 +2992,7 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 10,
     padding: 10,
-    backgroundColor: "#f7f5fb",
+    backgroundColor: "#fafafa",
     borderRadius: 8,
     borderWidth: 1,
     borderColor: SALES_CARD_BORDER,
@@ -2239,9 +3011,11 @@ const styles = StyleSheet.create({
     color: DS.textTertiary,
     marginTop: 3,
     textAlign: "right",
+    writingDirection: "rtl",
+    width: "100%",
   },
   saleItemStatusHintAttention: {
-    color: "#7a7091",
+    color: "#e65100",
     fontFamily: "NotoNaskhArabic_500Medium",
   },
   linePricingChipRow: {
@@ -2295,17 +3069,43 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#f0f0f0",
   },
-  saleItem: {
+  saleItemsEmbedded: {
+    gap: 0,
+    alignSelf: "stretch",
+    width: "100%",
+  },
+  saleItemRow: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "flex-start",
-    marginBottom: 8,
+    justifyContent: "space-between",
+    direction: "ltr",
+    alignSelf: "stretch",
+    gap: 12,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#ececec",
+  },
+  saleItemRowLast: {
+    borderBottomWidth: 0,
+    paddingBottom: 0,
+  },
+  saleItemPriceAmount: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    fontSize: 14,
+    color: DS.textPrimary,
+  },
+  saleItemPriceRow: {
+    alignSelf: "flex-start",
+    flexShrink: 0,
   },
   saleItemTextCol: {
     flex: 1,
-    marginLeft: 8,
+    direction: "ltr",
+    alignItems: "flex-end",
+    alignSelf: "stretch",
+    gap: 2,
   },
   saleItemMeta: {
     fontFamily: "NotoNaskhArabic_400Regular",
@@ -2313,12 +3113,16 @@ const styles = StyleSheet.create({
     color: "#888",
     marginTop: 2,
     textAlign: "right",
+    writingDirection: "rtl",
+    width: "100%",
   },
   saleItemName: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
     color: "#333",
-    flex: 1,
+    textAlign: "right",
+    writingDirection: "rtl",
+    width: "100%",
   },
   saleItemPrice: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -2326,18 +3130,317 @@ const styles = StyleSheet.create({
     color: "#666",
     marginRight: 8,
   },
+  orderDetailsRoot: {
+    gap: 10,
+    marginTop: 4,
+    alignSelf: "stretch",
+  },
+  orderDetailCard: {
+    backgroundColor: "#fff",
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: SALES_CARD_BORDER,
+    alignSelf: "stretch",
+    ...SALES_CARD_SHADOW,
+  },
+  orderDetailSectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    alignSelf: "stretch",
+    gap: 8,
+    marginBottom: 8,
+  },
+  orderDetailSectionTitle: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 15,
+    color: DS.textPrimary,
+    textAlign: "right",
+  },
+  orderDetailRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    alignSelf: "stretch",
+    gap: 12,
+    paddingVertical: 11,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#ececec",
+  },
+  orderDetailRowLast: {
+    borderBottomWidth: 0,
+    paddingBottom: 0,
+  },
+  orderDetailLabel: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 13,
+    color: DS.textSecondary,
+    textAlign: "right",
+    flexShrink: 0,
+  },
+  orderDetailValue: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    fontSize: 14,
+    color: DS.textPrimary,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  orderDetailValueWrap: {
+    flexShrink: 1,
+    alignItems: "flex-end",
+    alignSelf: "flex-start",
+  },
+  orderDetailValueHighlight: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 15,
+  },
+  orderDetailValueDanger: {
+    color: "#c62828",
+  },
+  orderDetailValueSuccess: {
+    color: "#2e7d32",
+  },
+  orderDetailValueMuted: {
+    color: DS.textSecondary,
+  },
+  orderDetailSubsection: {
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#ececec",
+    alignSelf: "stretch",
+    width: "100%",
+  },
+  orderDetailSubsectionTitleWrap: {
+    width: "100%",
+    direction: "ltr",
+    alignItems: "flex-end",
+    alignSelf: "stretch",
+    marginBottom: 6,
+  },
+  orderDetailSubsectionTitle: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    fontSize: 12,
+    color: DS.textSecondary,
+    textAlign: "right",
+    writingDirection: "rtl",
+    width: "100%",
+    letterSpacing: 0.2,
+  },
+  orderFinancialBar: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    backgroundColor: "#fafafa",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#f0f0f0",
+    marginBottom: 4,
+    overflow: "hidden",
+  },
+  orderFinancialMetric: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    gap: 4,
+  },
+  orderFinancialDivider: {
+    width: StyleSheet.hairlineWidth,
+    backgroundColor: "#e8e8e8",
+    marginVertical: 10,
+  },
+  orderFinancialLabel: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 11,
+    color: DS.textSecondary,
+    textAlign: "center",
+    alignSelf: "stretch",
+  },
+  orderFinancialAmount: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 15,
+    color: DS.textPrimary,
+    textAlign: "center",
+  },
+  orderFinancialAmountRow: {
+    alignSelf: "center",
+    justifyContent: "center",
+  },
+  orderDetailNotice: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "flex-start",
+    gap: 8,
+    padding: 12,
+    backgroundColor: "#fafafa",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: SALES_CARD_BORDER,
+    alignSelf: "stretch",
+  },
+  orderDetailNoticeText: {
+    flex: 1,
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 12,
+    color: DS.textSecondary,
+    textAlign: "right",
+    lineHeight: 18,
+  },
+  orderBookingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    direction: "ltr",
+    gap: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    backgroundColor: "#fafafa",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: SALES_CARD_BORDER,
+    alignSelf: "stretch",
+  },
+  orderBookingTextCol: {
+    flex: 1,
+    gap: 2,
+    direction: "ltr",
+    alignItems: "flex-end",
+    alignSelf: "stretch",
+  },
+  orderBookingLabel: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 11,
+    color: DS.textSecondary,
+    textAlign: "right",
+    writingDirection: "rtl",
+    width: "100%",
+  },
+  orderBookingValue: {
+    fontFamily: "NotoNaskhArabic_500Medium",
+    fontSize: 12,
+    color: DS.textPrimary,
+    textAlign: "right",
+    writingDirection: "ltr",
+    width: "100%",
+  },
+  ledgerCardCompact: {
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    backgroundColor: "#fafafa",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#f0f0f0",
+    marginBottom: 8,
+    alignItems: "stretch",
+  },
+  ledgerCardCompactOk: {
+    backgroundColor: "#f1f8f1",
+    borderColor: "#c8e6c9",
+  },
+  ledgerCardCompactPending: {
+    backgroundColor: "#FFF8E6",
+    borderColor: "#F0E0B0",
+  },
+  ledgerCardCompactSettlement: {
+    backgroundColor: "#F3F0F8",
+    borderColor: "#E0D8EC",
+  },
+  ledgerCardCompactTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    direction: "ltr",
+    gap: 12,
+    alignSelf: "stretch",
+  },
+  ledgerCardCompactTitle: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    fontSize: 13,
+    color: DS.textPrimary,
+    flex: 1,
+    textAlign: "right",
+    writingDirection: "rtl",
+  },
+  ledgerAmountRow: {
+    alignSelf: "flex-start",
+  },
+  ledgerCardCompactAmount: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 14,
+    color: DS.textPrimary,
+  },
+  ledgerCardCompactMetaWrap: {
+    alignSelf: "stretch",
+    direction: "ltr",
+    alignItems: "flex-end",
+    marginTop: 4,
+  },
+  ledgerCardCompactMeta: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 11,
+    color: DS.textSecondary,
+    textAlign: "right",
+    writingDirection: "rtl",
+    width: "100%",
+  },
+  ledgerCardCompactMetaOk: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 11,
+    color: "#2e7d32",
+    textAlign: "right",
+    marginTop: 4,
+  },
+  ledgerEmptyRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    gap: 8,
+    paddingVertical: 14,
+    alignSelf: "stretch",
+  },
+  ledgerEmptyCompact: {
+    fontFamily: "NotoNaskhArabic_400Regular",
+    fontSize: 13,
+    color: "#aaa",
+    textAlign: "right",
+  },
+  cashConfirmCard: {
+    gap: 12,
+  },
+  cashConfirmHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    direction: "ltr",
+    gap: 12,
+    alignSelf: "stretch",
+  },
+  cashConfirmHeaderText: {
+    flex: 1,
+    direction: "ltr",
+    alignItems: "flex-end",
+    alignSelf: "stretch",
+  },
+  cashConfirmAmount: {
+    fontFamily: "NotoNaskhArabic_700Bold",
+    fontSize: 16,
+    color: DS.textPrimary,
+    flexShrink: 0,
+  },
   legacyOrderBanner: {
     marginBottom: 10,
     padding: 10,
-    backgroundColor: "rgba(152, 132, 180, 0.12)",
+    backgroundColor: "#f5f5f5",
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.35)",
+    borderColor: "#f5f5f5",
   },
   legacyOrderBannerText: {
     fontFamily: "NotoNaskhArabic_400Regular",
     fontSize: 12,
-    color: "#5c4d78",
+    color: NEUTRAL_ICON,
     textAlign: "right",
     lineHeight: 18,
   },
@@ -2345,18 +3448,18 @@ const styles = StyleSheet.create({
     marginTop: 4,
     marginBottom: 8,
     padding: 12,
-    backgroundColor: "#f7f5fb",
+    backgroundColor: "#fafafa",
     borderRadius: 12,
     borderWidth: 1,
     borderColor: SALES_CARD_BORDER,
   },
   orderSummaryAccent: {
-    color: ACCENT,
+    color: "#c62828",
   },
   orderSummaryTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 16,
-    color: "#1f153b",
+    color: "#333333",
     marginBottom: 12,
   },
   orderSummaryRow: {
@@ -2375,24 +3478,24 @@ const styles = StyleSheet.create({
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
     color: "#333",
-    textAlign: "left",
+    textAlign: "right",
   },
   orderSummaryTotal: {
     marginTop: 8,
     paddingTop: 8,
     borderTopWidth: 1,
-    borderTopColor: "rgba(152, 132, 180, 0.3)",
+    borderTopColor: NEUTRAL_BORDER,
     marginBottom: 4,
   },
   orderSummaryTotalLabel: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 16,
-    color: "#1f153b",
+    color: "#333333",
   },
   orderSummaryTotalValue: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
-    color: ACCENT,
+    color: DS.textPrimary,
   },
   orderSummaryOutstanding: {
     marginTop: 8,
@@ -2417,43 +3520,40 @@ const styles = StyleSheet.create({
   orderPaymentSubtitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 14,
-    color: "#1f153b",
+    color: "#333333",
     marginTop: 12,
     marginBottom: 8,
     textAlign: "right",
   },
   orderPaymentOutstandingValue: {
-    color: ACCENT,
+    color: "#c62828",
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
   },
   cashConfirmSection: {
-    marginTop: 14,
-    padding: 12,
-    backgroundColor: "#fff",
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: SALES_CARD_BORDER,
+    marginTop: 0,
+    padding: 0,
+    backgroundColor: "transparent",
+    borderRadius: 0,
+    borderWidth: 0,
+    borderColor: "transparent",
   },
   cashConfirmTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 14,
     color: DS.textPrimary,
     textAlign: "right",
-    marginBottom: 6,
-  },
-  cashConfirmAmount: {
-    fontFamily: "NotoNaskhArabic_500Medium",
-    fontSize: 13,
-    color: "#333",
-    textAlign: "right",
-    marginBottom: 10,
+    writingDirection: "rtl",
+    width: "100%",
   },
   cashConfirmButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
     backgroundColor: ACCENT,
     paddingVertical: 12,
     borderRadius: 10,
-    alignItems: "center",
   },
   cashConfirmButtonDisabled: {
     opacity: 0.7,
@@ -2477,11 +3577,11 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.25)",
+    borderColor: "#f5f5f5",
   },
   ledgerCardCashDone: {
-    borderColor: SUBTLE_BORDER,
-    backgroundColor: SUBTLE_FILL,
+    borderColor: "#c8e6c9",
+    backgroundColor: "#e8f5e9",
   },
   ledgerCardTop: {
     flexDirection: "row",
@@ -2492,14 +3592,14 @@ const styles = StyleSheet.create({
   ledgerCardTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 14,
-    color: "#1f153b",
+    color: "#333333",
     flex: 1,
     textAlign: "right",
   },
   ledgerCardAmount: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 15,
-    color: ACCENT,
+    color: DS.textPrimary,
   },
   ledgerCardMeta: {
     fontFamily: "NotoNaskhArabic_400Regular",
@@ -2515,12 +3615,63 @@ const styles = StyleSheet.create({
     textAlign: "right",
     marginBottom: 8,
   },
-  cashConfirmHint: {
+  settlementButton: {
+    marginTop: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#fff",
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderColor: SALES_CARD_BORDER,
+    ...SALES_CARD_SHADOW,
+  },
+  settlementButtonDisabled: {
+    backgroundColor: "#e8e8ec",
+    borderWidth: 0,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 2,
+    elevation: 0,
+  },
+  settlementButtonText: {
+    fontFamily: "NotoNaskhArabic_600SemiBold",
+    fontSize: 14,
+    color: DS.textPrimary,
+  },
+  settlementButtonTextDisabled: {
+    color: "#9a9a9f",
+  },
+  settlementDisabledHint: {
+    marginTop: 6,
     fontFamily: "NotoNaskhArabic_400Regular",
     fontSize: 12,
-    color: "#555",
+    color: DS.textSecondary,
     textAlign: "right",
-    marginTop: 4,
+    lineHeight: 18,
+    alignSelf: "stretch",
+  },
+  settlementStatusBanner: {
+    marginTop: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    gap: 6,
+    backgroundColor: "#FFF8E6",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  settlementStatusBannerText: {
+    flex: 1,
+    fontFamily: "NotoNaskhArabic_500Medium",
+    fontSize: 12,
+    color: "#7A5200",
+    textAlign: "right",
     lineHeight: 17,
   },
   saleFooter: {
@@ -2529,7 +3680,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#f0f0f0",
   },
   saleFooterLeft: {
     flexDirection: "row",
@@ -2548,22 +3699,23 @@ const styles = StyleSheet.create({
     color: "#666",
     textAlign: "right",
   },
-  headerRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
+  toolbarIconBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "#fff",
+    justifyContent: "center",
     alignItems: "center",
+    flexShrink: 0,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
   },
-  headerActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  logBtn: {
-    padding: 8,
-    borderRadius: 8,
-    backgroundColor: SUBTLE_FILL,
-    borderWidth: 1,
-    borderColor: SUBTLE_BORDER,
+  toolbarIconBtnPressed: {
+    opacity: 0.88,
+    backgroundColor: "rgba(152, 132, 180, 0.15)",
   },
   addBtn: {
     flexDirection: "row",
@@ -2585,7 +3737,7 @@ const styles = StyleSheet.create({
     padding: 16,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: "#f0eff7",
+    borderColor: SALES_CARD_BORDER,
     shadowColor: "#000",
     shadowOpacity: 0.05,
     shadowOffset: { width: 0, height: 2 },
@@ -2604,7 +3756,7 @@ const styles = StyleSheet.create({
   logCardClient: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 16,
-    color: "#1f153b",
+    color: "#333333",
     marginBottom: 4,
     textAlign: "right",
   },
@@ -2621,7 +3773,7 @@ const styles = StyleSheet.create({
   logCardAmount: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
-    color: ACCENT,
+    color: DS.textPrimary,
     marginBottom: 6,
     textAlign: "right",
   },
@@ -2629,7 +3781,7 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#f0f0f0",
   },
   logCardItem: {
     marginBottom: 8,
@@ -2669,7 +3821,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#f0f0f0",
   },
   modalOverlay: {
     flex: 1,
@@ -2689,12 +3841,12 @@ const styles = StyleSheet.create({
     alignItems: "center",
     padding: 16,
     borderBottomWidth: 1,
-    borderBottomColor: "#f0eff7",
+    borderBottomColor: "#f0f0f0",
   },
   modalTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 20,
-    color: "#1f153b",
+    color: "#333333",
     textAlign: "right",
   },
   modalCloseBtn: {
@@ -2708,7 +3860,7 @@ const styles = StyleSheet.create({
     gap: 12,
     padding: 16,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#f0f0f0",
   },
   formSection: {
     marginBottom: 20,
@@ -2716,7 +3868,7 @@ const styles = StyleSheet.create({
   formLabel: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
-    color: "#1f153b",
+    color: "#333333",
     marginBottom: 8,
     textAlign: "right",
   },
@@ -2725,10 +3877,10 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     padding: 14,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
   },
   clientSelectText: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -2737,10 +3889,10 @@ const styles = StyleSheet.create({
     textAlign: "right",
   },
   pickerContainer: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
     overflow: "hidden",
   },
   picker: {
@@ -2757,12 +3909,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
     backgroundColor: "#fff",
     alignItems: "center",
   },
   itemTypeBtnActive: {
-    backgroundColor: ACCENT,
+    backgroundColor: NEUTRAL_BG,
     borderColor: ACCENT,
   },
   itemTypeBtnText: {
@@ -2771,14 +3923,14 @@ const styles = StyleSheet.create({
     color: "#666",
   },
   itemTypeBtnTextActive: {
-    color: "#fff",
+    color: DS.textPrimary,
     fontFamily: "NotoNaskhArabic_600SemiBold",
   },
   servicePickerContainer: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
     overflow: "hidden",
     marginBottom: 12,
   },
@@ -2801,11 +3953,11 @@ const styles = StyleSheet.create({
     textAlign: "right",
   },
   input: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     padding: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 14,
     color: "#333",
@@ -2832,10 +3984,10 @@ const styles = StyleSheet.create({
   itemsList: {
     marginTop: 12,
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
   },
   itemRow: {
     flexDirection: "row",
@@ -2843,7 +3995,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: "rgba(152, 132, 180, 0.5)",
+    borderBottomColor: NEUTRAL_BORDER,
   },
   itemRowLeft: {
     flex: 1,
@@ -2871,24 +4023,24 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingTop: 12,
     borderTopWidth: 2,
-    borderTopColor: ACCENT,
+    borderTopColor: NEUTRAL_BORDER,
   },
   totalLabel: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 16,
-    color: "#1f153b",
+    color: "#333333",
   },
   totalValue: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
-    color: ACCENT,
+    color: DS.textPrimary,
   },
   cancelBtn: {
     flex: 1,
     paddingVertical: 14,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
     backgroundColor: "#fff",
     alignItems: "center",
   },
@@ -2913,11 +4065,11 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   searchInput: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     padding: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 14,
     color: "#333",
@@ -2925,15 +4077,15 @@ const styles = StyleSheet.create({
   dateRangeContainer: {
     marginBottom: 16,
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
   },
   dateRangeLabel: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
-    color: "#1f153b",
+    color: "#333333",
     marginBottom: 8,
     textAlign: "right",
   },
@@ -2951,7 +4103,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
   },
   dateBtnText: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -2980,11 +4132,7 @@ const styles = StyleSheet.create({
     width: Platform.OS === "ios" ? "90%" : "85%",
     maxWidth: 400,
     overflow: "hidden",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 8,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   datePickerHeader: {
     flexDirection: "row",
@@ -2992,8 +4140,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     padding: 16,
     borderBottomWidth: 1,
-    borderBottomColor: "#f0eff7",
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    borderBottomColor: "#f0f0f0",
+    backgroundColor: NEUTRAL_BG,
   },
   datePickerHeaderLeft: {
     flexDirection: "row",
@@ -3003,7 +4151,7 @@ const styles = StyleSheet.create({
   datePickerTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
-    color: "#1f153b",
+    color: "#333333",
     textAlign: "right",
   },
   calendarToggle: {
@@ -3035,7 +4183,7 @@ const styles = StyleSheet.create({
     backgroundColor: ACCENT,
     alignItems: "center",
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#f0f0f0",
   },
   datePickerConfirmText: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
@@ -3056,7 +4204,7 @@ const styles = StyleSheet.create({
   },
   hijriDateDisplay: {
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     marginBottom: 12,
     minWidth: 200,
@@ -3065,14 +4213,14 @@ const styles = StyleSheet.create({
   hijriDateText: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 16,
-    color: ACCENT,
+    color: DS.textPrimary,
     textAlign: "center",
   },
   clientOption: {
     paddingVertical: 14,
     paddingHorizontal: 12,
     borderBottomWidth: 1,
-    borderBottomColor: "#f0eff7",
+    borderBottomColor: "#f0f0f0",
     backgroundColor: "#fff",
   },
   clientOptionName: {
@@ -3089,9 +4237,9 @@ const styles = StyleSheet.create({
     textAlign: "right",
   },
   selectedOption: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderWidth: 1,
-    borderColor: ACCENT,
+    borderColor: "#f5f5f5",
   },
   itemNameDisplay: {
     flexDirection: "row",
@@ -3099,10 +4247,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 8,
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: NEUTRAL_BG,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#f5f5f5",
   },
   itemNameText: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
@@ -3119,7 +4267,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 8,
     borderWidth: 1,
-    borderColor: ACCENT,
+    borderColor: "#f5f5f5",
     borderStyle: "dashed",
   },
 });

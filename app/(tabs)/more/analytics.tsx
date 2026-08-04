@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useTabScreenBottomPadding } from '../../../hooks/useTabScreenBottomPadding';
 import Toolbar from '../../../components/insights/Toolbar';
 import { DashboardFiltersProvider } from '../../../context/DashboardFiltersContext';
 import { TAB_KEYS } from '../../../components/insights/Tabs';
@@ -8,13 +9,14 @@ import TotalRevenueKpi from '../../../components/insights/kpis/TotalRevenueKpi';
 import { AppHeader } from '../../../components/ui';
 
 export default function AnalyticsScreen() {
+  const tabBottomPadding = useTabScreenBottomPadding();
   const [active, setActive] = useState<(typeof TAB_KEYS)[number]>('Overview');
 
   return (
     <DashboardFiltersProvider>
-      <SafeAreaView style={{ flex: 1, backgroundColor: '#FFFFFF' }} edges={['left', 'right']}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: '#f2f2f7' }} edges={['left', 'right']}>
         <AppHeader />
-        <ScrollView stickyHeaderIndices={[1]} contentContainerStyle={styles.scroller}>
+        <ScrollView stickyHeaderIndices={[1]} contentContainerStyle={[styles.scroller, { paddingBottom: tabBottomPadding }]}>
           {/* 0) Title (centered container) */}
           <View style={styles.max}>
             <Text style={styles.title}>لوحة مؤشرات الأعمال</Text>
@@ -38,7 +40,7 @@ export default function AnalyticsScreen() {
             <View style={styles.card}>
               <Text style={styles.cardTitle}>التبويب الحالي: {active === 'Overview' ? 'نظرة عامة' :
                 active === 'Providers' ? 'المزوّدون' :
-                active === 'Customers' ? 'العملاء' :
+                active === 'Customers' ? 'العميلات' :
                 active === 'Operations' ? 'العمليات' : 'السوق'}</Text>
               <Text style={styles.meta}>(ستظهر مؤشرات الأداء والرسوم البيانية هنا في المراحل القادمة)</Text>
             </View>
@@ -52,7 +54,7 @@ export default function AnalyticsScreen() {
 
 
 const styles = StyleSheet.create({
-  scroller: { paddingBottom: 40 },
+  scroller: {},
   // Center the inner column on wide screens, keep full width on small screens
   max: { width: '100%', maxWidth: 960, alignSelf: 'center' },
   // Full-width sticky bar with subtle bottom border
@@ -93,7 +95,7 @@ const styles = StyleSheet.create({
     fontSize: 16, 
     fontWeight: '600', 
     marginBottom: 6, 
-    color: '#111', 
+    color: '#333333', 
     textAlign: 'right', 
     fontFamily: 'NotoNaskhArabic_600SemiBold' 
   },

@@ -9,7 +9,7 @@ export default function KpiCard({
   dataSource,
 }: {
   title: string;
-  value: string;
+  value: string | React.ReactNode;
   deltaPct?: number | null; // e.g., +0.12 for +12%
   loading?: boolean;
   dataSource?: string; // e.g., "Mock" or "Aggregated"
@@ -21,7 +21,7 @@ export default function KpiCard({
         <ActivityIndicator />
       ) : (
         <>
-          <Text style={styles.value}>{value}</Text>
+          {typeof value === 'string' ? <Text style={styles.value}>{value}</Text> : value}
           {typeof deltaPct === 'number' && (
             <Text style={[styles.delta, deltaPct >= 0 ? styles.up : styles.down]}>
               {deltaPct >= 0 ? '▲' : '▼'} {Math.abs(deltaPct * 100).toFixed(1)}%
@@ -54,7 +54,7 @@ const styles = StyleSheet.create({
   value: { 
     fontSize: 22, 
     fontWeight: '700', 
-    color: '#111', 
+    color: '#333333', 
     textAlign: 'right', 
     marginTop: 6,
     fontFamily: 'NotoNaskhArabic_700Bold',

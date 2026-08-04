@@ -17,9 +17,15 @@ import { router } from "expo-router";
 import { providerFirebaseApi as providerApi } from "../../../lib/provider/firebase-provider-api";
 import type { ProviderProfile, ServiceWithDuration } from "../../../lib/provider/types";
 import { normalizeArabicDigits as normArDigits } from "../../../lib/arabicDigits";
-import { AppHeader } from "../../../components/ui";
+import { AppHeader, BackButton, SnapchatIcon } from "../../../components/ui";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { DesignSystem } from "../../../utils/designSystem";
+import { useTabScreenBottomPadding } from "../../../hooks/useTabScreenBottomPadding";
+import {
+  buildSocialMediaPayload,
+  extractSocialUsername,
+} from "../../../lib/socialMediaLinks";
+import { SAR_IN_PARENS } from "../../../lib/currency/sar";
 
 const ACCENT = DesignSystem.colors.primary;
 
@@ -45,6 +51,7 @@ const DAYS = [
 ];
 
 export default function SetupWizardScreen() {
+  const tabBottomPadding = useTabScreenBottomPadding();
   const [fontsLoaded] = useFonts({
     NotoNaskhArabic_400Regular,
     NotoNaskhArabic_500Medium,
@@ -110,9 +117,21 @@ export default function SetupWizardScreen() {
       setWorkingHours(profile.workingHours || {});
       setPriceMin(profile.priceRange?.min?.toString() || "");
       setPriceMax(profile.priceRange?.max?.toString() || "");
-      setInstagram(profile.socialMedia?.instagram || "");
-      setTiktok(profile.socialMedia?.tiktok || "");
-      setSnapchat(profile.socialMedia?.snapchat || "");
+      setInstagram(
+        extractSocialUsername(
+          'instagram',
+          profile.socialMedia?.instagram || profile.contact?.instagramUrl
+        )
+      );
+      setTiktok(
+        extractSocialUsername('tiktok', profile.socialMedia?.tiktok || profile.contact?.tiktokUrl)
+      );
+      setSnapchat(
+        extractSocialUsername(
+          'snapchat',
+          profile.socialMedia?.snapchat || profile.contact?.snapchatUrl
+        )
+      );
     } catch (error) {
       console.error("Error loading profile:", error);
     } finally {
@@ -163,6 +182,11 @@ export default function SetupWizardScreen() {
   const handleFinish = async () => {
     try {
       setSaving(true);
+      const socialPayload = buildSocialMediaPayload({
+        instagram,
+        tiktok,
+        snapchat,
+      });
       const updates: Partial<ProviderProfile> = {
         name: name.trim(),
         phone: phone.trim(),
@@ -180,11 +204,8 @@ export default function SetupWizardScreen() {
           min: priceMin ? parseInt(normalizeArabicDigits(priceMin), 10) : null,
           max: priceMax ? parseInt(normalizeArabicDigits(priceMax), 10) : null,
         } : undefined,
-        socialMedia: (instagram || tiktok || snapchat) ? {
-          instagram: instagram.trim() || null,
-          tiktok: tiktok.trim() || null,
-          snapchat: snapchat.trim() || null,
-        } : undefined,
+        socialMedia: socialPayload.socialMedia,
+        contact: socialPayload.contact,
       };
 
       await providerApi.updateProfile(updates);
@@ -263,9 +284,7 @@ export default function SetupWizardScreen() {
     <SafeAreaView style={styles.container} edges={['left', 'right']}>
       <AppHeader />
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backBtn}>
-          <Ionicons name="arrow-forward" size={22} color="#333" />
-        </Pressable>
+        <BackButton onPress={() => router.back()} />
         <Text style={styles.headerTitle}>إعداد الملف الشخصي</Text>
         <View style={{ flex: 1 }} />
       </View>
@@ -280,7 +299,7 @@ export default function SetupWizardScreen() {
         </Text>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: tabBottomPadding }]}>
         <Text style={styles.stepTitle}>{stepTitles[currentStep - 1]}</Text>
 
         {/* Step 1: Basic Info */}
@@ -433,7 +452,7 @@ export default function SetupWizardScreen() {
           <View>
             <View style={styles.field}>
               <Text style={styles.label}>التخصصات</Text>
-              <Text style={styles.hint}>اختياري - يمكنك اختيار أكثر من تخصص</Text>
+              <Text style={styles.hint}>اختياري - يمكنكِ اختيار أكثر من تخصص</Text>
               <View style={styles.specialtyGrid}>
                 {SPECIALTY_OPTIONS.map((specialty) => (
                   <TouchableOpacity
@@ -563,7 +582,7 @@ export default function SetupWizardScreen() {
         {currentStep === 5 && (
           <View>
             <View style={styles.field}>
-              <Text style={styles.label}>نطاق الأسعار (بالريال)</Text>
+              <Text style={styles.label}>نطاق الأسعار {SAR_IN_PARENS}</Text>
               <View style={styles.row}>
                 <View style={[styles.field, { flex: 1 }]}>
                   <Text style={styles.label}>الحد الأدنى</Text>
@@ -598,7 +617,7 @@ export default function SetupWizardScreen() {
                   value={instagram}
                   onChangeText={setInstagram}
                   style={styles.input}
-                  placeholder="@username"
+                  placeholder="username"
                   textAlign="right"
                 />
               </View>
@@ -608,17 +627,17 @@ export default function SetupWizardScreen() {
                   value={tiktok}
                   onChangeText={setTiktok}
                   style={styles.input}
-                  placeholder="@username"
+                  placeholder="username"
                   textAlign="right"
                 />
               </View>
               <View style={styles.socialInputRow}>
-                <Ionicons name="logo-snapchat" size={20} color="#FFFC00" />
+                <SnapchatIcon size={22} />
                 <TextInput
                   value={snapchat}
                   onChangeText={setSnapchat}
                   style={styles.input}
-                  placeholder="@username"
+                  placeholder="username"
                   textAlign="right"
                 />
               </View>
@@ -790,7 +809,7 @@ function ServiceForm({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#ffffff",
+    backgroundColor: "#f2f2f7",
   },
   header: {
     flexDirection: "row",
@@ -809,7 +828,7 @@ const styles = StyleSheet.create({
   headerTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 20,
-    color: "#241b49",
+    color: "#333333",
     textAlign: "right",
     flex: 1,
   },
@@ -840,7 +859,6 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: 16,
-    paddingBottom: 100,
   },
   loading: {
     flex: 1,
@@ -855,7 +873,7 @@ const styles = StyleSheet.create({
   stepTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 24,
-    color: "#241b49",
+    color: "#333333",
     marginBottom: 24,
     textAlign: "right",
   },
@@ -1063,7 +1081,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#ffffff",
   },
   dayRowOdd: {
-    backgroundColor: DesignSystem.colors.background,
+    backgroundColor: DesignSystem.colors.surface,
   },
   dayToggle: {
     flexDirection: "row",
@@ -1142,9 +1160,7 @@ const styles = StyleSheet.create({
   navigation: {
     flexDirection: "row",
     padding: 16,
-    backgroundColor: "#fff",
-    borderTopWidth: 1,
-    borderTopColor: "#f0f0f0",
+    backgroundColor: "#f2f2f7",
   },
   backButton: {
     flexDirection: "row",
@@ -1200,7 +1216,7 @@ const styles = StyleSheet.create({
   modalTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 20,
-    color: "#241b49",
+    color: "#333333",
   },
   modalActions: {
     flexDirection: "row",

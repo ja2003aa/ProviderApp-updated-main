@@ -179,7 +179,7 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#fff',
+    backgroundColor: '#ffffff',
   },
   keyboardView: {
     flex: 1,
@@ -201,7 +201,7 @@ const styles = StyleSheet.create({
   title: {
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 28,
-    color: '#241b49',
+    color: '#333333',
     marginTop: 16,
     textAlign: 'center',
     width: '100%',
@@ -234,7 +234,7 @@ const styles = StyleSheet.create({
     paddingRight: 16,
     fontSize: 16,
     fontFamily: 'NotoNaskhArabic_400Regular',
-    color: '#241b49',
+    color: '#333333',
     borderWidth: 1,
     borderColor: '#e0e0e0',
     textAlign: 'right',
@@ -253,7 +253,7 @@ const styles = StyleSheet.create({
     paddingRight: 16,
     fontSize: 16,
     fontFamily: 'NotoNaskhArabic_400Regular',
-    color: '#241b49',
+    color: '#333333',
     textAlign: 'right',
   },
   eyeIcon: {

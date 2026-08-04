@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert } from "react-native";
 import { useAuth } from "../context/AuthContext";
-import { useBookings } from "../lib/calendar/useBookings";
+import type { CalendarEvent } from "../types/calendar";
 import {
   createClientOrderReview,
   getProviderOrderReviewState,
 } from "../lib/reviews/orderReviewService";
+import { normalizeAvatarColorIndex } from "../lib/avatar/personAvatar";
 
 const buildServiceSummary = (bookings: Array<Record<string, unknown>>) =>
   bookings
     .map((b) => String(b.serviceNameSnapshot || b.serviceId || "خدمة"))
     .join(" • ");
 
-export function useProviderClientReviewPrompt() {
+export function useProviderClientReviewPrompt(salonEvents: CalendarEvent[] = []) {
   const { user, firebaseUser } = useAuth();
-  const { events } = useBookings({ isAdmin: true });
   const stylistId = user?.stylistId || user?.id || firebaseUser?.uid || "";
 
   const [dismissed, setDismissed] = useState<Record<string, boolean>>({});
@@ -22,6 +22,8 @@ export function useProviderClientReviewPrompt() {
     orderId: string;
     clientUserId: string;
     clientName: string;
+    clientAvatarUrl: string | null;
+    clientAvatarColorIndex: number | null;
     serviceSummary: string;
     bookings: Array<Record<string, unknown> & { id: string }>;
   } | null>(null);
@@ -31,9 +33,16 @@ export function useProviderClientReviewPrompt() {
   const candidate = useMemo(() => {
     const groups = new Map<
       string,
-      { orderId: string; endMs: number; clientName: string; clientId: string }
+      {
+        orderId: string;
+        endMs: number;
+        clientName: string;
+        clientId: string;
+        clientAvatarUrl: string | null;
+        clientAvatarColorIndex: number | null;
+      }
     >();
-    events
+    salonEvents
       .filter(
         (e) =>
           e.bookingStatus === "completed" &&
@@ -50,12 +59,14 @@ export function useProviderClientReviewPrompt() {
             endMs,
             clientName: e.clientName || "عميلة",
             clientId: e.clientId || "",
+            clientAvatarUrl: e.clientAvatarUrl ?? null,
+            clientAvatarColorIndex: normalizeAvatarColorIndex(e.clientAvatarColorIndex),
           });
         }
       });
     const sorted = [...groups.values()].sort((a, b) => b.endMs - a.endMs);
     return sorted[0] || null;
-  }, [events, dismissed]);
+  }, [salonEvents, dismissed]);
 
   const loadPrompt = useCallback(async () => {
     if (!candidate?.orderId || !stylistId) {
@@ -77,6 +88,9 @@ export function useProviderClientReviewPrompt() {
         orderId: candidate.orderId,
         clientUserId: state.clientUserId || candidate.clientId,
         clientName: state.clientName || candidate.clientName,
+        clientAvatarUrl: state.clientAvatarUrl ?? candidate.clientAvatarUrl ?? null,
+        clientAvatarColorIndex:
+          state.clientAvatarColorIndex ?? candidate.clientAvatarColorIndex ?? null,
         serviceSummary: buildServiceSummary(state.bookings),
         bookings: state.bookings,
       });
@@ -122,7 +136,6 @@ export function useProviderClientReviewPrompt() {
         setDismissed((prev) => ({ ...prev, [prompt.orderId]: true }));
         setModalVisible(false);
         setPrompt(null);
-        Alert.alert("شكراً", "تم حفظ تقييم العميلة.");
       } catch (error) {
         console.error("submit client review:", error);
         Alert.alert("خطأ", "تعذر حفظ التقييم.");

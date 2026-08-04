@@ -1,4 +1,5 @@
 import { 
+  deleteField,
   doc, 
   getDoc, 
   updateDoc, 
@@ -8,10 +9,81 @@ import {
 import { db } from '../firebase';
 import type { ProviderProfile } from '../provider/types';
 import type { StylistDocument, StylistTeamMember } from './types';
-import { providerProfileToStylist, stylistToProviderProfile, providerWorkingHoursToStylistWorkingHours } from './mapper';
+import { stylistToProviderProfile, providerWorkingHoursToStylistWorkingHours } from './mapper';
 import { calculateCompletion } from '../provider/completion';
+import {
+  attachStudioPrivateLocationToProfile,
+  saveStudioPrivateLocation,
+} from './studio-private-location-firestore';
 
 const STYLISTS_COLLECTION = 'stylists';
+
+function pickSocialValue(
+  contactKey: 'instagramUrl' | 'tiktokUrl' | 'snapchatUrl',
+  socialKey: 'instagram' | 'tiktok' | 'snapchat',
+  currentContact: StylistDocument['contact'] | undefined,
+  updates: Pick<ProviderProfile, 'socialMedia' | 'contact'>
+): string | null {
+  if (updates.contact !== undefined) {
+    const value = updates.contact[contactKey];
+    if (value !== undefined) {
+      return value || null;
+    }
+  }
+
+  if (updates.socialMedia !== undefined) {
+    const value = updates.socialMedia[socialKey];
+    if (value !== undefined) {
+      return value || null;
+    }
+  }
+
+  return currentContact?.[contactKey] ?? null;
+}
+
+function resolveSocialMediaFields(
+  currentContact: StylistDocument['contact'] | undefined,
+  updates: Pick<ProviderProfile, 'socialMedia' | 'contact'>
+): {
+  contact: NonNullable<StylistDocument['contact']>;
+  socialMedia: NonNullable<StylistDocument['socialMedia']>;
+} | null {
+  if (updates.socialMedia === undefined && updates.contact === undefined) {
+    return null;
+  }
+
+  const instagram = pickSocialValue(
+    'instagramUrl',
+    'instagram',
+    currentContact,
+    updates
+  );
+  const tiktok = pickSocialValue('tiktokUrl', 'tiktok', currentContact, updates);
+  const snapchat = pickSocialValue(
+    'snapchatUrl',
+    'snapchat',
+    currentContact,
+    updates
+  );
+  const whatsappNumber =
+    updates.contact?.whatsappNumber !== undefined
+      ? updates.contact.whatsappNumber || null
+      : currentContact?.whatsappNumber ?? null;
+
+  return {
+    contact: {
+      instagramUrl: instagram,
+      tiktokUrl: tiktok,
+      snapchatUrl: snapchat,
+      whatsappNumber,
+    },
+    socialMedia: {
+      instagram,
+      tiktok,
+      snapchat,
+    },
+  };
+}
 
 /**
  * Firebase service for Stylist operations using stylists collection
@@ -32,11 +104,16 @@ export const stylistFirebaseService = {
       
       const stylistData = stylistSnap.data() as StylistDocument;
       const profile = stylistToProviderProfile({ ...stylistData, id: stylistId });
+      const withPrivateLocation = await attachStudioPrivateLocationToProfile(
+        stylistId,
+        profile,
+        stylistData.coords ?? null
+      );
       
       // Calculate completion percentage
-      profile.completionPercentage = calculateCompletion(profile);
+      withPrivateLocation.completionPercentage = calculateCompletion(withPrivateLocation);
       
-      return profile;
+      return withPrivateLocation;
     } catch (error) {
       console.error('Error getting stylist profile:', error);
       throw error;
@@ -64,9 +141,14 @@ export const stylistFirebaseService = {
       }
       
       const profile = stylistToProviderProfile({ ...stylistData, id: userId });
-      profile.completionPercentage = calculateCompletion(profile);
+      const withPrivateLocation = await attachStudioPrivateLocationToProfile(
+        userId,
+        profile,
+        stylistData.coords ?? null
+      );
+      withPrivateLocation.completionPercentage = calculateCompletion(withPrivateLocation);
       
-      return profile;
+      return withPrivateLocation;
     } catch (error) {
       console.error('Error getting stylist profile by user ID:', error);
       throw error;
@@ -151,6 +233,19 @@ export const stylistFirebaseService = {
         }
         // If switching to "home" or "both", keep existing ratePerKm (don't update if not provided)
       }
+
+      if (updates.homeServiceMinClients !== undefined) {
+        if (finalServiceType === "home" || finalServiceType === "both") {
+          stylistUpdates.homeServiceMinClients =
+            updates.homeServiceMinClients !== null && updates.homeServiceMinClients !== undefined
+              ? updates.homeServiceMinClients
+              : null;
+        } else {
+          stylistUpdates.homeServiceMinClients = null;
+        }
+      } else if (updates.serviceType !== undefined && updates.serviceType === "location") {
+        stylistUpdates.homeServiceMinClients = null;
+      }
       
       if (updates.bio !== undefined) {
         stylistUpdates.bio = updates.bio || null;
@@ -225,17 +320,62 @@ export const stylistFirebaseService = {
       if (updates.bufferTimeMinutes !== undefined) {
         stylistUpdates.bufferTimeMinutes = updates.bufferTimeMinutes !== null && updates.bufferTimeMinutes !== undefined ? updates.bufferTimeMinutes : null;
       }
+
+      if (updates.maxBookingPeriodType !== undefined) {
+        stylistUpdates.maxBookingPeriodType = updates.maxBookingPeriodType || null;
+      }
+      if (updates.maxBookingMonths !== undefined) {
+        stylistUpdates.maxBookingMonths =
+          updates.maxBookingMonths !== null && updates.maxBookingMonths !== undefined
+            ? updates.maxBookingMonths
+            : null;
+      }
+      if (updates.maxBookingDate !== undefined) {
+        stylistUpdates.maxBookingDate = updates.maxBookingDate || null;
+      }
+      if (updates.minBookingNoticeType !== undefined) {
+        stylistUpdates.minBookingNoticeType = updates.minBookingNoticeType || null;
+      }
+      if (updates.minBookingNoticeValue !== undefined) {
+        stylistUpdates.minBookingNoticeValue =
+          updates.minBookingNoticeValue !== null && updates.minBookingNoticeValue !== undefined
+            ? updates.minBookingNoticeValue
+            : null;
+      }
       
-      // Handle coordinates
+      const privateLocationPatch: { coords?: ProviderProfile['coords']; address?: string | null } = {};
       if (updates.coords !== undefined) {
-        if (updates.coords !== null && updates.coords.latitude !== undefined && updates.coords.longitude !== undefined) {
-          stylistUpdates.coords = {
-            latitude: updates.coords.latitude,
-            longitude: updates.coords.longitude,
-          };
-        } else {
-          stylistUpdates.coords = null;
-        }
+        privateLocationPatch.coords = updates.coords ?? null;
+        stylistUpdates.coords = deleteField();
+      }
+      if (updates.address !== undefined) {
+        privateLocationPatch.address = updates.address ?? null;
+      }
+      if (privateLocationPatch.coords !== undefined || privateLocationPatch.address !== undefined) {
+        const currentPrivate = await attachStudioPrivateLocationToProfile(
+          stylistId,
+          currentProfile,
+          currentStylistData.coords ?? null
+        );
+        await saveStudioPrivateLocation(stylistId, {
+          coords:
+            privateLocationPatch.coords !== undefined
+              ? privateLocationPatch.coords
+              : currentPrivate.coords ?? null,
+          address:
+            privateLocationPatch.address !== undefined
+              ? privateLocationPatch.address
+              : currentPrivate.address ?? null,
+        });
+        stylistUpdates.coords = deleteField();
+        updatedProfile.coords =
+          privateLocationPatch.coords !== undefined
+            ? privateLocationPatch.coords
+            : currentPrivate.coords ?? null;
+        updatedProfile.address =
+          privateLocationPatch.address !== undefined
+            ? privateLocationPatch.address
+            : currentPrivate.address ?? null;
       }
       
       // Handle image fields separately
@@ -244,6 +384,10 @@ export const stylistFirebaseService = {
       }
       if (updates.image !== undefined) {
         stylistUpdates.image = updates.image || null;
+      }
+      if (updates.portfolioImages !== undefined) {
+        stylistUpdates.portfolioImages = updates.portfolioImages;
+        stylistUpdates.image = updates.portfolioImages[0] || null;
       }
       // Legacy profileImage support - map to both logo and image
       if (updates.profileImage !== undefined) {
@@ -263,50 +407,16 @@ export const stylistFirebaseService = {
         stylistUpdates.workingHours = providerWorkingHoursToStylistWorkingHours(updates.workingHours);
       }
       
-      if (updates.socialMedia !== undefined) {
-        // Build contact object without undefined values
-        const contact: any = {};
-        if (currentStylistData.contact) {
-          if (currentStylistData.contact.whatsappNumber !== undefined) {
-            contact.whatsappNumber = currentStylistData.contact.whatsappNumber || null;
-          }
-          if (currentStylistData.contact.instagramUrl !== undefined) {
-            contact.instagramUrl = currentStylistData.contact.instagramUrl || null;
-          }
-        }
-        // Update instagram URL from updates
-        contact.instagramUrl = updates.socialMedia.instagram || null;
-        stylistUpdates.contact = contact;
+      const socialMediaUpdates = resolveSocialMediaFields(
+        currentStylistData.contact,
+        updates
+      );
+      if (socialMediaUpdates) {
+        stylistUpdates.contact = socialMediaUpdates.contact;
+        stylistUpdates.socialMedia = socialMediaUpdates.socialMedia;
       }
-      
-      // Handle contact field directly (for instagramUrl and whatsappNumber)
-      if (updates.contact !== undefined) {
-        const contact: any = {};
-        // Preserve existing contact fields if not being updated
-        if (currentStylistData.contact) {
-          if (updates.contact.instagramUrl === undefined) {
-            contact.instagramUrl = currentStylistData.contact.instagramUrl || null;
-          } else {
-            contact.instagramUrl = updates.contact.instagramUrl || null;
-          }
-          if (updates.contact.whatsappNumber === undefined) {
-            contact.whatsappNumber = currentStylistData.contact.whatsappNumber || null;
-          } else {
-            contact.whatsappNumber = updates.contact.whatsappNumber || null;
-          }
-        } else {
-          // No existing contact, use updates
-          contact.instagramUrl = updates.contact.instagramUrl || null;
-          contact.whatsappNumber = updates.contact.whatsappNumber || null;
-        }
-        stylistUpdates.contact = contact;
-      }
-      
+
       // Handle other optional fields that might come as undefined
-      if (updates.address !== undefined) {
-        // Address is not in stylist schema, so we skip it
-        // But we could store it if needed
-      }
       
       if (updates.experienceYears !== undefined) {
         stylistUpdates.experienceYears = updates.experienceYears || null;

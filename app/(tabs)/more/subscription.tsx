@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Alert, ActivityIndicator, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { SarAmount } from '../../../components/ui';
 
 export default function SubscriptionPage() {
   const [loading, setLoading] = useState(false);
@@ -46,7 +47,7 @@ export default function SubscriptionPage() {
           <Text style={styles.planTitle}>Zaina Pro</Text>
         </View>
         
-        <Text style={styles.price}>SAR 49/month</Text>
+        <SarAmount amount={49} variant="cluster" style={styles.price} suffix="/شهر" rowStyle={{ alignSelf: 'center' }} />
         
         <View style={styles.features}>
           <View style={styles.feature}>
@@ -60,10 +61,6 @@ export default function SubscriptionPage() {
           <View style={styles.feature}>
             <Ionicons name="checkmark-circle" size={16} color="#4CAF50" />
             <Text style={styles.featureText}>Staff management</Text>
-          </View>
-          <View style={styles.feature}>
-            <Ionicons name="checkmark-circle" size={16} color="#4CAF50" />
-            <Text style={styles.featureText}>Inventory tracking</Text>
           </View>
           <View style={styles.feature}>
             <Ionicons name="checkmark-circle" size={16} color="#4CAF50" />
@@ -106,7 +103,7 @@ export default function SubscriptionPage() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#f2f2f7',
   },
   header: {
     padding: 24,

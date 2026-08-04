@@ -1,8 +1,23 @@
-import { StyleSheet } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { DesignSystem } from '../../utils/designSystem';
-import { Rtl } from '../../lib/setupRTL';
 
 const PURPLE = DesignSystem.colors.primary;
+const BUBBLE_MINE = DesignSystem.colors.primaryLighter;
+
+/** خلفية المحادثة — بيج فاتح جداً */
+export const CHAT_WALLPAPER = '#F7F4F0';
+
+/** طبقة شفافة فوق الـ blur — تُضبط مع ChatGlassBar */
+export const CHAT_BAR_BG = 'rgba(255, 255, 255, 0.20)';
+
+const HEADER_TEXT = {
+  textAlign: 'right' as const,
+  writingDirection: 'rtl' as const,
+};
+
+const BODY_TEXT = {
+  textAlign: 'left' as const,
+};
 
 export function bubbleAlignStyle(mine: boolean) {
   return { alignSelf: mine ? ('flex-start' as const) : ('flex-end' as const) };
@@ -11,50 +26,78 @@ export function bubbleAlignStyle(mine: boolean) {
 export const bookingChatScreenStyles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: '#fff',
+    backgroundColor: CHAT_WALLPAPER,
   },
   header: {
-    ...Rtl.row,
+    backgroundColor: 'transparent',
+  },
+  headerRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    borderBottomWidth: 1,
-    borderBottomColor: '#eee',
-    gap: 12,
+    gap: 6,
+    width: '100%',
+    minHeight: 34,
   },
   headerBackBtn: {
-    width: 40,
-    height: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
+    marginRight: -2,
   },
   headerTextCol: {
     flex: 1,
     minWidth: 0,
-    justifyContent: 'center',
+  },
+  headerAvatar: {
+    marginHorizontal: 2,
   },
   headerTitle: {
     width: '100%',
-    fontSize: 17,
+    fontSize: 16,
+    lineHeight: 20,
     fontWeight: '700',
-    color: '#333',
-    ...Rtl.headerText,
+    color: '#333333',
+    includeFontPadding: false,
+    ...HEADER_TEXT,
   },
   headerSub: {
     width: '100%',
     fontSize: 12,
-    color: '#888',
+    color: '#667781',
     marginTop: 2,
-    lineHeight: 18,
-    ...Rtl.headerText,
+    lineHeight: 16,
+    includeFontPadding: false,
+    ...HEADER_TEXT,
   },
   typing: {
-    paddingVertical: 6,
-    color: PURPLE,
+    paddingVertical: 5,
+    color: '#667781',
     fontSize: 12,
-    ...Rtl.text,
+    backgroundColor: 'transparent',
+    ...HEADER_TEXT,
   },
   listWrap: {
     flex: 1,
+    backgroundColor: CHAT_WALLPAPER,
+  },
+  chatRoot: {
+    flex: 1,
+    backgroundColor: CHAT_WALLPAPER,
+  },
+  chatList: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'transparent',
+  },
+  chatOverlayTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+  },
+  chatOverlayBottom: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 10,
   },
   bubbleRow: {
     width: '100%',
@@ -68,21 +111,21 @@ export const bookingChatScreenStyles = StyleSheet.create({
     overflow: 'hidden',
   },
   bubbleMine: {
-    backgroundColor: PURPLE,
+    backgroundColor: BUBBLE_MINE,
     borderBottomEndRadius: 6,
   },
   bubbleTheirs: {
-    backgroundColor: '#f0edf5',
+    backgroundColor: '#FFFFFF',
     borderBottomStartRadius: 6,
   },
   msg: {
     fontSize: 15,
     lineHeight: 22,
-    color: '#333',
-    ...Rtl.text,
+    color: '#333333',
+    ...BODY_TEXT,
   },
   msgMine: {
-    color: '#fff',
+    color: '#333333',
   },
   audioRow: {
     flexDirection: 'row',
@@ -102,10 +145,10 @@ export const bookingChatScreenStyles = StyleSheet.create({
   },
   metaTime: {
     fontSize: 10,
-    color: 'rgba(255,255,255,0.75)',
+    color: '#667781',
   },
   metaTimeTheirs: {
-    color: '#999',
+    color: '#667781',
   },
   image: {
     width: 200,
@@ -114,41 +157,52 @@ export const bookingChatScreenStyles = StyleSheet.create({
     marginBottom: 4,
   },
   composer: {
-    borderTopWidth: 1,
-    borderTopColor: '#eee',
-    backgroundColor: '#fafafa',
+    backgroundColor: 'transparent',
   },
   composerRow: {
-    ...Rtl.row,
+    flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: 10,
+    gap: 8,
   },
   input: {
     flex: 1,
-    minHeight: 44,
+    minHeight: 40,
     maxHeight: 120,
-    borderWidth: 1,
-    borderColor: '#ddd',
-    borderRadius: 22,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    borderWidth: 0,
+    borderRadius: 20,
+    paddingHorizontal: 12,
+    paddingVertical: Platform.OS === 'ios' ? 8 : 7,
     fontSize: 15,
-    backgroundColor: '#fff',
-    ...Rtl.textInput,
+    lineHeight: 20,
+    backgroundColor: '#FFFFFF',
+    color: '#333333',
+    textAlign: 'right',
+    writingDirection: 'rtl',
+    ...Platform.select({
+      ios: {
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.06,
+        shadowRadius: 2,
+      },
+      android: {
+        elevation: 1,
+      },
+    }),
   },
   iconBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#eee',
+    backgroundColor: 'transparent',
   },
   iconBtnPressed: {
-    opacity: 0.85,
+    opacity: 0.65,
   },
   iconBtnRecording: {
-    backgroundColor: '#fdecea',
+    backgroundColor: 'rgba(198, 40, 40, 0.12)',
   },
   sendBtn: {
     backgroundColor: PURPLE,
@@ -157,26 +211,26 @@ export const bookingChatScreenStyles = StyleSheet.create({
     opacity: 0.9,
   },
   sendBtnDisabled: {
-    opacity: 0.45,
+    opacity: 0.4,
+    backgroundColor: '#A0A0A0',
   },
   recordingBanner: {
-    backgroundColor: '#fdecea',
-    paddingVertical: 8,
+    backgroundColor: 'rgba(253, 236, 234, 0.92)',
+    paddingVertical: 7,
     alignItems: 'center',
   },
   recordingText: {
     color: '#c62828',
     fontSize: 13,
-    ...Rtl.textCenter,
+    textAlign: 'center',
   },
   closed: {
-    color: '#888',
-    ...Rtl.textCenter,
+    color: '#667781',
+    textAlign: 'center',
+    writingDirection: 'rtl',
   },
   expiredBanner: {
-    borderTopWidth: 1,
-    borderTopColor: '#eee',
-    backgroundColor: '#fafafa',
-    paddingVertical: 14,
+    backgroundColor: 'transparent',
+    paddingVertical: 12,
   },
 });

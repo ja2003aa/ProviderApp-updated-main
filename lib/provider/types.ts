@@ -31,6 +31,11 @@ export type ProviderProfile = {
    */
   deliveryFee?: number | null;
   /**
+   * Minimum clients required per home-service booking (not applied at studio/location).
+   * Firestore: homeServiceMinClients on stylists/{id}. Default 1 when unset.
+   */
+  homeServiceMinClients?: number | null;
+  /**
    * Finance settings
    * prepaymentOnly: If true, requires full prepayment (saved as prepaymentOnly in Firestore)
    * depositPercent: Used when depositMode is "percent" (0-100)
@@ -54,8 +59,15 @@ export type ProviderProfile = {
   maxBookingMonths?: number | null; // 1, 2, 3, etc.
   maxBookingDate?: string | null; // ISO date string (YYYY-MM-DD)
   /**
-   * Location coordinates (coords in Firestore)
-   * Used for map display and location-based features
+   * Minimum advance notice before clients can book
+   * minBookingNoticeType: "hours" (rolling) | "days" (calendar days)
+   * minBookingNoticeValue: e.g. 2 hours or 1 day
+   */
+  minBookingNoticeType?: "hours" | "days" | null;
+  minBookingNoticeValue?: number | null;
+  /**
+   * Precise studio coordinates — stored in stylists/{id}/private/location (not public).
+   * Loaded by stylistFirebaseService for the provider app.
    */
   coords?: {
     latitude: number;
@@ -92,10 +104,13 @@ export type ProviderProfile = {
   /**
    * Contact information (saved as contact map in Firestore)
    * instagramUrl: Full Instagram URL
-   * whatsappNumber: WhatsApp phone number
+   * tiktokUrl: Full TikTok URL
+   * whatsappNumber: WhatsApp phone number (legacy)
    */
   contact?: {
     instagramUrl?: string | null;
+    tiktokUrl?: string | null;
+    snapchatUrl?: string | null;
     whatsappNumber?: string | null;
   };
   /**

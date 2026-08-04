@@ -6,4 +6,8 @@ export {
   type UserAppOrderLineInput,
 } from './userAppOrderWrite';
 
-export { linkBookingToOrderDocument, syncOrderAfterStylistFinalPrice } from '../sales/firebase';
+export {
+  linkBookingToOrderDocument,
+  reconcileOrderFromLinkedBookings,
+  syncOrderAfterStylistFinalPrice,
+} from '../sales/firebase';

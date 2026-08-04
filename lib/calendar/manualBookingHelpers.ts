@@ -1,5 +1,7 @@
 import { addMinutes } from "date-fns";
 import type { ProviderProfile, ServiceWithDuration } from "../provider/types";
+import type { CalendarEvent, Employee } from "../../types/calendar";
+import { getBookingEndMs, getBookingStartMs } from "./bookingDateTime";
 
 export function toTeamMemberForBooking(
   m: NonNullable<ProviderProfile["team"]>[number]
@@ -11,6 +13,54 @@ export function toTeamMemberForBooking(
     scheduleTemplate: m.scheduleTemplate,
     offPeriods: m.offPeriods,
   };
+}
+
+/**
+ * Match a booking/event to a day/week grid column.
+ * Handles salon id columns, team_* providerIds, and composite customer-app ids.
+ */
+export function eventMatchesEmployeeColumn(
+  event: CalendarEvent,
+  employee: Employee,
+  teamEmployees: Employee[] = []
+): boolean {
+  const colId = String(employee.id || "").trim();
+  if (!colId) return false;
+
+  const eventProviderId = String(event.providerId ?? "").trim();
+  const eventEmployeeId = String(event.employeeId ?? "").trim();
+  const eventStylistId = String(event.stylistId ?? "").trim();
+  const linked = employee.linkedAuthUid?.trim();
+
+  if (eventStylistId && eventStylistId === colId) return true;
+
+  const candidateIds = [eventProviderId, eventEmployeeId].filter(Boolean);
+  for (const id of candidateIds) {
+    if (id === colId) return true;
+    if (id.startsWith(`${colId}_`)) return true;
+    if (linked && id === linked) return true;
+    const sep = id.indexOf("_");
+    if (sep > 0 && id.slice(sep + 1) === colId) return true;
+  }
+
+  if (linked && eventEmployeeId === linked) return true;
+
+  const teamIds = new Set(
+    teamEmployees.map((e) => String(e.id || "").trim()).filter(Boolean)
+  );
+  const colIsSalonRoot =
+    !!eventStylistId && colId === eventStylistId && !colId.startsWith("team_");
+  if (colIsSalonRoot) {
+    for (const id of candidateIds) {
+      if (teamIds.has(id) || id.startsWith("team_")) return true;
+    }
+  }
+
+  if (colId.startsWith("team_") && eventStylistId && !eventProviderId && !eventEmployeeId) {
+    return true;
+  }
+
+  return false;
 }
 
 /** Subset of stylist.team[] fields needed for manual booking */
@@ -147,22 +197,33 @@ function isCancelledStatus(s?: string): boolean {
   return s === "cancelled_by_user" || s === "cancelled_by_provider";
 }
 
-/** Earliest booking that has not ended yet (excludes cancelled). */
+function isInactiveForNextBooking(s?: string): boolean {
+  return (
+    isCancelledStatus(s) ||
+    s === "completed" ||
+    s === "no_show"
+  );
+}
+
+function resolveBookingEndMs(apt: BookingLike): number {
+  return getBookingEndMs(apt.start, apt.end);
+}
+
+/** Earliest booking that has not ended yet (excludes cancelled/completed/no_show). */
 export function getNextUpcomingBooking<T extends BookingLike>(
-  appointments: T[]
+  appointments: T[],
+  now: Date = new Date()
 ): T | null {
-  const now = Date.now();
+  const nowMs = now.getTime();
   const upcoming = appointments.filter((apt) => {
     if (!apt?.start) return false;
-    if (isCancelledStatus(apt.bookingStatus)) return false;
-    const endMs = apt.end
-      ? new Date(apt.end).getTime()
-      : new Date(apt.start).getTime();
-    return endMs > now;
+    if (isInactiveForNextBooking(apt.bookingStatus)) return false;
+    const startMs = getBookingStartMs(apt.start);
+    const endMs = resolveBookingEndMs(apt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return false;
+    return endMs > nowMs;
   });
-  upcoming.sort(
-    (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime()
-  );
+  upcoming.sort((a, b) => getBookingStartMs(a.start) - getBookingStartMs(b.start));
   return upcoming[0] ?? null;
 }
 
@@ -202,7 +263,7 @@ export function buildManualBookingSlotDates(params: {
   if (!win) return [];
 
   const { startMin, endMin } = win;
-  const step = slotDurationMinutes;
+  const step = 15;
 
   const busy = events.filter(
     (e) =>

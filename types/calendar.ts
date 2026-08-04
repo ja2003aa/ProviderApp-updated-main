@@ -8,6 +8,8 @@ export interface Employee {
   initials: string;
   /** Firebase Auth uid for this team member, when stored on stylist.team[] — used to match booking.stylistId */
   linkedAuthUid?: string;
+  /** From stylist.team[].employeeRole when available */
+  employeeRole?: 'admin' | 'employee';
 }
 
 // Booking status for appointments (must stay in sync مع ما يُخزَّن في Firestore)
@@ -24,11 +26,12 @@ export interface CalendarEvent {
   title: string;
   start: Date;
   end: Date;
+  /** معرّف الموعد في التقويم = معرّف وثيقة الحجز في Firestore (`bookings/{id}`) */
   id: string;
 
   // معلومات الربط مع حجز Firestore
-  bookingDocumentId?: string; // المعرّف الحقيقي لوثيقة الحجز في Firestore
-  /** معرّف وثيقة الطلب في `orders/{orderFirestoreId}` عند الربط بطلب حقيقي (تطبيق العميل) */
+  bookingDocumentId?: string; // نفس id عادةً؛ يُستخدم صراحةً لتحديثات Firestore
+  /** معرّف وثيقة الطلب في `orders/{orderFirestoreId}` عند الربط بطلب حقيقي (تطبيق العميل) — لا يُستخدم كـ id للموعد */
   orderFirestoreId?: string;
 
   // عرض/تصنيف
@@ -51,17 +54,35 @@ export interface CalendarEvent {
   clientId?: string;
   clientName?: string;
   clientPhone?: string;
+  clientAvatarUrl?: string | null;
+  clientAvatarColorIndex?: number | null;
 
   // عدد الأشخاص في الحجز (العميلة + مرافِقات)
   numberOfPeople?: number;
 
   // معلومات الخدمة (منزلية / بالموقع)
   serviceType?: 'home' | 'location' | 'both' | null;
+  /** من وثيقة الحجز — خدمة عند منزل العميلة */
+  isHomeService?: boolean;
+  /** عنوان أو إحداثيات مسجّلة على الحجز نفسه (وليس من ملف العميلة فقط) */
+  hasBookingAddress?: boolean;
+  /** عنوان منزل العميلة من وثيقة الحجز */
+  clientAddress?: string | null;
   clientDistrict?: string; // اسم الحي لعرضه باختصار
   clientCoordinates?: { latitude: number; longitude: number } | null;
 
   // حالة الحجز الحالية
   bookingStatus?: BookingStatus;
+
+  /** مصدر الحجز في Firestore (`client_app`, `provider_manual`, `personal_event`, …) */
+  bookingSource?: string;
+  /** حدث شخصي للخبيرة — يظهر في التقويم ويقفل الوقت للعميلات داخل الدوام */
+  isPersonalEvent?: boolean;
+  personalEventTitle?: string;
+  personalEventPlace?: string;
+  personalEventPerson?: string;
+  /** Background hex from PERSONAL_EVENT_COLOR_OPTIONS */
+  personalEventColor?: string;
 
   // Range-price snapshot fields from booking document
   priceTypeSnapshot?: 'fixed' | 'range' | string;

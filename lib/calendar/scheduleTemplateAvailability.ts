@@ -76,14 +76,34 @@ export function resolveTeamMemberForEmployee(
   return null;
 }
 
-export function isMinutesWithinRanges(
+/** Hour-grid / booking start: end time is exclusive (schedule 9–17 → last start is 16:00). */
+export function isSlotStartWithinRanges(
   timeMins: number,
   ranges: TimeRange[]
 ): boolean {
   if (!ranges.length) return false;
   return ranges.some(
-    (r) => timeMins >= r.startMins && timeMins <= r.endMins
+    (r) => timeMins >= r.startMins && timeMins < r.endMins
   );
+}
+
+/** Booking end may equal schedule end (e.g. 16:00–17:00 when closing at 17:00). */
+export function isAppointmentEndWithinRanges(
+  timeMins: number,
+  ranges: TimeRange[]
+): boolean {
+  if (!ranges.length) return false;
+  return ranges.some(
+    (r) => timeMins > r.startMins && timeMins <= r.endMins
+  );
+}
+
+/** @deprecated Use isSlotStartWithinRanges or isAppointmentEndWithinRanges */
+export function isMinutesWithinRanges(
+  timeMins: number,
+  ranges: TimeRange[]
+): boolean {
+  return isSlotStartWithinRanges(timeMins, ranges);
 }
 
 /** profile.tsx / Firestore team[].scheduleTemplate keys */

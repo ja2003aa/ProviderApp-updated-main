@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef, useCallb
 import { Alert } from "react-native";
 import { firebaseAuthApi } from "../lib/auth/firebase-auth";
 import { NotificationService } from "../lib/services/NotificationService";
+import { clearClientAvatarCache } from "../lib/avatar/clientAvatarService";
 import type { User } from "../lib/auth/types";
 
 type AuthContextType = {
@@ -47,8 +48,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       setUserState(userData);
       if (userData?.id) {
+        const salonId = userData.stylistId || userData.id;
         NotificationService.getInstance()
-          .persistPushTokenForUser(userData.id)
+          .persistPushTokenForUser(userData.id, salonId)
           .catch((err) => console.warn('Push token save failed:', err));
       }
       return userData;
@@ -155,6 +157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = async () => {
     setProviderRegistrationInProgress(false);
+    clearClientAvatarCache();
     await firebaseAuthApi.signOut();
     // Auth state change listener will handle clearing user data
   };

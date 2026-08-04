@@ -1,4 +1,5 @@
 import { DateRange } from '../../types/DateRange';
+import { formatSar } from '../currency/sar';
 
 // Mock aggregated daily revenue data
 const mockAggregatedData = [
@@ -71,5 +72,5 @@ export function previousRangeOfAggregated(range: DateRange): DateRange {
 }
 
 export function formatSARAggregated(amount: number): string {
-  return `${amount.toLocaleString()} ر.س`;
+  return formatSar(amount);
 }

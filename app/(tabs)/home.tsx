@@ -1,4 +1,6 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { LinearGradient } from 'expo-linear-gradient';
+import { BlurView } from 'expo-blur';
 import {
   View,
   Text,
@@ -26,15 +28,19 @@ import {
   getWeeklyEarnings,
 } from "../../lib/home/earnings-firebase";
 import { updateBookingStatus } from "../../lib/calendar/firebase";
+import { NotificationService } from "../../lib/services/NotificationService";
 import { useBookings } from "../../lib/calendar/useBookings";
+import { isPersonalEvent } from "../../lib/calendar/personalEvent";
 import { getNextUpcomingBooking } from "../../lib/calendar/manualBookingHelpers";
-import type { BookingStatus } from "../../types/calendar";
-import { StatusModal } from "../../components/calendar/StatusModal";
-import { AppointmentCard } from "../../components/calendar/AppointmentCard";
-import { canOpenBookingStatusModal } from "../../lib/calendar/bookingStatusGuards";
-import type { ProviderProfile } from "../../lib/provider/types";
-import type { CalendarEvent } from "../../types/calendar";
-import { AppHeader } from "../../components/ui";
+import { isBookingStillActive } from "../../lib/calendar/bookingDateTime";
+import { useTickingNowMs } from "../../hooks/useTickingNowMs";
+import { FinalPriceModal } from "../../components/calendar/FinalPriceModal";
+import { EventDetailsModal } from "../../components/calendar/EventDetailsModal";
+import { TodayAppointmentsCard } from "../../components/home/TodayAppointmentsCard";
+import { NextAppointmentCard } from "../../components/home/NextAppointmentCard";
+import type { ProviderProfile, ServiceWithDuration } from "../../lib/provider/types";
+import type { CalendarEvent, Employee } from "../../types/calendar";
+import { AppHeader, AnimatedCard, SarAmount } from "../../components/ui";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { DesignSystem } from "../../utils/designSystem";
 import { useAuth } from "../../context/AuthContext";
@@ -46,8 +52,20 @@ import { pickImage, uploadImage, validateImageSize, formatFileSize } from "../..
 import { doc, getDoc, updateDoc, collection, query, getDocs, orderBy } from "firebase/firestore";
 import { db } from "../../lib/firebase";
 import { getAllServices } from "../../lib/services/firebase-service";
-import { OrderClientReviewModal } from "../../components/reviews/OrderClientReviewModal";
-import { useProviderClientReviewPrompt } from "../../hooks/useProviderClientReviewPrompt";
+import { OrderClientReviewModal } from '../../components/reviews/OrderClientReviewModal';
+import { useProviderClientReviewPrompt } from '../../hooks/useProviderClientReviewPrompt';
+import { useTabScreenBottomPadding } from '../../hooks/useTabScreenBottomPadding';
+import { useEmployeeAccountModal } from '../../hooks/useEmployeeAccountModal';
+import { EmployeeAccountModal } from '../../components/home/EmployeeAccountModal';
+import { CustomTextInput } from "../../components/ui/CustomTextInput";
+import { differenceInDays, startOfDay, format } from 'date-fns';
+import { ar } from 'date-fns/locale';
+import { getMinNoticeSummary, hasMinBookingNotice } from '../../lib/booking/bookingWindow';
+import { toLocalISODate } from "../../lib/time";
+import { expandOffPeriodsToDateSet } from "../../lib/calendar/offPeriodsHelpers";
+import { openBookingChatFromEvent } from "../../lib/chat/providerBookingChatAccess";
+import { resolveProviderLogoUrl } from "../../lib/provider/profileMedia";
+import { BOOKING_CANCEL_FORBIDDEN_MESSAGE } from "../../lib/calendar/bookingStatusGuards";
 
 const ACCENT = DesignSystem.colors.primary;
 
@@ -92,7 +110,10 @@ const getServiceName = (type?: string) => {
   }
 };
 
+const DATA_STALE_MS = 45_000;
+
 export default function HomePage() {
+  const tabBottomPadding = useTabScreenBottomPadding();
   const [fontsLoaded] = useFonts({
     NotoNaskhArabic_400Regular,
     NotoNaskhArabic_500Medium,
@@ -102,127 +123,35 @@ export default function HomePage() {
 
   const [profile, setProfile] = useState<ProviderProfile | null>(null);
   const [employeeData, setEmployeeData] = useState<StylistTeamMember | null>(null);
+  const [providerServices, setProviderServices] = useState<ServiceWithDuration[]>([]);
   const {
     todayEvents: todayAppointments,
     events: allBookings,
+    salonEvents,
     loading: todayAppointmentsLoading,
   } = useBookings({ filterToday: false });
-  const clientReview = useProviderClientReviewPrompt();
+  const calendarTodayAppointments = useMemo(
+    () => todayAppointments.filter((e) => !isPersonalEvent(e)),
+    [todayAppointments]
+  );
+  const clientReview = useProviderClientReviewPrompt(salonEvents);
   const [todayEarnings, setTodayEarnings] = useState<{ today: number; yesterday: number } | null>(null);
   const [weeklyEarnings, setWeeklyEarnings] = useState<{ thisWeek: number[]; lastWeek: number[] } | null>(null);
   const [loading, setLoading] = useState(true);
+  const lastDataLoadRef = useRef(0);
+  const hasLoadedDataRef = useRef(false);
   const [showEmployeeAccountModal, setShowEmployeeAccountModal] = useState(false);
-  
-  // Employee edit modal state
-  const [editingName, setEditingName] = useState("");
-  const [editingRole, setEditingRole] = useState("");
-  const [editingPhoto, setEditingPhoto] = useState<string | null>(null);
-  const [editingServiceTags, setEditingServiceTags] = useState<string[]>([]);
-  const [editingSchedule, setEditingSchedule] = useState<{ [day: string]: { start: string; end: string } }>({});
-  const [editingOffPeriods, setEditingOffPeriods] = useState<Array<{ date: string } | { startDate: string; endDate: string }>>([]);
-  const [enabledDays, setEnabledDays] = useState<Set<string>>(new Set());
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [savingEmployee, setSavingEmployee] = useState(false);
-  const [availableServiceGroups, setAvailableServiceGroups] = useState<string[]>([]);
-  
-  // Apply to all checkbox state
-  const [applyToAll, setApplyToAll] = useState(false);
-  const [applyToAllStartTime, setApplyToAllStartTime] = useState({ hour: 9, minute: 0 });
-  const [applyToAllEndTime, setApplyToAllEndTime] = useState({ hour: 18, minute: 0 });
-  
-  // Time picker state
-  const [showTimePickerModal, setShowTimePickerModal] = useState(false);
-  const [editingTime, setEditingTime] = useState<{ day: string; field: "start" | "end" } | null>(null);
-  const [tempHour, setTempHour] = useState(9);
-  const [tempMinute, setTempMinute] = useState(0);
-  
-  // Off period modal state
-  const [showOffPeriodModal, setShowOffPeriodModal] = useState(false);
-  
-  // Debug: Log when showOffPeriodModal changes
-  useEffect(() => {
-    console.log("🔓 showOffPeriodModal state changed to:", showOffPeriodModal);
-  }, [showOffPeriodModal]);
-  const [editingOffPeriodIndex, setEditingOffPeriodIndex] = useState<number | null>(null);
-  const [offPeriodType, setOffPeriodType] = useState<"single" | "range">("single");
-  const [singleOffDate, setSingleOffDate] = useState<Date | null>(null);
-  const [showSingleDatePicker, setShowSingleDatePicker] = useState(false);
-  const [rangeStartDate, setRangeStartDate] = useState<Date | null>(null);
-  const [rangeEndDate, setRangeEndDate] = useState<Date | null>(null);
-  const [showRangeStartPicker, setShowRangeStartPicker] = useState(false);
-  const [showRangeEndPicker, setShowRangeEndPicker] = useState(false);
-
   const { firebaseUser, loading: authLoading, user } = useAuth();
   const { isEmployee, isAdmin, isExpert } = usePermissions();
   
   // Status modal state
-  const [statusModalVisible, setStatusModalVisible] = useState(false);
-  const [selectedEventForStatus, setSelectedEventForStatus] = useState<CalendarEvent | null>(null);
+  const [finalPriceModalVisible, setFinalPriceModalVisible] = useState(false);
+  const [selectedEventForFinalPrice, setSelectedEventForFinalPrice] = useState<CalendarEvent | null>(null);
+  const [returnToDetailsAfterPrice, setReturnToDetailsAfterPrice] = useState(false);
+  const [eventDetailsVisible, setEventDetailsVisible] = useState(false);
+  const [selectedEventForDetails, setSelectedEventForDetails] = useState<CalendarEvent | null>(null);
   
-  // Debug: Log when modal state changes
-  useEffect(() => {
-    if (statusModalVisible) {
-      console.log('🟢 STATUS MODAL VISIBILITY CHANGED TO TRUE');
-      console.log('🟢 selectedEventForStatus:', selectedEventForStatus ? {
-        id: selectedEventForStatus.id,
-        bookingStatus: selectedEventForStatus.bookingStatus,
-        start: selectedEventForStatus.start,
-      } : 'null');
-    }
-  }, [statusModalVisible, selectedEventForStatus]);
-  useEffect(() => {
-    console.log('🔵 Status modal state changed:', {
-      visible: statusModalVisible,
-      hasSelectedEvent: !!selectedEventForStatus,
-      eventId: selectedEventForStatus?.id,
-    });
-    
-    if (statusModalVisible && selectedEventForStatus) {
-      const currentStatus = selectedEventForStatus.bookingStatus || 'confirmed';
-      const now = new Date();
-      const appointmentStart = new Date(selectedEventForStatus.start);
-      const appointmentEnd = new Date(selectedEventForStatus.end);
-      const today = new Date(now);
-      today.setHours(0, 0, 0, 0);
-      const appointmentDay = new Date(appointmentStart);
-      appointmentDay.setHours(0, 0, 0, 0);
-      const isPastDay = appointmentDay < today;
-      const isFutureDay = appointmentDay > today;
-      const isToday = !isPastDay && !isFutureDay;
-      const isPastTime = appointmentEnd < now;
-      
-      console.log('🔵 Modal content calculations:', {
-        eventId: selectedEventForStatus.id,
-        currentStatus,
-        isPastDay,
-        isFutureDay,
-        isToday,
-        isPastTime,
-        appointmentStart: appointmentStart.toISOString(),
-        appointmentEnd: appointmentEnd.toISOString(),
-      });
-      
-      // Calculate available statuses for debugging
-      const availableStatuses = [
-        { status: 'confirmed', enabled: currentStatus !== 'confirmed' && !isPastDay },
-        { status: 'in_progress', enabled: currentStatus !== 'in_progress' && isToday && currentStatus !== 'completed' && currentStatus !== 'cancelled_by_provider' },
-        { status: 'completed', enabled: currentStatus !== 'completed' && currentStatus !== 'cancelled_by_provider' },
-        { status: 'no_show', enabled: currentStatus !== 'no_show' && (isPastDay || isPastTime) && currentStatus !== 'completed' && currentStatus !== 'cancelled_by_provider' },
-        { status: 'cancelled_by_provider', enabled: currentStatus !== 'cancelled_by_provider' },
-      ];
-      
-      console.log('🔵 Available statuses count:', availableStatuses.length, availableStatuses);
-    }
-  }, [statusModalVisible, selectedEventForStatus]);
   
-  // Debug: Log employee status
-  console.log('=== EMPLOYEE HOME SCREEN DEBUG ===');
-  console.log('isEmployee:', isEmployee);
-  console.log('user?.employeeRole:', user?.employeeRole);
-  console.log('user?.stylistId:', user?.stylistId);
-  console.log('user?.teamMemberId:', user?.teamMemberId);
-  console.log('employeeData:', employeeData);
-  console.log('==================================');
 
   // Helper functions for formatting (similar to calendar)
   const formatTimeRange = (start: Date, end: Date) => {
@@ -253,34 +182,47 @@ export default function HomePage() {
       setLoading(true);
       
       // If employee, load employee data instead of full profile
-      console.log('=== LOAD DATA CHECK ===');
-      console.log('isEmployee:', isEmployee);
-      console.log('user?.stylistId:', user?.stylistId);
-      console.log('user?.teamMemberId:', user?.teamMemberId);
-      
       if (isEmployee && user?.stylistId && user?.teamMemberId) {
-        console.log('✅ Loading employee data...');
-        const employee = await stylistFirebaseService.getEmployeeTeamMemberData(
-          user?.stylistId!,
-          user?.teamMemberId!,
-          firebaseUser?.uid // Pass firebaseUid as fallback
-        );
-        console.log('✅ Employee data loaded:', employee);
+        const [employee, services] = await Promise.all([
+          stylistFirebaseService.getEmployeeTeamMemberData(
+            user?.stylistId!,
+            user?.teamMemberId!,
+            firebaseUser?.uid
+          ),
+          getAllServices().catch(() => []),
+        ]);
         setEmployeeData(employee);
+        setProviderServices(
+          services.map((service) => ({
+            id: service.id,
+            name: service.name,
+            durationMinutes: service.duration ?? 60,
+            group: service.group ?? null,
+          }))
+        );
         // Employees don't need earnings or weekly data
         setTodayEarnings(null);
         setWeeklyEarnings(null);
         // Appointments are loaded via real-time subscription in useEffect
       } else {
         // Admin/expert: load full profile
-        const [profileData, earnings, weekly] = await Promise.all([
+        const [profileData, earnings, weekly, services] = await Promise.all([
           providerApi.getProfile(),
           getTodayEarnings(),
           getWeeklyEarnings(),
+          getAllServices().catch(() => []),
         ]);
         setProfile(profileData);
         setTodayEarnings(earnings);
         setWeeklyEarnings(weekly);
+        setProviderServices(
+          services.map((service) => ({
+            id: service.id,
+            name: service.name,
+            durationMinutes: service.duration ?? 60,
+            group: service.group ?? null,
+          }))
+        );
 
         // Appointments are loaded via real-time subscription in useEffect
       }
@@ -288,803 +230,291 @@ export default function HomePage() {
       console.error("Error loading home data:", error);
     } finally {
       setLoading(false);
+      hasLoadedDataRef.current = true;
     }
   }, [authLoading, firebaseUser, user, isEmployee]);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  useFocusEffect(
+    useCallback(() => {
+      const now = Date.now();
+      if (
+        hasLoadedDataRef.current &&
+        now - lastDataLoadRef.current < DATA_STALE_MS
+      ) {
+        return;
+      }
+      lastDataLoadRef.current = now;
+      loadData();
+    }, [loadData])
+  );
 
   // Note: Appointments are now loaded via real-time subscription in useEffect above
   // No need to reload on focus since subscription handles updates automatically
 
-  // Initialize edit state when modal opens and employeeData is loaded
-  useEffect(() => {
-    if (showEmployeeAccountModal && employeeData) {
-      console.log('📋 Initializing employee edit modal with data:', {
-        name: employeeData.name,
-        role: employeeData.role,
-        serviceTags: employeeData.serviceTags,
-        hasServiceTags: !!employeeData.serviceTags,
-        serviceTagsLength: employeeData.serviceTags?.length || 0,
-      });
-      
-      setEditingName(employeeData.name || "");
-      setEditingRole(employeeData.role || ""); // Load role
-      setEditingPhoto(employeeData.photo || null);
-      setEditingSchedule(employeeData.scheduleTemplate || {});
-      setEditingOffPeriods(employeeData.offPeriods || []);
-      setEditingServiceTags(employeeData.serviceTags || []); // Load service tags
-      
-      console.log('✅ Set editingServiceTags to:', employeeData.serviceTags || []);
-      
-      // Initialize enabled days
-      const enabled = new Set<string>();
-      if (employeeData.scheduleTemplate) {
-        Object.keys(employeeData.scheduleTemplate).forEach(day => {
-          if (employeeData.scheduleTemplate?.[day]?.start && employeeData.scheduleTemplate?.[day]?.end) {
-            enabled.add(day);
-          }
-        });
-      }
-      setEnabledDays(enabled);
-      
-      // Load available service groups from services
-      const loadServiceGroups = async () => {
-        try {
-          console.log('🔍 Loading service groups for employee modal...');
-          console.log('🔍 User info:', { 
-            stylistId: user?.stylistId, 
-            firebaseUid: firebaseUser?.uid,
-            isEmployee 
-          });
-          
-          // For employees, we need to load services from the stylist's collection
-          // getAllServices() uses getCurrentUserId() which returns firebaseUid
-          // But services are stored under stylists/{stylistId}/services
-          // So we need to manually query using stylistId
-          let services: any[] = [];
-          
-          if (isEmployee && user?.stylistId) {
-            // For employees, load from stylist's services collection
-            // Services are stored under stylists/{stylistId}/services
-            // But getAllServices() uses firebaseUid, so we need to query directly
-            console.log('🔍 Loading services from stylist:', user?.stylistId);
-            const servicesCollection = collection(db, 'stylists', user?.stylistId!, 'services');
-            const q = query(servicesCollection, orderBy('createdAt', 'desc'));
-            const querySnapshot = await getDocs(q);
-            services = querySnapshot.docs.map((doc) => ({
-              id: doc.id,
-              ...doc.data()
-            }));
-            console.log('📦 Services loaded from stylist collection:', services.length);
-          } else {
-            // For admin, use getAllServices() normally
-            services = await getAllServices();
-            console.log('📦 Services loaded via getAllServices():', services.length);
-          }
-          
-          console.log('📦 All services loaded:', services.length, 'services');
-          
-          if (services.length === 0) {
-            console.warn('⚠️ No services found at all! User needs to add services first.');
-            setAvailableServiceGroups([]);
-            return;
-          }
-          
-          console.log('📦 Services with groups:', services.map(s => ({ 
-            id: s.id,
-            name: s.name, 
-            group: s.group,
-            hasGroup: !!s.group,
-            groupLength: s.group?.length || 0
-          })));
-          
-          const groupsWithValues = services
-            .map(s => s.group)
-            .filter(g => g && typeof g === 'string' && g.trim().length > 0)
-            .map(g => g.trim()); // Normalize by trimming whitespace
-          
-          console.log('📦 Groups with values (before deduplication):', groupsWithValues);
-          
-          // Use Set to remove duplicates, case-insensitive comparison
-          const uniqueGroupsMap = new Map<string, string>();
-          groupsWithValues.forEach(group => {
-            // Use lowercase for comparison, but keep original case for display
-            const lowerKey = group.toLowerCase();
-            if (!uniqueGroupsMap.has(lowerKey)) {
-              uniqueGroupsMap.set(lowerKey, group);
-            }
-          });
-          
-          const uniqueGroups = Array.from(uniqueGroupsMap.values());
-          
-          console.log('✅ Unique service groups extracted:', uniqueGroups);
-          setAvailableServiceGroups(uniqueGroups);
-          
-          if (uniqueGroups.length === 0) {
-            console.warn('⚠️ No service groups found! All services have empty or missing group field.');
-            console.warn('⚠️ Services details:', services.map(s => ({ 
-              name: s.name, 
-              group: s.group,
-              groupType: typeof s.group,
-              groupValue: s.group
-            })));
-          }
-        } catch (error) {
-          console.error('❌ Error loading service groups:', error);
-          Alert.alert('تنبيه', 'تعذّر تحميل مجموعات الخدمات. تأكد من وجود خدمات في النظام.');
-          setAvailableServiceGroups([]);
-        }
-      };
-      loadServiceGroups();
-    }
-  }, [showEmployeeAccountModal, employeeData]);
+  // Employee modal logic extracted to custom hook
+  const employeeModal = useEmployeeAccountModal({
+    isEmployee: !!isEmployee,
+    user,
+    firebaseUser,
+    employeeData,
+    setEmployeeData,
+  });
 
-  // Helper functions for employee modal
-  const days = [
-    { key: "sunday", label: "الأحد" },
-    { key: "monday", label: "الاثنين" },
-    { key: "tuesday", label: "الثلاثاء" },
-    { key: "wednesday", label: "الأربعاء" },
-    { key: "thursday", label: "الخميس" },
-    { key: "friday", label: "الجمعة" },
-    { key: "saturday", label: "السبت" },
-  ];
+  const [showStatusTooltip, setShowStatusTooltip] = useState(false);
 
-  const parseTime = (timeStr: string): { hour: number; minute: number } => {
-    if (!timeStr) return { hour: 9, minute: 0 };
-    const [hour, minute] = timeStr.split(":").map(Number);
-    return { hour: hour || 9, minute: minute || 0 };
-  };
-
-  const formatTime = (hour: number, minute: number): string => {
-    return `${hour.toString().padStart(2, "0")}:${minute.toString().padStart(2, "0")}`;
-  };
-
-  const formatTimeDisplay = (timeStr: string): string => {
-    const { hour, minute } = parseTime(timeStr);
-    const period = hour >= 12 ? "م" : "ص";
-    const displayHour = hour === 0 ? 12 : hour > 12 ? hour - 12 : hour;
-    if (minute === 0) {
-      return `${displayHour} ${period}`;
-    }
-    return `${displayHour}:${minute.toString().padStart(2, "0")} ${period}`;
-  };
-
-  const toggleDay = (dayKey: string) => {
-    const newEnabled = new Set(enabledDays);
-    if (newEnabled.has(dayKey)) {
-      newEnabled.delete(dayKey);
-      const newSchedule = { ...editingSchedule };
-      delete newSchedule[dayKey];
-      setEditingSchedule(newSchedule);
-    } else {
-      newEnabled.add(dayKey);
-      setEditingSchedule({
-        ...editingSchedule,
-        [dayKey]: { start: "09:00", end: "18:00" },
-      });
-    }
-    setEnabledDays(newEnabled);
-  };
-
-  const toggleServiceTag = (tag: string) => {
-    const newTags = editingServiceTags.includes(tag)
-      ? editingServiceTags.filter(t => t !== tag)
-      : [...editingServiceTags, tag];
-    setEditingServiceTags(newTags);
-  };
-
-  const openTimePicker = (day: string, field: "start" | "end") => {
-    const currentTime = parseTime(editingSchedule[day]?.[field] || "09:00");
-    setTempHour(currentTime.hour);
-    setTempMinute(currentTime.minute);
-    setEditingTime({ day, field });
-    setShowTimePickerModal(true);
-  };
-
-  const saveTime = () => {
-    if (!editingTime) return;
-    const timeStr = formatTime(tempHour, tempMinute);
-    const newSchedule = { ...editingSchedule };
-    
-    // If apply to all is enabled, apply to ALL 7 days of the week
-    if (applyToAll) {
-      const allDays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-      allDays.forEach(dayKey => {
-        // Ensure the day exists in schedule, then update the field
-        if (!newSchedule[dayKey]) {
-          newSchedule[dayKey] = { start: "09:00", end: "18:00" };
-        }
-        newSchedule[dayKey] = {
-          ...newSchedule[dayKey],
-          [editingTime.field]: timeStr,
+  const homeEmployees = useMemo((): Employee[] => {
+    if (profile?.team?.length) {
+      return profile.team.map((member) => {
+        const name = member.name?.trim() || 'خبيرة';
+        return {
+          id: member.id,
+          name,
+          color: '#9884b4',
+          initials:
+            name
+              .split(/\s+/)
+              .map((part) => part[0])
+              .join('')
+              .slice(0, 2) || '•',
         };
       });
-      // Update apply to all time state
-      if (editingTime.field === "start") {
-        setApplyToAllStartTime({ hour: tempHour, minute: tempMinute });
-      } else {
-        setApplyToAllEndTime({ hour: tempHour, minute: tempMinute });
-      }
-    } else {
-      // Only update the specific day
-      if (!newSchedule[editingTime.day]) {
-        newSchedule[editingTime.day] = { start: "09:00", end: "18:00" };
-      }
-      newSchedule[editingTime.day] = {
-        ...newSchedule[editingTime.day],
-        [editingTime.field]: timeStr,
-      };
     }
-    
-    setEditingSchedule(newSchedule);
-    setShowTimePickerModal(false);
-    setEditingTime(null);
-  };
-
-  const handlePhotoUpload = async () => {
-    if (uploadingPhoto) return;
-    setUploadingPhoto(true);
-    try {
-      const uri = await pickImage(true, [1, 1]);
-      if (!uri) {
-        setUploadingPhoto(false);
-        return;
-      }
-
-      const validation = await validateImageSize(uri);
-      if (!validation.valid) {
-        setUploadingPhoto(false);
-        Alert.alert(
-          "حجم الصورة كبير جداً",
-          `حجم الصورة ${formatFileSize(validation.size)} يتجاوز الحد الأقصى ${formatFileSize(validation.maxSize)}`
-        );
-        return;
-      }
-
-      const uploadedUrl = await uploadImage(uri, `employees/${user?.teamMemberId || 'temp'}/photo`);
-      setEditingPhoto(uploadedUrl);
-    } catch (error: any) {
-      Alert.alert("خطأ", error.message || "تعذّر رفع الصورة");
-    } finally {
-      setUploadingPhoto(false);
-    }
-  };
-
-  const openAddOffPeriodModal = () => {
-    setEditingOffPeriodIndex(null);
-    setOffPeriodType("single");
-    setSingleOffDate(null);
-    setRangeStartDate(null);
-    setRangeEndDate(null);
-    setShowOffPeriodModal(true);
-  };
-
-  const openEditOffPeriodModal = (index: number) => {
-    const period = editingOffPeriods[index];
-    setEditingOffPeriodIndex(index);
-    
-    if ("date" in period) {
-      setOffPeriodType("single");
-      const date = new Date(period.date + "T00:00:00");
-      setSingleOffDate(date);
-      setRangeStartDate(null);
-      setRangeEndDate(null);
-    } else {
-      setOffPeriodType("range");
-      const startDate = new Date(period.startDate + "T00:00:00");
-      const endDate = new Date(period.endDate + "T00:00:00");
-      setRangeStartDate(startDate);
-      setRangeEndDate(endDate);
-      setSingleOffDate(null);
-    }
-    setShowOffPeriodModal(true);
-  };
-
-  const closeOffPeriodModal = () => {
-    setShowOffPeriodModal(false);
-    setEditingOffPeriodIndex(null);
-    setOffPeriodType("single");
-    setSingleOffDate(null);
-    setRangeStartDate(null);
-    setRangeEndDate(null);
-  };
-
-  const formatDateString = (date: Date): string => {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  };
-
-  const getTodayAtMidnight = (): Date => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return today;
-  };
-
-  const saveOffPeriod = () => {
-    if (offPeriodType === "single") {
-      if (!singleOffDate) {
-        Alert.alert("تنبيه", "يرجى اختيار تاريخ");
-        return;
-      }
-      // Validate that the date is not in the past
-      const today = getTodayAtMidnight();
-      const selectedDate = new Date(singleOffDate);
-      selectedDate.setHours(0, 0, 0, 0);
-      if (selectedDate < today) {
-        Alert.alert("تنبيه", "لا يمكن اختيار تاريخ في الماضي");
-        return;
-      }
-      const dateStr = formatDateString(singleOffDate);
-      const newPeriod = { date: dateStr };
-      
-      if (editingOffPeriodIndex !== null) {
-        // Update existing
-        const updated = [...editingOffPeriods];
-        updated[editingOffPeriodIndex] = newPeriod;
-        setEditingOffPeriods(updated);
-      } else {
-        // Add new
-        setEditingOffPeriods([...editingOffPeriods, newPeriod]);
-      }
-    } else {
-      if (!rangeStartDate || !rangeEndDate) {
-        console.log("❌ Missing range dates:", { 
-          hasRangeStartDate: !!rangeStartDate, 
-          hasRangeEndDate: !!rangeEndDate 
-        });
-        Alert.alert("تنبيه", "يرجى اختيار تاريخ البداية والنهاية");
-        return;
-      }
-      const today = getTodayAtMidnight();
-      const startDate = new Date(rangeStartDate);
-      startDate.setHours(0, 0, 0, 0);
-      const endDate = new Date(rangeEndDate);
-      endDate.setHours(0, 0, 0, 0);
-      
-      if (startDate < today) {
-        console.log("❌ Start date is in the past");
-        Alert.alert("تنبيه", "لا يمكن اختيار تاريخ البداية في الماضي");
-        return;
-      }
-      if (endDate < today) {
-        console.log("❌ End date is in the past");
-        Alert.alert("تنبيه", "لا يمكن اختيار تاريخ النهاية في الماضي");
-        return;
-      }
-      if (startDate > endDate) {
-        console.log("❌ Start date is after end date");
-        Alert.alert("تنبيه", "تاريخ البداية يجب أن يكون قبل تاريخ النهاية");
-        return;
-      }
-      const startStr = formatDateString(rangeStartDate);
-      const endStr = formatDateString(rangeEndDate);
-      const newPeriod = { startDate: startStr, endDate: endStr };
-      
-      console.log("✅ Adding/updating range off period:", newPeriod);
-      
-      if (editingOffPeriodIndex !== null) {
-        const updated = [...editingOffPeriods];
-        updated[editingOffPeriodIndex] = newPeriod;
-        setEditingOffPeriods(updated);
-        console.log("✅ Updated off period at index:", editingOffPeriodIndex, "New count:", updated.length);
-      } else {
-        const newOffPeriods = [...editingOffPeriods, newPeriod];
-        setEditingOffPeriods(newOffPeriods);
-        console.log("✅ Added new off period. Total periods:", newOffPeriods.length);
-      }
-    }
-    
-    console.log("✅ Closing off period modal");
-    closeOffPeriodModal();
-  };
-
-  const deleteOffPeriod = (index: number) => {
-    Alert.alert(
-      "تأكيد الحذف",
-      "هل أنت متأكدة من حذف هذه الإجازة؟",
-      [
-        { text: "إلغاء", style: "cancel" },
+    if (profile?.id) {
+      const name = profile.name?.trim() || 'الصالون';
+      return [
         {
-          text: "حذف",
-          style: "destructive",
-          onPress: () => {
-            setEditingOffPeriods(editingOffPeriods.filter((_, i) => i !== index));
-          },
+          id: profile.id,
+          name,
+          color: '#9884b4',
+          initials:
+            name
+              .split(/\s+/)
+              .map((part) => part[0])
+              .join('')
+              .slice(0, 2) || '•',
         },
-      ]
-    );
-  };
-
-  const handleSaveEmployee = async () => {
-    if (!editingName.trim() || !editingRole.trim()) {
-      Alert.alert("تنبيه", "الاسم والدور الوظيفي مطلوبان");
-      return;
+      ];
     }
-
-    if (editingServiceTags.length === 0) {
-      Alert.alert("تنبيه", "يجب اختيار علامة خدمة واحدة على الأقل");
-      return;
+    if (employeeData?.id) {
+      const name = employeeData.name?.trim() || 'خبيرة';
+      return [
+        {
+          id: employeeData.id,
+          name,
+          color: '#9884b4',
+          initials:
+            name
+              .split(/\s+/)
+              .map((part) => part[0])
+              .join('')
+              .slice(0, 2) || '•',
+        },
+      ];
     }
+    return [];
+  }, [profile, employeeData]);
 
-    if (!user?.stylistId || !user?.teamMemberId) {
-      Alert.alert("خطأ", "معرف الصالون أو الموظف غير موجود");
-      return;
+  const handleOpenCalendar = useCallback(() => {
+    router.push('/calendar');
+  }, []);
+
+  const closeEventDetailsModal = useCallback(() => {
+    setEventDetailsVisible(false);
+    setSelectedEventForDetails(null);
+  }, []);
+
+  const handleOpenEventDetails = useCallback((event: CalendarEvent) => {
+    setSelectedEventForDetails(event);
+    setEventDetailsVisible(true);
+  }, []);
+
+  const resolvedDetailsEvent = useMemo(() => {
+    if (!selectedEventForDetails) {
+      return null;
     }
+    const targetId = selectedEventForDetails.bookingDocumentId || selectedEventForDetails.id;
+    return salonEvents.find((item) => (item.bookingDocumentId || item.id) === targetId) ?? selectedEventForDetails;
+  }, [selectedEventForDetails, salonEvents]);
 
-    try {
-      setSavingEmployee(true);
-      
-      // Get current stylist document
-      const stylistRef = doc(db, 'stylists', user.stylistId);
-      const stylistSnap = await getDoc(stylistRef);
-      
-      if (!stylistSnap.exists()) {
-        Alert.alert("خطأ", "معرف الصالون غير موجود");
+  const resolvedFinalPriceEvent = useMemo(() => {
+    if (!selectedEventForFinalPrice) {
+      return null;
+    }
+    const targetId = selectedEventForFinalPrice.bookingDocumentId || selectedEventForFinalPrice.id;
+    return salonEvents.find((item) => (item.bookingDocumentId || item.id) === targetId) ?? selectedEventForFinalPrice;
+  }, [selectedEventForFinalPrice, salonEvents]);
+
+  const handleRequestFinalPriceFromDetails = useCallback((event: CalendarEvent) => {
+    setEventDetailsVisible(false);
+    setSelectedEventForFinalPrice(event);
+    setReturnToDetailsAfterPrice(true);
+    setFinalPriceModalVisible(true);
+  }, []);
+
+  const handleFinalPriceModalClose = useCallback(() => {
+    setFinalPriceModalVisible(false);
+    setSelectedEventForFinalPrice(null);
+    if (returnToDetailsAfterPrice && selectedEventForDetails) {
+      setReturnToDetailsAfterPrice(false);
+      setEventDetailsVisible(true);
+    }
+  }, [returnToDetailsAfterPrice, selectedEventForDetails]);
+
+  const handleFinalPriceSaved = useCallback(() => {
+    setFinalPriceModalVisible(false);
+    setSelectedEventForFinalPrice(null);
+    if (returnToDetailsAfterPrice && selectedEventForDetails) {
+      setReturnToDetailsAfterPrice(false);
+      setEventDetailsVisible(true);
+    }
+  }, [returnToDetailsAfterPrice, selectedEventForDetails]);
+
+  const handleEventDetailsChatPress = useCallback(
+    async (event: CalendarEvent) => {
+      if (!event.bookingDocumentId || !event.clientId || !user?.stylistId) return;
+      try {
+        await openBookingChatFromEvent(router, event, user.stylistId);
+      } catch (error) {
+        console.error('open chat error:', error);
+        Alert.alert('تعذر فتح المحادثة', 'حدث خطأ أثناء فتح المحادثة. حاولي مرة أخرى.');
+      }
+    },
+    [user?.stylistId]
+  );
+
+  const handleEventDetailsDeletePress = useCallback(
+    async (event: CalendarEvent) => {
+      try {
+        await NotificationService.getInstance().cancelReminder(event.id);
+      } catch (error) {
+        console.error('Failed to cancel appointment notification:', error);
+      }
+      const documentId = event.bookingDocumentId || event.id;
+      if (!documentId) {
+        Alert.alert('خطأ', 'لا يمكن حذف الموعد: معرف الحجز غير موجود');
         return;
       }
+      try {
+        await updateBookingStatus(documentId, 'cancelled_by_provider');
+        closeEventDetailsModal();
+      } catch (error: unknown) {
+        const message =
+          error instanceof Error && error.message === BOOKING_CANCEL_FORBIDDEN_MESSAGE
+            ? BOOKING_CANCEL_FORBIDDEN_MESSAGE
+            : 'فشل حذف الموعد';
+        Alert.alert('غير متاح', message);
+      }
+    },
+    [closeEventDetailsModal]
+  );
 
-      const stylistData = stylistSnap.data() as any;
-      const currentTeam = stylistData.team || [];
-      
-      // Update employee data in team array
-      // IMPORTANT: This must match exactly what TeamMemberModal saves in profile.tsx
-      const memberData: any = {
-        id: user.teamMemberId,
-        name: editingName.trim(),
-        role: editingRole.trim(),
-        employeeRole: "employee", // Always employee, cannot change
-      };
-      
-      // Only add optional fields if they have values (Firestore doesn't accept undefined)
-      if (editingPhoto) {
-        memberData.photo = editingPhoto;
-      }
-      
-      if (editingServiceTags.length > 0) {
-        memberData.serviceTags = editingServiceTags;
-      }
-      
-      // Preserve existing invite credentials if they exist
-      if (employeeData?.inviteCredentials) {
-        memberData.inviteCredentials = employeeData.inviteCredentials;
-      }
-      
-      // Preserve firebaseUid if it exists
-      const firebaseUid = (user as any).firebaseUid || employeeData?.firebaseUid;
-      if (firebaseUid) {
-        memberData.firebaseUid = firebaseUid;
-      }
-      
-      const updatedMember = memberData as StylistTeamMember;
-      
-      console.log("💾 Saving employee data (from employee modal):", JSON.stringify(updatedMember, null, 2));
-      console.log("🔍 Current team before update:", currentTeam.map((m: any) => ({ 
-        id: m.id, 
-        name: m.name, 
-        employeeRole: m.employeeRole,
-        firebaseUid: m.firebaseUid 
-      })));
-      console.log("🔍 Looking for team member with:", { 
-        teamMemberId: user.teamMemberId, 
-        firebaseUid: (user as any).firebaseUid 
-      });
+  const nowMs = useTickingNowMs(15_000);
+  const nextAppointmentCandidate =
+    todayAppointmentsLoading || !Number.isFinite(nowMs)
+      ? null
+      : getNextUpcomingBooking(allBookings, new Date(nowMs));
+  const nextAppointment =
+    nextAppointmentCandidate &&
+    isBookingStillActive(
+      nextAppointmentCandidate.start,
+      nextAppointmentCandidate.end,
+      nowMs
+    )
+      ? nextAppointmentCandidate
+      : null;
 
-      // CRITICAL SECURITY: Find the exact team member to update
-      // We MUST be 100% certain we're updating the correct employee, not the admin!
-      const currentFirebaseUid = firebaseUser?.uid || (user as any).firebaseUid || employeeData?.firebaseUid;
-      
-      console.log("🔒 SECURITY CHECK - Current user Firebase UID:", firebaseUser?.uid);
-      console.log("🔒 SECURITY CHECK - Looking for employee with:", {
-        teamMemberId: user.teamMemberId,
-        firebaseUid: currentFirebaseUid,
-        isEmployee: isEmployee
-      });
-      
-      // CRITICAL: Log all team members for debugging
-      console.log("🔍 All team members before search:", currentTeam.map((m: any, idx: number) => ({
-        index: idx,
-        id: m.id,
-        name: m.name,
-        employeeRole: m.employeeRole,
-        firebaseUid: m.firebaseUid || (m as any).inviteCredentials?.firebaseUid
-      })));
-      
-      // Find the team member - MUST match employee, not admin
-      let foundMemberIndex = -1;
-      let foundMember: any = null;
-      
-      // CRITICAL: First, verify we're looking for an employee (not admin)
-      if (!isEmployee) {
-        console.error("❌ FATAL: handleSaveEmployee called but user is not an employee!");
-        Alert.alert("خطأ", "هذه الوظيفة للموظفين فقط.");
-        return;
+  const isTodayOff = useMemo(() => {
+    const today = new Date();
+    const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+    const todayName = dayNames[today.getDay()];
+    const todayYmd = toLocalISODate(today);
+
+    if (isEmployee && employeeData) {
+      if (employeeData.offPeriods) {
+        const offSet = expandOffPeriodsToDateSet(employeeData.offPeriods as any);
+        if (offSet.has(todayYmd)) return true;
       }
-      
-      // Search for employee by ID first (most reliable)
-      for (let i = 0; i < currentTeam.length; i++) {
-        const member = currentTeam[i];
-        
-        // CRITICAL: Skip admin members - we should NEVER update admin from employee modal
-        if (member.employeeRole === "admin") {
-          console.log("⏭️ Skipping admin member at index", i, ":", member.id, member.name);
-          continue;
-        }
-        
-        // First, try exact ID match (most reliable)
-        if (member.id === user.teamMemberId) {
-          foundMemberIndex = i;
-          foundMember = member;
-          console.log("✅ Found team member by exact ID match at index:", i, "Name:", member.name, "ID:", member.id);
-          break;
-        }
+      if (employeeData.scheduleTemplate) {
+        const daySchedule = employeeData.scheduleTemplate[todayName];
+        if (!daySchedule || !daySchedule.available) return true;
       }
-      
-      // If not found by ID, try firebaseUid match (but ONLY for employees, not admin)
-      if (foundMemberIndex === -1 && currentFirebaseUid) {
-        console.log("🔍 ID match failed, trying firebaseUid match...");
-        for (let i = 0; i < currentTeam.length; i++) {
-          const member = currentTeam[i];
-          
-          // CRITICAL: Skip admin members
-          if (member.employeeRole === "admin") {
-            console.log("⏭️ Skipping admin member at index", i, "during firebaseUid search");
-            continue;
+      return false;
+    }
+
+    if (profile) {
+      if (profile.team) {
+        const adminMember = profile.team.find(
+          (m) => m.employeeRole === 'admin' || m.id === profile.id
+        );
+        if (adminMember) {
+          if (adminMember.offPeriods) {
+            const offSet = expandOffPeriodsToDateSet(adminMember.offPeriods as any);
+            if (offSet.has(todayYmd)) return true;
           }
-          
-          const memberFirebaseUid = member.firebaseUid || (member as any).inviteCredentials?.firebaseUid;
-          if (memberFirebaseUid === currentFirebaseUid) {
-            // CRITICAL: Double-check this is the right member
-            if (foundMemberIndex === -1) {
-              foundMemberIndex = i;
-              foundMember = member;
-              console.log("✅ Found team member by firebaseUid match at index:", i, "Name:", member.name, "UID:", memberFirebaseUid);
-            } else {
-              console.error("❌ FATAL: Multiple employees found with same firebaseUid!");
-              Alert.alert("خطأ", "تم العثور على موظفين متعددين بنفس المعرف. يرجى الاتصال بالدعم.");
-              return;
+          if (adminMember.scheduleTemplate && Object.keys(adminMember.scheduleTemplate).length > 0) {
+            const daySchedule = adminMember.scheduleTemplate[todayName];
+            if (!daySchedule || daySchedule.available === false) {
+              return true;
             }
+            return false;
           }
         }
       }
-      
-      // SAFETY CHECK: Verify we found the correct member
-      if (foundMemberIndex === -1 || !foundMember) {
-        console.error("❌ FATAL: Employee team member not found in team array!");
-        console.error("❌ Available team members:", currentTeam.map((m: any) => ({
-          id: m.id,
-          name: m.name,
-          employeeRole: m.employeeRole,
-          firebaseUid: m.firebaseUid
-        })));
-        Alert.alert(
-          "خطأ خطير", 
-          "لم يتم العثور على بيانات الموظف في قائمة الفريق. يرجى إعادة تسجيل الدخول أو الاتصال بالدعم."
-        );
-        return;
-      }
-      
-      console.log("✅ Found member to update:", {
-        index: foundMemberIndex,
-        id: foundMember.id,
-        name: foundMember.name,
-        employeeRole: foundMember.employeeRole,
-        firebaseUid: foundMember.firebaseUid
-      });
-      
-      // CRITICAL SAFETY CHECK: Verify this is NOT an admin account
-      if (foundMember.employeeRole === "admin") {
-        console.error("❌ FATAL SECURITY ERROR: Attempted to update admin account from employee modal!");
-        console.error("❌ This should NEVER happen - BLOCKING update to prevent data corruption");
-        Alert.alert(
-          "خطأ أمني خطير", 
-          "تم منع التحديث لحماية حساب الآدمن. يرجى الاتصال بالدعم."
-        );
-        return;
-      }
-      
-      // CRITICAL SAFETY CHECK: Verify we're not changing employeeRole from employee to admin
-      if (foundMember.employeeRole === "employee" && updatedMember.employeeRole !== "employee") {
-        console.error("❌ FATAL: Attempted to change employee role - BLOCKED!");
-        Alert.alert(
-          "خطأ", 
-          "لا يمكن تغيير دور الموظف. هذا خطأ في النظام."
-        );
-        return;
-      }
-      
-      // CRITICAL SAFETY CHECK: Verify the found member's firebaseUid matches current user
-      if (currentFirebaseUid) {
-        const memberFirebaseUid = foundMember.firebaseUid || (foundMember as any).inviteCredentials?.firebaseUid;
-        if (memberFirebaseUid && memberFirebaseUid !== currentFirebaseUid) {
-          console.error("❌ FATAL SECURITY ERROR: Firebase UID mismatch!");
-          console.error("❌ Found member UID:", memberFirebaseUid, "Current user UID:", currentFirebaseUid);
-          Alert.alert(
-            "خطأ أمني", 
-            "عدم تطابق في بيانات المستخدم. يرجى إعادة تسجيل الدخول."
-          );
-          return;
+
+      if (profile.workingHours && Object.keys(profile.workingHours).length > 0) {
+        const todayHours = profile.workingHours[todayName];
+        if (!todayHours || !todayHours.available) {
+          return true;
         }
       }
-      
-      // CRITICAL: Create a DEEP copy of the team array to ensure we don't modify original
-      const updatedTeam = currentTeam.map((m: any) => ({ ...m }));
-      
-      // CRITICAL SAFETY CHECK: Store admin data BEFORE any changes
-      const adminMembersBefore = currentTeam
-        .filter((m: any) => m.employeeRole === "admin")
-        .map((m: any) => ({ ...m })); // Deep copy
-      const adminCountBefore = adminMembersBefore.length;
-      console.log("🔒 SECURITY: Admin count before update:", adminCountBefore);
-      console.log("🔒 SECURITY: Admin members before update:", adminMembersBefore.map((m: any) => ({
-        id: m.id,
-        name: m.name,
-        employeeRole: m.employeeRole
-      })));
-      
-      // CRITICAL: Verify the member we're about to update is NOT an admin
-      if (foundMember.employeeRole === "admin") {
-        console.error("❌ FATAL SECURITY ERROR: Attempted to update admin from employee modal!");
-        Alert.alert(
-          "خطأ أمني خطير", 
-          "لا يمكن تحديث حساب الآدمن من واجهة الموظف. تم منع العملية."
-        );
-        return;
-      }
-      
-      // CRITICAL: Verify updatedMember is NOT an admin
-      if (updatedMember.employeeRole === "admin") {
-        console.error("❌ FATAL SECURITY ERROR: Attempted to set employeeRole to admin!");
-        Alert.alert(
-          "خطأ أمني خطير", 
-          "لا يمكن تغيير دور الموظف إلى آدمن. تم منع العملية."
-        );
-        return;
-      }
-      
-      // CRITICAL: Ensure updatedMember.employeeRole is "employee" (never admin)
-      updatedMember.employeeRole = "employee";
-      
-      // Merge so we don't drop fields; always persist schedule + off periods explicitly
-      const mergedMember: StylistTeamMember = {
-        ...foundMember,
-        ...updatedMember,
-      };
-
-      updatedTeam[foundMemberIndex] = mergedMember;
-      
-      // CRITICAL SAFETY CHECK: Verify all admin members are still intact
-      const adminMembersAfter = updatedTeam
-        .filter((m: any) => m.employeeRole === "admin")
-        .map((m: any) => ({ ...m })); // Deep copy
-      const adminCountAfter = adminMembersAfter.length;
-      console.log("🔒 SECURITY: Admin count after update:", adminCountAfter);
-      console.log("🔒 SECURITY: Admin members after update:", adminMembersAfter.map((m: any) => ({
-        id: m.id,
-        name: m.name,
-        employeeRole: m.employeeRole
-      })));
-      
-      // CRITICAL SAFETY CHECK: Verify admin count hasn't changed
-      if (adminCountBefore !== adminCountAfter) {
-        console.error("❌ FATAL SECURITY ERROR: Admin count changed during update!");
-        console.error("❌ Before:", adminCountBefore, "After:", adminCountAfter);
-        Alert.alert(
-          "خطأ أمني خطير", 
-          "تم اكتشاف محاولة تعديل على حساب الآدمن. تم منع الحفظ لحماية البيانات."
-        );
-        return;
-      }
-      
-      // CRITICAL SAFETY CHECK: Verify each admin member is unchanged
-      for (const adminBefore of adminMembersBefore) {
-        const adminAfter = adminMembersAfter.find((a: any) => a.id === adminBefore.id);
-        if (!adminAfter) {
-          console.error("❌ FATAL SECURITY ERROR: Admin member missing after update!", adminBefore.id);
-          Alert.alert(
-            "خطأ أمني خطير", 
-            "تم اكتشاف محاولة حذف حساب الآدمن. تم منع الحفظ."
-          );
-          return;
-        }
-        // Verify critical fields haven't changed
-        if (adminAfter.employeeRole !== "admin" || 
-            adminAfter.name !== adminBefore.name ||
-            adminAfter.id !== adminBefore.id) {
-          console.error("❌ FATAL SECURITY ERROR: Admin member data changed!", {
-            before: adminBefore,
-            after: adminAfter
-          });
-          Alert.alert(
-            "خطأ أمني خطير", 
-            "تم اكتشاف محاولة تعديل بيانات الآدمن. تم منع الحفظ."
-          );
-          return;
-        }
-      }
-      
-      // CRITICAL SAFETY CHECK: Verify admin still exists in team
-      const adminExists = updatedTeam.some((m: any) => m.employeeRole === "admin");
-      if (!adminExists) {
-        console.error("❌ FATAL SECURITY ERROR: No admin found in team array after update!");
-        Alert.alert(
-          "خطأ أمني خطير", 
-          "تم اكتشاف محاولة حذف حساب الآدمن. تم منع الحفظ لحماية البيانات."
-        );
-        return;
-      }
-      
-      // CRITICAL SAFETY CHECK: Verify no duplicate IDs in team array
-      const teamIds = updatedTeam.map((m: any) => m.id);
-      const duplicateIds = teamIds.filter((id: string, index: number) => teamIds.indexOf(id) !== index);
-      if (duplicateIds.length > 0) {
-        console.error("❌ FATAL ERROR: Duplicate IDs found in team array:", duplicateIds);
-        Alert.alert(
-          "خطأ خطير", 
-          "تم اكتشاف تكرار في بيانات الفريق. تم منع الحفظ لحماية البيانات."
-        );
-        return;
-      }
-      
-      // CRITICAL SAFETY CHECK: Verify we're not updating more than one member
-      const changedMembers = updatedTeam.filter((m: any, idx: number) => {
-        const original = currentTeam[idx];
-        return original && (m.id !== original.id || m.name !== original.name || m.employeeRole !== original.employeeRole);
-      });
-      if (changedMembers.length > 1) {
-        console.error("❌ FATAL ERROR: More than one member changed!", changedMembers);
-        Alert.alert(
-          "خطأ خطير", 
-          "تم اكتشاف تعديل على أكثر من عضو. تم منع الحفظ."
-        );
-        return;
-      }
-      
-      console.log("✅ Team array updated safely. Member at index", foundMemberIndex, "replaced.");
-      console.log("✅ Final team array:", updatedTeam.map((m: any) => ({
-        id: m.id,
-        name: m.name,
-        employeeRole: m.employeeRole
-      })));
-
-      // Save to Firestore
-      // IMPORTANT: This must save to the same location as providerApi.updateProfile({ team: ... })
-      await updateDoc(stylistRef, {
-        team: updatedTeam,
-      });
-      
-      console.log("✅ Employee data saved to Firestore. Updated team array:", updatedTeam.length, "members");
-
-      // Reload employee data to ensure we have the latest from Firestore
-      const updated = await stylistFirebaseService.getEmployeeTeamMemberData(
-        user.stylistId,
-        user.teamMemberId,
-        (firebaseUser as any)?.uid
-      );
-      setEmployeeData(updated);
-      
-      console.log("✅ Employee data reloaded from Firestore:", {
-        name: updated?.name,
-        role: updated?.role,
-        photo: updated?.photo ? "exists" : "null",
-        serviceTags: updated?.serviceTags?.length || 0,
-        offPeriods: updated?.offPeriods?.length || 0,
-        scheduleTemplate: updated?.scheduleTemplate ? Object.keys(updated.scheduleTemplate).length + " days" : "none"
-      });
-      
-      Alert.alert("نجح", "تم حفظ التغييرات بنجاح");
-      setShowEmployeeAccountModal(false);
-    } catch (error: any) {
-      console.error("Error saving employee:", error);
-      Alert.alert("خطأ", error.message || "تعذّر حفظ التغييرات");
-    } finally {
-      setSavingEmployee(false);
     }
-  };
+
+    return false;
+  }, [isEmployee, employeeData, profile]);
+
+  const bookingStatus = useMemo(() => {
+    if (!isAdmin || !profile) return null;
+
+    const minNoticeLine = hasMinBookingNotice(profile)
+      ? `\nأقرب موعد للحجز: ${getMinNoticeSummary(profile)}.`
+      : '';
+
+    if (!profile.maxBookingPeriodType || profile.maxBookingPeriodType === 'months') {
+      return {
+        color: '#2e7d32',
+        text: 'متاح للحجز',
+        detail: profile.maxBookingPeriodType === 'months'
+          ? `يتم تجديد فترة الحجز المتاحة للعميلات تلقائياً\n(مفتوح لمدة ${profile.maxBookingMonths} ${profile.maxBookingMonths === 1 ? 'شهر' : 'أشهر'}).${minNoticeLine}`
+          : `التقويم مفتوح دائماً لاستقبال الحجوزات\n(يمكنكِ تقييد الفترة من إعدادات الحساب).${minNoticeLine}`,
+      };
+    }
+
+    if (profile.maxBookingPeriodType === 'custom' && profile.maxBookingDate) {
+      const maxDate = new Date(profile.maxBookingDate + 'T00:00:00');
+      const diff = differenceInDays(maxDate, startOfDay(new Date()));
+
+      if (diff < 0) {
+        return {
+          color: '#d32f2f',
+          text: 'الحجز متوقف',
+          detail: 'انتهت الفترة المتاحة للحجوزات!\nلن تتمكن العميلات من حجز مواعيد جديدة حتى تقومي بتمديد التاريخ من إدارة الحساب.',
+        };
+      }
+      if (diff <= 7) {
+        return {
+          color: '#fbc02d',
+          text: 'ينتهي قريباً',
+          detail: `متبقي ${diff === 0 ? 'أقل من يوم' : `${diff} ${diff <= 2 ? 'يوم' : 'أيام'}`} لنهاية فترة الحجز.\nيرجى تمديدها من إدارة الحساب.`,
+        };
+      }
+      return {
+        color: '#2e7d32',
+        text: 'متاح للحجز',
+        detail: `التقويم مفتوح لاستقبال الحجوزات حتى تاريخ ${format(maxDate, 'd MMMM yyyy', { locale: ar })}.${minNoticeLine}`,
+      };
+    }
+    return null;
+  }, [isAdmin, profile]);
 
   if (!fontsLoaded || loading) {
     return (
@@ -1106,83 +536,81 @@ export default function HomePage() {
   const thisWeekTotal = weeklyEarnings ? weeklyEarnings.thisWeek.reduce((a, b) => a + b, 0) : 0;
   const lastWeekTotal = weeklyEarnings ? weeklyEarnings.lastWeek.reduce((a, b) => a + b, 0) : 0;
   const weeklyDelta = thisWeekTotal - lastWeekTotal;
-  const nextAppointment = todayAppointmentsLoading
-    ? null
-    : getNextUpcomingBooking(allBookings);
-  const nextAppointmentClient =
-    (nextAppointment as any)?.clientName ||
-    (nextAppointment as any)?.title ||
-    "موعد قادم";
-  const nextAppointmentTime = nextAppointment
-    ? getTimeString(new Date((nextAppointment as any).start))
-    : "";
+  const salonLogoUrl = resolveProviderLogoUrl(profile);
 
   // Show same dashboard for both admin and employee
   // Only difference: "Manage Account" button goes to different pages
+
   return (
     <SafeAreaView style={styles.container} edges={['left', 'right']}>
+
       <AppHeader />
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: tabBottomPadding }]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Header: Greeting + profile */}
         <View style={styles.header}>
-          <View style={styles.headerTop}>
-            <View style={styles.greetingSection}>
-              <Text style={styles.greeting}>
-                {new Date().getHours() < 12 ? "صباح الخير" : "مساء الخير"}
-              </Text>
-              <Text style={styles.name}>{profile?.name || user?.name || "مستخدم"}</Text>
-              <Text style={styles.heroSubtitle}>لوحة اليوم - متابعة سريعة لأهم مؤشرات العمل</Text>
-            </View>
-            <View style={styles.profileSection}>
-              <View style={styles.profileImageContainer}>
-                {profile?.profileImage ? (
-                  <Image source={{ uri: profile.profileImage }} style={styles.profileImage} />
-                ) : (
-                  <View style={styles.profileImagePlaceholder}>
-                    <Ionicons name="person" size={24} color={ACCENT} />
-                  </View>
-                )}
-              </View>
+          <View style={styles.greetingRow}>
+            <Text style={styles.greeting}>
+              {new Date().getHours() < 12 ? "صباح الخير" : "مساء الخير"}
+            </Text>
+          </View>
+
+          <View style={styles.nameRow}>
+            <Text style={styles.name} numberOfLines={2}>
+              {profile?.name || user?.name || "مستخدم"}
+            </Text>
+            <View style={styles.profileImageContainer}>
+              {salonLogoUrl ? (
+                <Image source={{ uri: salonLogoUrl }} style={styles.profileImage} />
+              ) : (
+                <View style={styles.profileImagePlaceholder}>
+                  <Ionicons name="storefront-outline" size={24} color={ACCENT} />
+                </View>
+              )}
+              {bookingStatus ? (
+                <TouchableOpacity
+                  style={[
+                    styles.statusBadge,
+                    { backgroundColor: bookingStatus.color },
+                  ]}
+                  onPress={() => setShowStatusTooltip(true)}
+                  activeOpacity={0.85}
+                  accessibilityLabel="حالة الحجز"
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                />
+              ) : null}
             </View>
           </View>
 
-          <View style={styles.quickStatsRow}>
-            <View style={styles.quickStatCard}>
-              <View style={styles.quickStatInner}>
-                <Text style={styles.quickStatLabel}>مواعيد اليوم</Text>
-                <View style={styles.quickStatValueWrap}>
-                  <Text style={styles.quickStatValue}>
-                    {todayAppointmentsLoading ? '…' : String(todayAppointments.length)}
-                  </Text>
+          <Modal
+            visible={showStatusTooltip}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setShowStatusTooltip(false)}
+          >
+            <TouchableOpacity
+              style={{ flex: 1 }}
+              activeOpacity={1}
+              onPress={() => setShowStatusTooltip(false)}
+            >
+              <View style={styles.statusTooltip}>
+                <View style={styles.statusTooltipArrow} />
+                <View style={{ width: '100%' }}>
+                  {bookingStatus?.detail?.split('\n').map((line, index) => (
+                    <Text key={index} style={styles.statusTooltipText}>
+                      {line}
+                    </Text>
+                  ))}
                 </View>
               </View>
-            </View>
-            <View style={styles.quickStatCard}>
-              <View style={styles.quickStatInner}>
-                <Text style={styles.quickStatLabel}>مؤشر اليوم</Text>
-                <View style={styles.quickStatTrendRow}>
-                  <Ionicons
-                    name={earningsChange >= 0 ? 'trending-up' : 'trending-down'}
-                    size={14}
-                    color={earningsChange >= 0 ? '#2e7d32' : '#d32f2f'}
-                  />
-                  <Text
-                    style={[
-                      styles.quickStatTrendValue,
-                      { color: earningsChange >= 0 ? '#2e7d32' : '#d32f2f' },
-                    ]}
-                  >
-                    {earningsChange >= 0 ? '+' : ''}
-                    {earningsPercent}%
-                  </Text>
-                </View>
-              </View>
-            </View>
-          </View>
+            </TouchableOpacity>
+          </Modal>
 
           {/* Account Management Ribbon - Only for employees */}
           {isEmployee && (
-            <Pressable
+            <AnimatedCard
               style={styles.completionBanner}
               onPress={async () => {
                 // Reload employee data when opening modal
@@ -1215,109 +643,32 @@ export default function HomePage() {
                   </Text>
                 </View>
               </View>
-            </Pressable>
+            </AnimatedCard>
           )}
         </View>
 
-        {nextAppointment && (
-          <Pressable style={styles.nextAppointmentCard} onPress={() => router.push("/calendar")}>
-            <View style={styles.nextAppointmentTop}>
-              <Text style={styles.nextAppointmentLabel}>الموعد القادم</Text>
-              <Ionicons name="chevron-back" size={16} color="#6b5a84" />
-            </View>
-            <Text style={styles.nextAppointmentClient}>{nextAppointmentClient}</Text>
-            <View style={styles.nextAppointmentMetaRow}>
-              <Ionicons name="time-outline" size={14} color="#6b5a84" />
-              <Text style={styles.nextAppointmentMetaText}>{nextAppointmentTime}</Text>
-            </View>
-          </Pressable>
-        )}
-
-        {/* Today's Dashboard */}
         <View style={styles.dashboard}>
-          {/* Today's Appointments */}
-        <View style={styles.card}>
-            <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>مواعيد اليوم</Text>
-            </View>
-            {todayAppointmentsLoading ? (
-              <View style={styles.appointmentsLoadingContainer}>
-                <ActivityIndicator size="small" color="#9884b4" />
-                <Text style={styles.appointmentsLoadingText}>جاري تحميل المواعيد...</Text>
-              </View>
-            ) : todayAppointments.length === 0 ? (
-              <Text style={styles.emptyText}>لا توجد مواعيد اليوم</Text>
-            ) : (
-              <View style={styles.appointmentsList}>
-                {todayAppointments.map((apt) => {
-                  // Get employee name (similar to calendar logic)
-                  let employeeName = (apt as any).employeeName || (apt as any).providerName;
-                  
-                  // Check permissions for status update
-                  const eventEmpId = String(apt.employeeId || '');
-                  const currentEmpId = String(user?.employeeId || '');
-                  const canUpdate = isAdmin || (isExpert && eventEmpId === currentEmpId && currentEmpId !== '');
-                  const canChangeStatus = canOpenBookingStatusModal(apt.bookingStatus, canUpdate);
-                  
-                  // Use bookingDocumentId as key for unique identification (not orderId)
-                  const uniqueKey = (apt as any).bookingDocumentId || apt.id;
+          {nextAppointment ? (
+            <NextAppointmentCard
+              appointment={nextAppointment}
+              onPress={handleOpenCalendar}
+            />
+          ) : null}
 
-                  return (
-                    <AppointmentCard
-                      key={uniqueKey}
-                      event={apt}
-                      employeeName={employeeName}
-                      canUpdateStatus={canChangeStatus}
-                      onPress={() => router.push("/calendar")}
-                      onStatusPress={(event) => {
-                        setSelectedEventForStatus(event);
-                        setStatusModalVisible(true);
-                      }}
-                      formatDate={formatEventDate}
-                      variant="home"
-                    />
-                  );
-                })}
-              </View>
-            )}
-            <TouchableOpacity
-              style={styles.viewAllBtn}
-              onPress={() => router.push("/calendar")}
-            >
-              <Text style={styles.viewAllText}>عرض كل المواعيد</Text>
-              <Ionicons name="chevron-back" size={16} color="#666" />
-            </TouchableOpacity>
-        </View>
+          <TodayAppointmentsCard
+            appointments={calendarTodayAppointments}
+            loading={todayAppointmentsLoading}
+            isTodayOff={isTodayOff}
+            isAdmin={isAdmin}
+            onPressAppointment={handleOpenEventDetails}
+            onViewAll={handleOpenCalendar}
+          />
 
         {/* Weekly Earnings Chart */}
           {weeklyEarnings && (
             <View style={styles.card}>
               <View style={styles.cardHeader}>
                 <Text style={styles.cardTitle}>إيرادات الأسبوع</Text>
-                <View style={styles.earningsChange}>
-                  {(() => {
-                    const change = weeklyDelta;
-                    const changePercent = lastWeekTotal > 0 ? Math.round((change / lastWeekTotal) * 100) : 0;
-                    return (
-                      <>
-                        {change >= 0 ? (
-                          <Ionicons name="trending-up" size={16} color="#2e7d32" />
-                        ) : (
-                          <Ionicons name="trending-down" size={16} color="#d32f2f" />
-                        )}
-                        <Text
-                          style={[
-                            styles.earningsChangeText,
-                            { color: change >= 0 ? "#2e7d32" : "#d32f2f" },
-                          ]}
-                        >
-                          {change >= 0 ? "+" : ""}
-                          {changePercent}%
-                        </Text>
-                      </>
-                    );
-                  })()}
-                </View>
               </View>
               <View style={styles.chartContainer}>
                 <WeeklyEarningsChart
@@ -1341,13 +692,13 @@ export default function HomePage() {
                 <View style={styles.summaryItem}>
                   <Text style={styles.summaryLabel}>هذا الأسبوع</Text>
                   <Text style={styles.summaryValue}>
-                    {thisWeekTotal.toLocaleString("en-US")} ر.س
+                  <SarAmount amount={thisWeekTotal} style={styles.summaryValue} />
                   </Text>
                 </View>
                 <View style={styles.summaryItem}>
                   <Text style={styles.summaryLabel}>الأسبوع السابق</Text>
                   <Text style={styles.summaryValue}>
-                    {lastWeekTotal.toLocaleString("en-US")} ر.س
+                  <SarAmount amount={lastWeekTotal} style={styles.summaryValue} />
                   </Text>
                 </View>
               </View>
@@ -1358,601 +709,33 @@ export default function HomePage() {
 
       {/* Employee Account Management Modal - Full Edit Modal */}
       {isEmployee && (
-        <>
-          <Modal
-            visible={showEmployeeAccountModal}
-            animationType="slide"
-            transparent={true}
-            onRequestClose={() => setShowEmployeeAccountModal(false)}
-          >
-            <View style={styles.modalOverlay}>
-              <ScrollView 
-                style={styles.modalContent} 
-                contentContainerStyle={{ paddingBottom: 24, paddingHorizontal: 24 }}
-                showsVerticalScrollIndicator={true}
-              >
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>إدارة الحساب</Text>
-                  <TouchableOpacity onPress={() => setShowEmployeeAccountModal(false)}>
-                    <Ionicons name="close" size={24} color="#666" />
-                  </TouchableOpacity>
-                </View>
-
-                {loading ? (
-                  <View style={styles.modalLoading}>
-                    <ActivityIndicator size="large" color={ACCENT} />
-                    <Text style={styles.modalText}>جاري تحميل البيانات...</Text>
-                  </View>
-                ) : employeeData ? (
-                  <>
-                    {/* Photo Upload */}
-                    <View style={styles.employeeField}>
-                      <Text style={styles.employeeLabel}>الصورة الشخصية</Text>
-                      <View style={styles.imageUploadContainer}>
-                        {editingPhoto ? (
-                          <View style={styles.imagePreview}>
-                            <Image source={{ uri: editingPhoto }} style={styles.imagePreviewImage} />
-                            <TouchableOpacity
-                              style={styles.imageRemoveBtn}
-                              onPress={() => setEditingPhoto(null)}
-                            >
-                              <Ionicons name="close-circle" size={24} color="#fff" />
-                            </TouchableOpacity>
-                          </View>
-                        ) : (
-                          <TouchableOpacity
-                            style={styles.imagePlaceholder}
-                            onPress={handlePhotoUpload}
-                            disabled={uploadingPhoto}
-                          >
-                            <Ionicons name="person" size={40} color="#ccc" />
-                            <Text style={styles.imagePlaceholderText}>لا توجد صورة</Text>
-                          </TouchableOpacity>
-                        )}
-                        <TouchableOpacity
-                          style={[styles.imageUploadBtn, uploadingPhoto && styles.imageUploadBtnDisabled]}
-                          onPress={handlePhotoUpload}
-                          disabled={!!uploadingPhoto}
-                        >
-                          {uploadingPhoto ? (
-                            <ActivityIndicator size="small" color="#fff" />
-                          ) : (
-                            <>
-                              <Ionicons name="cloud-upload-outline" size={20} color="#fff" />
-                              <Text style={styles.imageUploadBtnText}>
-                                {editingPhoto ? "تغيير الصورة" : "رفع صورة"}
-                              </Text>
-                            </>
-                          )}
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-
-                    {/* Name */}
-                    <View style={styles.employeeField}>
-                      <Text style={styles.employeeLabel}>الاسم *</Text>
-                      <TextInput
-                        value={editingName}
-                        onChangeText={setEditingName}
-                        style={styles.employeeInput}
-                        placeholder="اسمك"
-                        textAlign="right"
-                      />
-                    </View>
-
-                    {/* Role */}
-                    <View style={styles.employeeField}>
-                      <Text style={styles.employeeLabel}>الدور الوظيفي *</Text>
-                      <TextInput
-                        value={editingRole}
-                        onChangeText={setEditingRole}
-                        style={styles.employeeInput}
-                        placeholder="مثال: مصففة شعر، خبيرة مكياج"
-                        textAlign="right"
-                      />
-                    </View>
-
-                    {/* Service Tags */}
-                    <View style={styles.employeeField}>
-                      <Text style={styles.employeeLabel}>علامات الخدمة *</Text>
-                      <Text style={[styles.employeeHint, { marginBottom: 12 }]}>
-                        اختري واحدة على الأقل من المجموعات المتوفرة
-                      </Text>
-                      
-                      {availableServiceGroups.length === 0 ? (
-                        <View>
-                          <Text style={[styles.employeeHint, { color: "#999", marginBottom: 8 }]}>
-                            لا توجد مجموعات خدمات متاحة.
-                          </Text>
-                          <Text style={[styles.employeeHint, { color: "#666", fontSize: 12 }]}>
-                            يرجى إضافة خدمات في صفحة "إدارة الحساب" أولاً، وتأكد من إدخال "المجموعة" لكل خدمة.
-                          </Text>
-                        </View>
-                      ) : (
-                        <View style={styles.tagsContainer}>
-                          {/* Display all available groups, with selected ones highlighted */}
-                          {availableServiceGroups.map((group: string) => {
-                            const isSelected = editingServiceTags.includes(group);
-                            return (
-                              <TouchableOpacity
-                                key={group}
-                                style={[
-                                  styles.tagButton,
-                                  isSelected && styles.tagButtonSelected,
-                                ]}
-                                onPress={() => toggleServiceTag(group)}
-                              >
-                                <Text
-                                  style={[
-                                    styles.tagButtonText,
-                                    isSelected && styles.tagButtonTextSelected,
-                                  ]}
-                                >
-                                  {group}
-                                </Text>
-                                {isSelected && (
-                                  <Ionicons name="checkmark" size={18} color="#fff" style={{ marginRight: 6 }} />
-                                )}
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </View>
-                      )}
-                    </View>
-
-                    <View style={[styles.employeeField, { marginTop: 24 }]}>
-                      <Text style={[styles.employeeHint, { textAlign: 'right' }]}>
-                        ساعات العمل والإجازات تُعدَّل من أيقونة الساعة في التقويم.
-                      </Text>
-                    </View>
-
-                    {/* Save Button */}
-                    <TouchableOpacity
-                      style={[styles.saveEmployeeBtn, savingEmployee && styles.saveEmployeeBtnDisabled]}
-                      onPress={handleSaveEmployee}
-                      disabled={savingEmployee}
-                    >
-                      <Text style={styles.saveEmployeeBtnText}>
-                        {savingEmployee ? "جاري الحفظ..." : "حفظ التغييرات"}
-                      </Text>
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <View style={styles.modalLoading}>
-                    <Text style={styles.modalText}>لا توجد بيانات متاحة</Text>
-                  </View>
-                )}
-              </ScrollView>
-            </View>
-          </Modal>
-
-          {/* Time Picker Modal */}
-          <Modal
-            visible={showTimePickerModal}
-            transparent={true}
-            animationType="fade"
-            onRequestClose={() => setShowTimePickerModal(false)}
-          >
-            <TouchableOpacity
-              style={styles.timePickerOverlay}
-              activeOpacity={1}
-              onPress={() => {
-                saveTime();
-              }}
-            >
-              <View style={styles.timePickerContent}>
-                <View style={styles.timePickerHeader}>
-                  <Text style={styles.timePickerTitle}>اختر الوقت</Text>
-                  <TouchableOpacity onPress={saveTime}>
-                    <Ionicons name="checkmark" size={24} color={ACCENT} />
-                  </TouchableOpacity>
-                </View>
-                <View style={styles.timePickerBody}>
-                  <View style={styles.timePickerRow}>
-                    <Text style={styles.timePickerLabel}>الساعة:</Text>
-                    <View style={styles.timePickerScroll}>
-                      {Array.from({ length: 24 }, (_, i) => i).map((hour) => (
-                        <TouchableOpacity
-                          key={hour}
-                          style={[
-                            styles.timePickerOption,
-                            tempHour === hour && styles.timePickerOptionSelected,
-                          ]}
-                          onPress={() => setTempHour(hour)}
-                        >
-                          <Text
-                            style={[
-                              styles.timePickerOptionText,
-                              tempHour === hour && styles.timePickerOptionTextSelected,
-                            ]}
-                          >
-                            {hour.toString().padStart(2, "0")}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  </View>
-                  <View style={styles.timePickerRow}>
-                    <Text style={styles.timePickerLabel}>الدقيقة:</Text>
-                    <View style={styles.timePickerScroll}>
-                      {[0, 15, 30, 45].map((minute) => (
-                        <TouchableOpacity
-                          key={minute}
-                          style={[
-                            styles.timePickerOption,
-                            tempMinute === minute && styles.timePickerOptionSelected,
-                          ]}
-                          onPress={() => setTempMinute(minute)}
-                        >
-                          <Text
-                            style={[
-                              styles.timePickerOptionText,
-                              tempMinute === minute && styles.timePickerOptionTextSelected,
-                            ]}
-                          >
-                            {minute.toString().padStart(2, "0")}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  </View>
-                </View>
-              </View>
-            </TouchableOpacity>
-          </Modal>
-
-          {/* Off Period Modal - Separate Modal with higher z-index */}
-          <Modal
-            visible={showOffPeriodModal && showEmployeeAccountModal}
-            transparent={true}
-            animationType="slide"
-            onRequestClose={closeOffPeriodModal}
-          >
-            <View style={styles.offPeriodModalOverlay}>
-              <View style={styles.offPeriodModalContent}>
-                <ScrollView 
-                  contentContainerStyle={{ paddingBottom: 24, paddingHorizontal: 16 }}
-                  showsVerticalScrollIndicator={true}
-                >
-                  <View style={styles.modalHeader}>
-                    <Text style={styles.modalTitle}>
-                      {editingOffPeriodIndex !== null ? "تعديل الإجازة" : "إضافة إجازة"}
-                    </Text>
-                    <TouchableOpacity onPress={closeOffPeriodModal}>
-                      <Ionicons name="close" size={24} color="#666" />
-                    </TouchableOpacity>
-                  </View>
-                  {/* Off Period Type Selector */}
-                  <View style={styles.offPeriodTypeSelector}>
-                    <TouchableOpacity
-                      style={[
-                        styles.offPeriodTypeButton,
-                        offPeriodType === "single" && styles.offPeriodTypeButtonActive,
-                      ]}
-                      onPress={() => setOffPeriodType("single")}
-                    >
-                      <Text
-                        style={[
-                          styles.offPeriodTypeButtonText,
-                          offPeriodType === "single" && styles.offPeriodTypeButtonTextActive,
-                        ]}
-                      >
-                        يوم واحد
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.offPeriodTypeButton,
-                        offPeriodType === "range" && styles.offPeriodTypeButtonActive,
-                      ]}
-                      onPress={() => setOffPeriodType("range")}
-                    >
-                      <Text
-                        style={[
-                          styles.offPeriodTypeButtonText,
-                          offPeriodType === "range" && styles.offPeriodTypeButtonTextActive,
-                        ]}
-                      >
-                        فترة
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  {/* Single Date Input */}
-                  {offPeriodType === "single" && (
-                    <View style={[styles.field, { alignItems: 'flex-start' }]}>
-                      <Text style={styles.label}>التاريخ</Text>
-                      <TouchableOpacity
-                        style={styles.dateButton}
-                        onPress={() => setShowSingleDatePicker(true)}
-                      >
-                        <Text style={styles.dateButtonText}>
-                          {singleOffDate
-                            ? singleOffDate.toLocaleDateString('en-US')
-                            : 'اختر التاريخ'}
-                        </Text>
-                        <Ionicons name="calendar-outline" size={20} color={ACCENT} />
-                      </TouchableOpacity>
-                      {showSingleDatePicker && (
-                        Platform.OS === "ios" ? (
-                          <Modal
-                            visible={showSingleDatePicker}
-                            transparent={true}
-                            animationType="slide"
-                            onRequestClose={() => setShowSingleDatePicker(false)}
-                          >
-                            <TouchableOpacity 
-                              style={styles.datePickerModalOverlay}
-                              activeOpacity={1}
-                              onPress={() => setShowSingleDatePicker(false)}
-                            >
-                              <TouchableOpacity 
-                                style={styles.datePickerModalContent}
-                                activeOpacity={1}
-                                onPress={(e) => e.stopPropagation()}
-                              >
-                                <View style={styles.datePickerModalHeader}>
-                                  <Text style={styles.datePickerModalTitle}>اختر التاريخ</Text>
-                                  <TouchableOpacity onPress={() => setShowSingleDatePicker(false)}>
-                                    <Ionicons name="checkmark" size={24} color={ACCENT} />
-                                  </TouchableOpacity>
-                                </View>
-                                <DateTimePicker
-                                  value={singleOffDate || getTodayAtMidnight()}
-                                  mode="date"
-                                  display="spinner"
-                                  minimumDate={getTodayAtMidnight()}
-                                  onChange={(event, selectedDate) => {
-                                    if (selectedDate) {
-                                      const today = getTodayAtMidnight();
-                                      const selected = new Date(selectedDate);
-                                      selected.setHours(0, 0, 0, 0);
-                                      if (selected >= today) {
-                                        setSingleOffDate(selectedDate);
-                                      }
-                                    }
-                                  }}
-                                  style={styles.datePickerIOS}
-                                />
-                              </TouchableOpacity>
-                            </TouchableOpacity>
-                          </Modal>
-                        ) : (
-                          <DateTimePicker
-                            value={singleOffDate || getTodayAtMidnight()}
-                            mode="date"
-                            display="default"
-                            minimumDate={getTodayAtMidnight()}
-                            onChange={(event, selectedDate) => {
-                              setShowSingleDatePicker(false);
-                              if (event.type === "set" && selectedDate) {
-                                const today = getTodayAtMidnight();
-                                const selected = new Date(selectedDate);
-                                selected.setHours(0, 0, 0, 0);
-                                if (selected >= today) {
-                                  setSingleOffDate(selectedDate);
-                                }
-                              }
-                            }}
-                          />
-                        )
-                      )}
-                    </View>
-                  )}
-
-                  {/* Date Range Input */}
-                  {offPeriodType === "range" && (
-                    <View>
-                      <View style={[styles.field, { alignItems: 'flex-start' }]}>
-                        <Text style={styles.label}>تاريخ البداية</Text>
-                        <TouchableOpacity
-                          style={styles.dateButton}
-                          onPress={() => setShowRangeStartPicker(true)}
-                        >
-                          <Text style={styles.dateButtonText}>
-                            {rangeStartDate
-                              ? rangeStartDate.toLocaleDateString('en-US')
-                              : 'اختر تاريخ البداية'}
-                          </Text>
-                          <Ionicons name="calendar-outline" size={20} color={ACCENT} />
-                        </TouchableOpacity>
-                        {showRangeStartPicker && (
-                          Platform.OS === "ios" ? (
-                            <Modal
-                              visible={showRangeStartPicker}
-                              transparent={true}
-                              animationType="slide"
-                              onRequestClose={() => setShowRangeStartPicker(false)}
-                            >
-                              <TouchableOpacity 
-                                style={styles.datePickerModalOverlay}
-                                activeOpacity={1}
-                                onPress={() => setShowRangeStartPicker(false)}
-                              >
-                                <TouchableOpacity 
-                                  style={styles.datePickerModalContent}
-                                  activeOpacity={1}
-                                  onPress={(e) => e.stopPropagation()}
-                                >
-                                  <View style={styles.datePickerModalHeader}>
-                                    <Text style={styles.datePickerModalTitle}>تاريخ البداية</Text>
-                                    <TouchableOpacity onPress={() => setShowRangeStartPicker(false)}>
-                                      <Ionicons name="checkmark" size={24} color={ACCENT} />
-                                    </TouchableOpacity>
-                                  </View>
-                                  <DateTimePicker
-                                    value={rangeStartDate || getTodayAtMidnight()}
-                                    mode="date"
-                                    display="spinner"
-                                    minimumDate={getTodayAtMidnight()}
-                                    onChange={(event, selectedDate) => {
-                                      if (selectedDate) {
-                                        const today = getTodayAtMidnight();
-                                        const selected = new Date(selectedDate);
-                                        selected.setHours(0, 0, 0, 0);
-                                        if (selected >= today) {
-                                          setRangeStartDate(selectedDate);
-                                        }
-                                      }
-                                    }}
-                                    style={styles.datePickerIOS}
-                                  />
-                                </TouchableOpacity>
-                              </TouchableOpacity>
-                            </Modal>
-                          ) : (
-                            <DateTimePicker
-                              value={rangeStartDate || getTodayAtMidnight()}
-                              mode="date"
-                              display="default"
-                              minimumDate={getTodayAtMidnight()}
-                              onChange={(event, selectedDate) => {
-                                setShowRangeStartPicker(false);
-                                if (event.type === "set" && selectedDate) {
-                                  const today = getTodayAtMidnight();
-                                  const selected = new Date(selectedDate);
-                                  selected.setHours(0, 0, 0, 0);
-                                  if (selected >= today) {
-                                    setRangeStartDate(selectedDate);
-                                  }
-                                }
-                              }}
-                            />
-                          )
-                        )}
-                      </View>
-                      <View style={[styles.field, { alignItems: 'flex-start' }]}>
-                        <Text style={styles.label}>تاريخ النهاية</Text>
-                        <TouchableOpacity
-                          style={styles.dateButton}
-                          onPress={() => setShowRangeEndPicker(true)}
-                        >
-                          <Text style={styles.dateButtonText}>
-                            {rangeEndDate
-                              ? rangeEndDate.toLocaleDateString('en-US')
-                              : 'اختر تاريخ النهاية'}
-                          </Text>
-                          <Ionicons name="calendar-outline" size={20} color={ACCENT} />
-                        </TouchableOpacity>
-                        {showRangeEndPicker && (
-                          Platform.OS === "ios" ? (
-                            <Modal
-                              visible={showRangeEndPicker}
-                              transparent={true}
-                              animationType="slide"
-                              onRequestClose={() => setShowRangeEndPicker(false)}
-                            >
-                              <TouchableOpacity 
-                                style={styles.datePickerModalOverlay}
-                                activeOpacity={1}
-                                onPress={() => setShowRangeEndPicker(false)}
-                              >
-                                <TouchableOpacity 
-                                  style={styles.datePickerModalContent}
-                                  activeOpacity={1}
-                                  onPress={(e) => e.stopPropagation()}
-                                >
-                                  <View style={styles.datePickerModalHeader}>
-                                    <Text style={styles.datePickerModalTitle}>تاريخ النهاية</Text>
-                                    <TouchableOpacity onPress={() => setShowRangeEndPicker(false)}>
-                                      <Ionicons name="checkmark" size={24} color={ACCENT} />
-                                    </TouchableOpacity>
-                                  </View>
-                                  <DateTimePicker
-                                    value={rangeEndDate || getTodayAtMidnight()}
-                                    mode="date"
-                                    display="spinner"
-                                    minimumDate={rangeStartDate ? (() => {
-                                      const start = new Date(rangeStartDate);
-                                      start.setHours(0, 0, 0, 0);
-                                      return start;
-                                    })() : getTodayAtMidnight()}
-                                    onChange={(event, selectedDate) => {
-                                      if (selectedDate) {
-                                        const today = getTodayAtMidnight();
-                                        const minDate = rangeStartDate ? (() => {
-                                          const start = new Date(rangeStartDate);
-                                          start.setHours(0, 0, 0, 0);
-                                          return start;
-                                        })() : today;
-                                        const selected = new Date(selectedDate);
-                                        selected.setHours(0, 0, 0, 0);
-                                        if (selected >= minDate) {
-                                          setRangeEndDate(selectedDate);
-                                        }
-                                      }
-                                    }}
-                                    style={styles.datePickerIOS}
-                                  />
-                                </TouchableOpacity>
-                              </TouchableOpacity>
-                            </Modal>
-                          ) : (
-                            <DateTimePicker
-                              value={rangeEndDate || getTodayAtMidnight()}
-                              mode="date"
-                              display="default"
-                              minimumDate={rangeStartDate ? (() => {
-                                const start = new Date(rangeStartDate);
-                                start.setHours(0, 0, 0, 0);
-                                return start;
-                              })() : getTodayAtMidnight()}
-                              onChange={(event, selectedDate) => {
-                                setShowRangeEndPicker(false);
-                                if (event.type === "set" && selectedDate) {
-                                  const today = getTodayAtMidnight();
-                                  const minDate = rangeStartDate ? (() => {
-                                    const start = new Date(rangeStartDate);
-                                    start.setHours(0, 0, 0, 0);
-                                    return start;
-                                  })() : today;
-                                  const selected = new Date(selectedDate);
-                                  selected.setHours(0, 0, 0, 0);
-                                  if (selected >= minDate) {
-                                    setRangeEndDate(selectedDate);
-                                  }
-                                }
-                              }}
-                            />
-                          )
-                        )}
-                      </View>
-                    </View>
-                  )}
-
-                  <View style={styles.modalActions}>
-                    <TouchableOpacity style={styles.cancelBtn} onPress={closeOffPeriodModal}>
-                      <Text style={styles.cancelBtnText}>إلغاء</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.saveBtn,
-                        (offPeriodType === "single" && !singleOffDate) ||
-                        (offPeriodType === "range" && (!rangeStartDate || !rangeEndDate))
-                          ? styles.saveBtnDisabled
-                          : null,
-                      ]}
-                      onPress={saveOffPeriod}
-                      disabled={
-                        (offPeriodType === "single" && !singleOffDate) ||
-                        (offPeriodType === "range" && (!rangeStartDate || !rangeEndDate))
-                      }
-                    >
-                      <Text style={styles.saveBtnText}>حفظ</Text>
-                    </TouchableOpacity>
-                  </View>
-                </ScrollView>
-              </View>
-            </View>
-          </Modal>
-        </>
+        <EmployeeAccountModal
+          loading={loading}
+          employeeData={employeeData}
+          {...employeeModal}
+        />
       )}
 
-      {/* Status Update Modal - MUST be outside all conditionals to always render */}
-      <StatusModal
-        visible={statusModalVisible}
-        event={selectedEventForStatus}
-        onClose={() => setStatusModalVisible(false)}
+      <EventDetailsModal
+        visible={eventDetailsVisible}
+        onClose={closeEventDetailsModal}
+        event={resolvedDetailsEvent}
+        employees={homeEmployees}
+        providerServices={providerServices}
+        isAdmin={isAdmin}
+        isExpert={isExpert}
+        currentEmployeeId={user?.employeeId || user?.teamMemberId || undefined}
+        formatEventDate={formatEventDate}
+        formatTimeRange={formatTimeRange}
+        onRequestFinalPrice={handleRequestFinalPriceFromDetails}
+        onDeletePress={handleEventDetailsDeletePress}
+      />
+
+      <FinalPriceModal
+        visible={finalPriceModalVisible}
+        event={resolvedFinalPriceEvent}
+        onClose={handleFinalPriceModalClose}
+        onSaved={handleFinalPriceSaved}
         formatEventDate={formatEventDate}
         formatTimeRange={formatTimeRange}
       />
@@ -1960,7 +743,9 @@ export default function HomePage() {
       <OrderClientReviewModal
         visible={clientReview.modalVisible}
         clientName={clientReview.prompt?.clientName}
-        serviceSummary={clientReview.prompt?.serviceSummary}
+        clientId={clientReview.prompt?.clientUserId}
+        clientAvatarUrl={clientReview.prompt?.clientAvatarUrl}
+        clientAvatarColorIndex={clientReview.prompt?.clientAvatarColorIndex}
         submitting={clientReview.submitting}
         onClose={clientReview.dismiss}
         onLater={clientReview.dismiss}
@@ -1986,13 +771,8 @@ export function OffPeriodModalWrapper({
       transparent={true}
       animationType="slide"
       onRequestClose={onClose}
-      onShow={() => {
-        console.log("✅ Off Period Modal is now visible");
-        console.log("✅ visible prop:", visible);
-      }}
-      onDismiss={() => {
-        console.log("❌ Off Period Modal dismissed");
-      }}
+      onShow={() => {}}
+      onDismiss={() => {}}
       presentationStyle="overFullScreen"
       statusBarTranslucent={true}
     >
@@ -2004,11 +784,10 @@ export function OffPeriodModalWrapper({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#ffffff",
+    backgroundColor: "#f2f2f7",
   },
   content: {
     padding: 16,
-    paddingBottom: 24,
   },
   loading: {
     flex: 1,
@@ -2022,6 +801,62 @@ const styles = StyleSheet.create({
   },
   header: {
     marginBottom: 16,
+    alignItems: 'flex-start',
+    width: '100%',
+  },
+  nameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    maxWidth: '100%',
+    direction: 'ltr',
+  },
+  statusBadge: {
+    position: 'absolute',
+    bottom: -1,
+    left: -1,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 2.5,
+    borderColor: '#ffffff',
+  },
+  statusTooltip: {
+    position: 'absolute',
+    top: 170,
+    left: 20,
+    backgroundColor: '#fff',
+    padding: 12,
+    borderRadius: 12,
+    width: 240,
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 5,
+  },
+  statusTooltipArrow: {
+    position: 'absolute',
+    top: -8,
+    left: 16,
+    width: 0,
+    height: 0,
+    backgroundColor: 'transparent',
+    borderStyle: 'solid',
+    borderLeftWidth: 8,
+    borderRightWidth: 8,
+    borderBottomWidth: 8,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderBottomColor: '#fff',
+  },
+  statusTooltipText: {
+    color: '#333333',
+    fontSize: 12,
+    fontFamily: 'NotoNaskhArabic_500Medium',
+    textAlign: 'center',
+    lineHeight: 20,
+    width: '100%',
   },
   logoContainer: {
     alignItems: "center",
@@ -2030,29 +865,33 @@ const styles = StyleSheet.create({
   headerTop: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "center",
+    alignItems: "flex-start",
     marginBottom: 16,
   },
   greetingSection: {
     flex: 1,
   },
+  greetingRow: {
+    width: '100%',
+    direction: 'ltr',
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginBottom: 4,
+  },
   greeting: {
     fontFamily: "NotoNaskhArabic_400Regular",
     fontSize: 14,
     color: "#666",
-    marginBottom: 4,
+    textAlign: 'right',
+    writingDirection: 'rtl',
   },
   name: {
+    flexShrink: 1,
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 24,
-    color: "#241b49",
-    marginBottom: 8,
-  },
-  heroSubtitle: {
-    fontFamily: "NotoNaskhArabic_400Regular",
-    fontSize: 12,
-    color: "#7a7091",
-    marginTop: 2,
+    color: "#333333",
+    textAlign: 'right',
+    writingDirection: 'rtl',
   },
   manageAccountButton: {
     flexDirection: "row",
@@ -2062,64 +901,58 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
-    backgroundColor: "rgba(152, 132, 180, 0.1)",
-    borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.3)",
+    backgroundColor: "rgba(152, 132, 180, 0.08)",
   },
   manageAccountText: {
     fontSize: 13,
     fontFamily: "NotoNaskhArabic_500Medium",
     color: ACCENT,
   },
-  profileSection: {
-    marginRight: 12,
-  },
   profileImageContainer: {
-    position: "relative",
+    position: 'relative',
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#ffffff',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 8,
+    flexShrink: 0,
+    overflow: 'visible',
   },
   profileImage: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
   },
   profileImagePlaceholder: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     backgroundColor: "rgba(152, 132, 180, 0.5)",
     justifyContent: "center",
     alignItems: "center",
   },
   quickStatsRow: {
-    /** LTR + row-reverse: أول عنصر في الكود (مواعيد اليوم) يظهر يمين الشاشة بثبات */
-    direction: "ltr",
-    flexDirection: "row-reverse",
-    gap: 10,
-    marginBottom: 12,
+    flexDirection: "row",
+    gap: 12,
+    marginBottom: 20,
     alignItems: "stretch",
   },
   quickStatCard: {
     flex: 1,
-    /** يمنع تسرب نص العنوان من عمود إلى الآخر داخل صف flex */
-    minWidth: 0,
     flexDirection: "column",
-    alignItems: "stretch",
-    justifyContent: "flex-start",
-    backgroundColor: "#f7f5fb",
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#ece6f5",
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    minHeight: 84,
-    overflow: "visible",
+    backgroundColor: "#ffffff",
+    borderRadius: 16,
+    padding: 16,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
-  /** عمود LTR مع محاذاة لليمين البصري — يتجاوز اختلافات RTL في React Native */
   quickStatInner: {
     width: "100%",
-    direction: "ltr",
     flexDirection: "column",
-    alignItems: "flex-end",
+    alignItems: "flex-start",
   },
   quickStatLabel: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -2127,11 +960,11 @@ const styles = StyleSheet.create({
     color: "#6b5a84",
     marginBottom: 6,
     writingDirection: "rtl",
-    textAlign: "right",
+    textAlign: "left",
     maxWidth: "100%",
   },
   quickStatValueWrap: {
-    alignSelf: "flex-end",
+    alignSelf: "flex-start",
     minHeight: 32,
     justifyContent: "center",
     overflow: "visible",
@@ -2140,10 +973,10 @@ const styles = StyleSheet.create({
   quickStatValue: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 22,
-    color: "#241b49",
+    color: "#333333",
     lineHeight: 30,
     writingDirection: "rtl",
-    textAlign: "right",
+    textAlign: "left",
   },
   quickStatTrendRow: {
     flexDirection: "row",
@@ -2160,11 +993,10 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   completionBanner: {
-    backgroundColor: "#f7f5fb",
+    backgroundColor: "#ffffff",
     borderRadius: 12,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "#ebe3f6",
+    padding: 16,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
   completionBannerContent: {
     flexDirection: "row",
@@ -2189,69 +1021,23 @@ const styles = StyleSheet.create({
     gap: 16,
     marginBottom: 16,
   },
-  nextAppointmentCard: {
-    backgroundColor: "#ffffff",
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "#e9e3f3",
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 14,
-    shadowColor: "#000",
-    shadowOpacity: 0.03,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  nextAppointmentTop: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: 6,
-  },
-  nextAppointmentLabel: {
-    fontFamily: "NotoNaskhArabic_500Medium",
-    fontSize: 12,
-    color: "#7b6a98",
-  },
-  nextAppointmentClient: {
-    fontFamily: "NotoNaskhArabic_700Bold",
-    fontSize: 16,
-    color: "#241b49",
-    marginBottom: 4,
-  },
-  nextAppointmentMetaRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  nextAppointmentMetaText: {
-    fontFamily: "NotoNaskhArabic_500Medium",
-    fontSize: 12,
-    color: "#6b5a84",
-  },
   card: {
-    backgroundColor: "#fff",
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: "#eceaf3",
-    shadowColor: "#000",
-    shadowOpacity: 0.04,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 6,
-    elevation: 1,
+    backgroundColor: "#ffffff",
+    borderRadius: 24,
+    padding: 20,
+    marginBottom: 24,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
   cardHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 16,
+    marginBottom: 20,
   },
   cardTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
-    fontSize: 18,
-    color: "#241b49",
+    fontSize: 20,
+    color: "#333333",
   },
   appointmentsList: {
     gap: 12,
@@ -2272,11 +1058,10 @@ const styles = StyleSheet.create({
   appointmentItem: {
     flexDirection: "row",
     alignItems: "center",
-    padding: 12,
+    padding: 16,
     backgroundColor: "#ffffff",
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#e8e8e8",
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
   appointmentTime: {
     flexDirection: "row",
@@ -2295,7 +1080,7 @@ const styles = StyleSheet.create({
   appointmentClient: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 14,
-    color: "#241b49",
+    color: "#333333",
     marginBottom: 2,
   },
   appointmentService: {
@@ -2363,7 +1148,7 @@ const styles = StyleSheet.create({
   appointmentTitleHome: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 16,
-    color: "#241b49",
+    color: "#333333",
     marginBottom: 4,
   },
   appointmentServiceNameHome: {
@@ -2460,7 +1245,7 @@ const styles = StyleSheet.create({
   earningsAmount: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 32,
-    color: "#241b49",
+    color: "#333333",
     marginBottom: 4,
   },
   earningsSubtext: {
@@ -2513,7 +1298,7 @@ const styles = StyleSheet.create({
   summaryValue: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 16,
-    color: "#241b49",
+    color: "#333333",
   },
   // Modal styles
   modalOverlay: {
@@ -2551,14 +1336,14 @@ const styles = StyleSheet.create({
     fontFamily: "NotoNaskhArabic_600SemiBold",
     color: "#333",
     marginBottom: 12,
-    textAlign: "right",
+    textAlign: "left",
   },
   modalText: {
     fontSize: 16,
     fontFamily: "NotoNaskhArabic_400Regular",
     color: "#666",
     marginBottom: 8,
-    textAlign: "right",
+    textAlign: "left",
   },
   modalPhoto: {
     width: 100,
@@ -2584,13 +1369,13 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#6b5a84",
     marginBottom: 8,
-    textAlign: "right",
+    textAlign: "left",
   },
   profileValue: {
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 16,
-    color: "#241b49",
-    textAlign: "right",
+    color: "#333333",
+    textAlign: "left",
   },
   workingHoursContainer: {
     gap: 12,
@@ -2609,7 +1394,7 @@ const styles = StyleSheet.create({
   workingHourTime: {
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 14,
-    color: "#241b49",
+    color: "#333333",
   },
   serviceTagsContainer: {
     flexDirection: "row",
@@ -2639,7 +1424,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: "#333",
     marginBottom: 8,
-    textAlign: "right",
+    textAlign: "left",
   },
   employeeInput: {
     borderWidth: 1,
@@ -2649,14 +1434,14 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: "NotoNaskhArabic_400Regular",
     backgroundColor: "#fff",
-    textAlign: "right",
+    textAlign: "left",
   },
   employeeHint: {
     fontFamily: "NotoNaskhArabic_400Regular",
     fontSize: 12,
     color: "#999",
     marginTop: 6,
-    textAlign: "right",
+    textAlign: "left",
   },
   accountTypeContainer: {
     backgroundColor: "#ffffff",
@@ -2670,13 +1455,13 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: "#333",
     marginBottom: 8,
-    textAlign: "right",
+    textAlign: "left",
   },
   accountTypeDescription: {
     fontFamily: "NotoNaskhArabic_400Regular",
     fontSize: 13,
     color: "#666",
-    textAlign: "right",
+    textAlign: "left",
     lineHeight: 20,
   },
   imageUploadContainer: {
@@ -2772,7 +1557,7 @@ const styles = StyleSheet.create({
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 15,
     color: "#333",
-    textAlign: "right",
+    textAlign: "left",
   },
   scheduleDayRow: {
     flexDirection: "column",
@@ -2792,7 +1577,7 @@ const styles = StyleSheet.create({
     fontFamily: "NotoNaskhArabic_600SemiBold",
     fontSize: 16,
     color: "#333",
-    textAlign: "right",
+    textAlign: "left",
   },
   dayToggleContainer: {
     marginLeft: 16,
@@ -2817,11 +1602,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     backgroundColor: "#fff",
     alignSelf: "flex-start",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 2,
-    elevation: 2,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   dayToggleCircleActive: {
     alignSelf: "flex-end",
@@ -2840,7 +1621,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: "#666",
     marginBottom: 6,
-    textAlign: "right",
+    textAlign: "left",
   },
   timeButton: {
     flexDirection: "row",
@@ -2903,7 +1684,7 @@ const styles = StyleSheet.create({
     fontFamily: "NotoNaskhArabic_500Medium",
     fontSize: 14,
     color: "#333",
-    textAlign: "right",
+    textAlign: "left",
   },
   offPeriodItemActions: {
     flexDirection: "row",
@@ -3048,14 +1829,7 @@ const styles = StyleSheet.create({
   },
   offPeriodTypeButtonActive: {
     backgroundColor: "#fff",
-    shadowColor: "#000",
-    shadowOffset: {
-      width: 0,
-      height: 1,
-    },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 2,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 2,
   },
   offPeriodTypeButtonText: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -3066,7 +1840,7 @@ const styles = StyleSheet.create({
     color: "#fff",
   },
   offPeriodTypeButtonTextActive: {
-    color: "#241b49",
+    color: "#333333",
   },
   field: {
     marginBottom: 20,
@@ -3076,7 +1850,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#333",
     marginBottom: 8,
-    textAlign: "right",
+    textAlign: "left",
   },
   dateButton: {
     flexDirection: 'row',
@@ -3167,7 +1941,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#333",
     marginBottom: 8,
-    textAlign: "right",
+    textAlign: "left",
   },
   offPeriodDateButton: {
     flexDirection: "row",
@@ -3186,7 +1960,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#333",
     flex: 1,
-    textAlign: "right",
+    textAlign: "left",
   },
   offPeriodModalActions: {
     flexDirection: "row",
@@ -3263,11 +2037,7 @@ const styles = StyleSheet.create({
     maxHeight: '70%',
     paddingTop: 20,
     paddingBottom: 40,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 10, // For Android
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8 // For Android
   },
   statusModalHeader: {
     flexDirection: 'row',
@@ -3281,7 +2051,7 @@ const styles = StyleSheet.create({
   statusModalTitle: {
     fontSize: 20,
     fontFamily: 'NotoNaskhArabic_600SemiBold',
-    color: '#241b49',
+    color: '#333333',
   },
   statusModalList: {
     paddingHorizontal: 20,

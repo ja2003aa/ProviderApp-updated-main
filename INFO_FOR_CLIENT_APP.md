@@ -134,12 +134,24 @@
 ```
 
 ### 9. وسائل التواصل الاجتماعي (Social Media)
+
+**في Firestore (`stylists/{stylistId}`):**
+
 ```typescript
 {
+  // الحقل المفضل للقراءة في تطبيق العميلات
   socialMedia?: {
-    instagram?: string | null;    // حساب الإنستقرام (مثال: "@nora_makeup")
-    tiktok?: string | null;        // حساب التيك توك
-    snapchat?: string | null;     // حساب السناب شات
+    instagram?: string | null;   // رابط كامل أو @username
+    tiktok?: string | null;
+    snapchat?: string | null;
+  };
+
+  // مرآة للحقول أعلاه (للتوافق)
+  contact?: {
+    instagramUrl?: string | null;
+    tiktokUrl?: string | null;
+    snapchatUrl?: string | null;
+    whatsappNumber?: string | null;
   };
 }
 ```
@@ -147,11 +159,21 @@
 **مثال:**
 ```json
 {
-  "instagram": "@nora_makeup",
-  "tiktok": "@nora_makeup",
-  "snapchat": null
+  "socialMedia": {
+    "instagram": "https://instagram.com/nora_makeup",
+    "tiktok": "https://tiktok.com/@nora_makeup",
+    "snapchat": "https://snapchat.com/add/nora_makeup"
+  },
+  "contact": {
+    "instagramUrl": "https://instagram.com/nora_makeup",
+    "tiktokUrl": "https://tiktok.com/@nora_makeup",
+    "snapchatUrl": "https://snapchat.com/add/nora_makeup",
+    "whatsappNumber": null
+  }
 }
 ```
+
+**ملاحظة:** القيم قد تكون رابطاً كاملاً أو `@username` — استخدم دالة `resolveSocialMediaLinks` من `lib/socialMediaLinks.ts` في تطبيق المزود كمرجع.
 
 ### 10. معلومات إضافية (Additional Info)
 ```typescript
@@ -343,6 +365,26 @@ function ExpertProfile({ employeeId }: { employeeId: string }) {
 **Document ID:** `{providerId}` (يستخدم `employeeId` من User)
 
 **Path:** `providers/{providerId}`
+
+---
+
+## 📅 أحداث شخصية للخبيرة (`bookingSource: personal_event`)
+
+حجوزات في `bookings` يضيفها تطبيق المزود لتقويم الخبيرة فقط:
+
+| الحقل | الوصف |
+|--------|--------|
+| `bookingSource` | `personal_event` |
+| `serviceID` | `personal_event` |
+| `bookingStatus` | `confirmed` (يقفل الوقت) |
+| `personalEventTitle` | وصف الحدث |
+| `personalEventPerson` | اسم الشخص |
+| `userId` | فارغ — لا عميلة مرتبطة |
+| `orderId` | فارغ — لا طلب |
+
+**تطبيق العميلات:** عند حساب الأوقات المتاحة، تعامل هذه الوثائق كحجز مؤكد (`confirmed`) — الوقت داخل الدوام يصبح غير قابل للحجز. خارج الدوام لا يظهر أصلاً.
+
+**لا تدخل:** المبيعات، الطلبات، أو إشعارات الحجز.
 
 ---
 

@@ -16,6 +16,13 @@ if (!admin.apps.length) {
 // export { onPaymentWrite } from './paymentAggregator';
 export { createEmployee } from './createEmployee';
 export { updateEmployeePassword } from './updateEmployeePassword';
+export { reconcileOrderOnBookingPrice } from './reconcileOrderOnBookingPrice';
+export { syncBookingChatMessage } from './syncBookingChatMessage';
+export { sendChatPushNotification } from './sendChatPushNotification';
+export { getStudioLocationForBooking } from './getStudioLocationForBooking';
+export { sendBookingPushOnCreate, sendBookingPushOnOrderLink } from './sendBookingPushOnCreate';
+export { syncSalonPushToken } from './syncSalonPushToken';
+export { registerSalonPushToken } from './registerSalonPushToken';
 
 // Admin Wallet Functions
 // Uncomment these to enable automatic commission calculation from payments

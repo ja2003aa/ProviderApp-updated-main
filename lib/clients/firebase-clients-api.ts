@@ -25,6 +25,13 @@ import {
 import { db } from '../firebase';
 import type { ClientProfile, ClientListQuery, ClientVisit, ClientAppointment } from './types';
 import { normalizeToE164, getClientId } from './phone-utils';
+import {
+  ensureClientAvatarColorIndex,
+  hydrateClientAvatarColors,
+} from '../avatar/clientAvatarFirestore';
+import { hydrateClientAvatarUrls } from '../avatar/clientAvatarService';
+import { normalizeAvatarColorIndex, pickRandomAvatarColorIndex } from '../avatar/personAvatar';
+import { buildClientChatId } from '../chat/bookingChatService';
 
 /**
  * Client document structure in Firestore
@@ -81,6 +88,7 @@ interface ClientDocument {
   isBlocked?: boolean;
   blockedBy?: string | null;
   blockedAt?: Timestamp | null;
+  avatarColorIndex?: number;
 }
 
 /**
@@ -134,11 +142,11 @@ function clientDocToProfile(docId: string, docData: ClientDocument): ClientProfi
     isBlocked: docData.isBlocked || false,
     blockedBy: docData.blockedBy || null,
     blockedAt: docData.blockedAt ? docData.blockedAt.toDate().toISOString() : null,
-    // Store additional metadata
+    avatarColorIndex: normalizeAvatarColorIndex(docData.avatarColorIndex),
     userId: docData.userId || null,
     source: docData.source,
     stylistId: docData.stylistId,
-  } as ClientProfile & { userId?: string | null; source?: 'manual' | 'registered'; stylistId?: string };
+  } as ClientProfile;
 }
 
 const CANCELLED_BOOKING_STATUSES = new Set([
@@ -230,7 +238,9 @@ export const clientsFirebaseApi = {
         // Sort by nameSnapshot in memory
         clients.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
         console.log('✅ listClients(): returning', clients.length, 'clients (fallback path)');
-        return clients;
+        return hydrateClientAvatarUrls(
+          await hydrateClientAvatarColors(applyClientListFilters(clients, queryParams))
+        );
       }
       
       let clients: ClientProfile[] = [];
@@ -240,7 +250,9 @@ export const clientsFirebaseApi = {
       });
 
       clients.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
-      return applyClientListFilters(clients, queryParams);
+      return hydrateClientAvatarUrls(
+        await hydrateClientAvatarColors(applyClientListFilters(clients, queryParams))
+      );
     } catch (error) {
       console.error('Error listing clients:', error);
       throw error;
@@ -327,7 +339,9 @@ export const clientsFirebaseApi = {
     }
 
     profiles.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
-    return applyClientListFilters(profiles, queryParams);
+    return hydrateClientAvatarUrls(
+      await hydrateClientAvatarColors(applyClientListFilters(profiles, queryParams))
+    );
   },
 
   /**
@@ -392,6 +406,28 @@ export const clientsFirebaseApi = {
       // Check if client already exists
       const existing = await getDoc(clientRef);
       const existingData = existing.exists() ? (existing.data() as ClientDocument) : null;
+      const existingColor = normalizeAvatarColorIndex(existingData?.avatarColorIndex);
+
+      let chatColor: number | null = null;
+      if (userId) {
+        try {
+          const chatSnap = await getDoc(doc(db, 'bookingChats', buildClientChatId(stylistId, userId)));
+          if (chatSnap.exists()) {
+            chatColor = normalizeAvatarColorIndex(
+              (chatSnap.data() as Record<string, unknown>).clientAvatarColorIndex
+            );
+          }
+        } catch {
+          chatColor = null;
+        }
+      }
+
+      const avatarColorIndex =
+        existingColor ??
+        chatColor ??
+        (existing.exists()
+          ? await ensureClientAvatarColorIndex(clientId)
+          : pickRandomAvatarColorIndex());
 
       // Determine nameSnapshot
       let nameSnapshot = clientData.name || '';
@@ -441,6 +477,7 @@ export const clientsFirebaseApi = {
         isBlocked: existingData?.isBlocked || false,
         blockedBy: existingData?.blockedBy || null,
         blockedAt: existingData?.blockedAt || null,
+        avatarColorIndex,
         updatedAt: serverTimestamp(),
       };
 
@@ -535,7 +572,7 @@ export const clientsFirebaseApi = {
       const clientSnap = await getDoc(clientRef);
 
       if (!clientSnap.exists()) {
-        throw new Error('العميل غير موجود');
+        throw new Error('العميلة غير موجودة');
       }
 
       const data = clientSnap.data() as ClientDocument;

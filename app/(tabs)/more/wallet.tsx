@@ -5,22 +5,24 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  SafeAreaView,
   ActivityIndicator,
   RefreshControl,
   Alert,
   Modal,
   TextInput,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
 import { useAuth } from '../../../context/AuthContext';
 import { usePermissions } from '../../../hooks/usePermissions';
-import { AppHeader } from '../../../components/ui';
+import { AppHeader, MoreSubpageHeader, SarAmount } from '../../../components/ui';
 import { getAdminWallet, getWalletTransactions, createWithdrawalRequest } from '../../../lib/wallet/firebase';
+import { formatSar, SAR_IN_PARENS } from '../../../lib/currency/sar';
 import type { AdminWallet, WalletTransaction } from '../../../lib/wallet/types';
+import { useTabScreenBottomPadding } from '../../../hooks/useTabScreenBottomPadding';
 
 export default function WalletPage() {
+  const tabBottomPadding = useTabScreenBottomPadding();
   const { user } = useAuth();
   const { isAdmin } = usePermissions();
   const [wallet, setWallet] = useState<AdminWallet | null>(null);
@@ -105,16 +107,11 @@ export default function WalletPage() {
     }
   };
 
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat('ar-SA', {
-      style: 'currency',
-      currency: 'SAR',
-      minimumFractionDigits: 2,
-    }).format(amount);
-  };
+  const formatCurrency = (amount: number) =>
+    formatSar(amount, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const formatDate = (timestamp: number) => {
-    return new Date(timestamp).toLocaleDateString('ar-SA', {
+    return new Date(timestamp).toLocaleDateString('ar-SA-u-nu-latn', {
       year: 'numeric',
       month: 'short',
       day: 'numeric',
@@ -185,7 +182,7 @@ export default function WalletPage() {
 
   if (!isAdmin) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['left', 'right']}>
         <AppHeader />
         <View style={styles.errorContainer}>
           <Ionicons name="lock-closed" size={48} color="#999" />
@@ -197,7 +194,7 @@ export default function WalletPage() {
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['left', 'right']}>
         <AppHeader />
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color="#9884b4" />
@@ -208,55 +205,56 @@ export default function WalletPage() {
   }
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['left', 'right']}>
       <AppHeader />
+      <MoreSubpageHeader title="المحفظة" />
       <ScrollView
         style={styles.content}
+        contentContainerStyle={{ paddingBottom: tabBottomPadding }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        {/* Header */}
-        <View style={styles.header}>
-          <View style={styles.headerRow}>
-            <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
-              <Ionicons name="arrow-back" size={24} color="#333" />
-            </TouchableOpacity>
-            <View style={styles.headerTitleContainer}>
-              <Ionicons name="wallet" size={24} color="#9884b4" />
-              <Text style={styles.title}>المحفظة</Text>
-            </View>
-          </View>
-        </View>
-
         {/* Balance Cards */}
         <View style={styles.balanceSection}>
           <View style={styles.balanceCard}>
             <Text style={styles.balanceLabel}>الرصيد المتاح</Text>
-            <Text style={styles.balanceAmount}>
-              {wallet ? formatCurrency(wallet.balance) : '0.00 ر.س'}
-            </Text>
+            <SarAmount
+              amount={wallet?.balance ?? 0}
+              style={styles.balanceAmount}
+              minimumFractionDigits={2}
+              maximumFractionDigits={2}
+            />
           </View>
 
           {wallet && wallet.pendingBalance > 0 && (
             <View style={[styles.balanceCard, styles.pendingCard]}>
               <Text style={styles.balanceLabel}>المبالغ المستحقة</Text>
-              <Text style={[styles.balanceAmount, styles.pendingAmount]}>
-                {formatCurrency(wallet.pendingBalance)}
-              </Text>
+              <SarAmount
+                amount={wallet.pendingBalance}
+                style={[styles.balanceAmount, styles.pendingAmount]}
+                minimumFractionDigits={2}
+                maximumFractionDigits={2}
+              />
             </View>
           )}
 
           <View style={styles.statsRow}>
             <View style={styles.statItem}>
               <Text style={styles.statLabel}>إجمالي الأرباح</Text>
-              <Text style={styles.statValue}>
-                {wallet ? formatCurrency(wallet.totalEarned) : '0.00 ر.س'}
-              </Text>
+              <SarAmount
+                amount={wallet?.totalEarned ?? 0}
+                style={styles.statValue}
+                minimumFractionDigits={2}
+                maximumFractionDigits={2}
+              />
             </View>
             <View style={styles.statItem}>
               <Text style={styles.statLabel}>إجمالي المسحوبات</Text>
-              <Text style={styles.statValue}>
-                {wallet ? formatCurrency(wallet.totalWithdrawn) : '0.00 ر.س'}
-              </Text>
+              <SarAmount
+                amount={wallet?.totalWithdrawn ?? 0}
+                style={styles.statValue}
+                minimumFractionDigits={2}
+                maximumFractionDigits={2}
+              />
             </View>
           </View>
         </View>
@@ -304,7 +302,9 @@ export default function WalletPage() {
                     <Text style={styles.transactionDate}>{formatDate(transaction.createdAt)}</Text>
                   </View>
                   <View style={styles.transactionAmountContainer}>
-                    <Text
+                    <SarAmount
+                      amount={Math.abs(transaction.amount)}
+                      prefix={transaction.type === 'earning' ? '+' : '-'}
                       style={[
                         styles.transactionAmount,
                         {
@@ -316,10 +316,9 @@ export default function WalletPage() {
                               : '#666',
                         },
                       ]}
-                    >
-                      {transaction.type === 'earning' ? '+' : '-'}
-                      {formatCurrency(Math.abs(transaction.amount))}
-                    </Text>
+                      minimumFractionDigits={2}
+                      maximumFractionDigits={2}
+                    />
                     <View
                       style={[
                         styles.statusBadge,
@@ -366,13 +365,13 @@ export default function WalletPage() {
             
             <View style={styles.modalBody}>
               <Text style={styles.modalInfo}>
-                الرصيد المتاح: {wallet ? formatCurrency(wallet.balance) : '0.00 ر.س'}
+                الرصيد المتاح: {wallet ? formatCurrency(wallet.balance) : formatSar(0, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </Text>
               <Text style={styles.modalInfo}>
-                الحد الأدنى: {wallet ? formatCurrency(wallet.settings?.minWithdrawalAmount || 100) : '100.00 ر.س'}
+                الحد الأدنى: {wallet ? formatCurrency(wallet.settings?.minWithdrawalAmount || 100) : formatSar(100, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </Text>
               
-              <Text style={styles.modalLabel}>المبلغ المطلوب (ر.س)</Text>
+              <Text style={styles.modalLabel}>المبلغ المطلوب {SAR_IN_PARENS}</Text>
               <TextInput
                 style={styles.modalInput}
                 value={withdrawAmount}
@@ -412,7 +411,7 @@ export default function WalletPage() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#f2f2f7',
   },
   content: {
     flex: 1,

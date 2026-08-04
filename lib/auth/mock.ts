@@ -6,7 +6,6 @@ const rolePermissions: Record<UserRole, Permission[]> = {
     "manage_experts",
     "manage_settings",
     "view_all_reports",
-    "manage_inventory",
     "manage_subscriptions",
     "view_all_sales",
     "view_all_clients",

@@ -1,4 +1,4 @@
-import type { ID } from "../inventory/types";
+export type ID = string;
 
 export type ContactChannel = "phone" | "whatsapp" | "email";
 
@@ -56,6 +56,9 @@ export type ClientProfile = {
   isBlocked?: boolean; // Whether this client is blocked from booking
   blockedBy?: string | null; // ID of the employee/admin who blocked this client
   blockedAt?: string | null; // Timestamp when client was blocked
+  avatarColorIndex?: number | null;
+  avatarUrl?: string | null;
+  userId?: string | null;
 };
 
 export type ClientListQuery = {

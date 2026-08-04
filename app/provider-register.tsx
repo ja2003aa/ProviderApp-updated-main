@@ -12,7 +12,6 @@ import {
   Alert,
   ScrollView,
 } from 'react-native';
-import type { ConfirmationResult } from 'firebase/auth';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -22,10 +21,10 @@ import {
   NotoNaskhArabic_700Bold,
 } from '@expo-google-fonts/noto-naskh-arabic';
 import { DesignSystem } from '../utils/designSystem';
-import { startProviderPhoneSignIn } from '../lib/auth/provider-phone-auth';
+import { BackButton } from '../components/ui';
+import { sendAuthenticaOtp, verifyAuthenticaOtpAndSignIn } from '../lib/auth/authentica-phone-auth';
 import { auth } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
-import { usePhoneRecaptchaRef } from '../context/PhoneRecaptchaContext';
 import {
   createStylistForNewRegistration,
   getPostAuthRouteForAccountStatus,
@@ -39,7 +38,6 @@ type Step = 'phone' | 'otp' | 'form';
 export default function ProviderRegisterScreen() {
   const router = useRouter();
   const { refreshUser, setProviderRegistrationInProgress } = useAuth();
-  const recaptchaRef = usePhoneRecaptchaRef();
   const [fontsLoaded] = useFonts({
     NotoNaskhArabic_400Regular,
     NotoNaskhArabic_600SemiBold,
@@ -49,7 +47,7 @@ export default function ProviderRegisterScreen() {
   const [step, setStep] = useState<Step>('phone');
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
-  const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
+  const [otpSent, setOtpSent] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const [ownerName, setOwnerName] = useState('');
@@ -68,34 +66,26 @@ export default function ProviderRegisterScreen() {
     try {
       setLoading(true);
       setProviderRegistrationInProgress(true);
-      const verifier = recaptchaRef.current;
-      if (!verifier) {
-        throw new Error('RECAPTCHA_NOT_READY');
-      }
-      const c = await startProviderPhoneSignIn(p, verifier);
-      setConfirmation(c);
+      await sendAuthenticaOtp(p);
+      setOtpSent(true);
       setStep('otp');
     } catch (e: any) {
       setProviderRegistrationInProgress(false);
-      const msg =
-        e?.message === 'RECAPTCHA_NOT_READY'
-          ? 'جاري تهيئة التحقق. حاولي مرة أخرى بعد لحظة.'
-          : e?.message || 'تعذر إرسال الرمز';
-      Alert.alert('خطأ', msg);
+      Alert.alert('خطأ', e?.message || 'تعذر إرسال الرمز');
     } finally {
       setLoading(false);
     }
   };
 
   const handleVerifyOtp = async () => {
-    if (!confirmation || !otp.trim()) {
+    if (!otpSent || !otp.trim()) {
       Alert.alert('تنبيه', 'الرجاء إدخال رمز التحقق');
       return;
     }
     try {
       setLoading(true);
       setProviderRegistrationInProgress(true);
-      await confirmation.confirm(otp.trim());
+      await verifyAuthenticaOtpAndSignIn(phoneE164(), otp);
       setStep('form');
     } catch (e: any) {
       setProviderRegistrationInProgress(false);
@@ -160,15 +150,13 @@ export default function ProviderRegisterScreen() {
         style={{ flex: 1 }}
       >
         <View style={styles.topBar}>
-          <TouchableOpacity
+          <BackButton
             onPress={() => {
               setProviderRegistrationInProgress(false);
               router.back();
             }}
-            style={styles.backBtn}
-          >
-            <Ionicons name="chevron-forward" size={24} color="#241b49" />
-          </TouchableOpacity>
+            iconColor="#333333"
+          />
           <Text style={styles.screenTitle}>تسجيل نشاط جديد</Text>
         </View>
 
@@ -225,7 +213,7 @@ export default function ProviderRegisterScreen() {
                 onPress={() => {
                   setStep('phone');
                   setOtp('');
-                  setConfirmation(null);
+                  setOtpSent(false);
                 }}
                 style={styles.linkBtn}
               >
@@ -258,7 +246,7 @@ export default function ProviderRegisterScreen() {
                 value={businessType}
                 onChangeText={setBusinessType}
                 style={styles.input}
-                placeholder="مثال: صالون، تجميل منزلي"
+                placeholder="مثال: صالون، تجميل في الاستوديو"
                 textAlign="right"
               />
               <Text style={styles.label}>المدينة</Text>
@@ -289,7 +277,7 @@ export default function ProviderRegisterScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#fff' },
+  container: { flex: 1, backgroundColor: '#ffffff' },
   centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   topBar: {
     flexDirection: 'row',
@@ -297,20 +285,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
   },
-  backBtn: { padding: 8 },
+  backBtn: { width: 34 },
   screenTitle: {
     flex: 1,
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 20,
-    color: '#241b49',
+    color: '#333333',
     textAlign: 'center',
-    marginRight: -40,
+    marginRight: -34,
   },
   scroll: { paddingHorizontal: 24, paddingBottom: 32, paddingTop: 8 },
   sectionTitle: {
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 18,
-    color: '#241b49',
+    color: '#333333',
     marginBottom: 16,
     textAlign: 'right',
   },
@@ -330,7 +318,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e0e0e0',
     marginBottom: 14,
-    color: '#241b49',
+    color: '#333333',
   },
   primaryBtn: {
     backgroundColor: ACCENT,

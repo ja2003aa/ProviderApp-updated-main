@@ -33,7 +33,7 @@ const STEPS: ActivationStep[] = [
   { key: 'verify', label: 'التحقق من المستندات', status: 'inProgress' },
   { key: 'activate', label: 'تفعيل الحساب', status: 'locked' },
   { key: 'setup', label: 'إعداد الصفحة', status: 'locked' },
-  { key: 'publish', label: 'النشر للعملاء', status: 'locked' },
+  { key: 'publish', label: 'النشر للعميلات', status: 'locked' },
 ];
 
 type Props = {
@@ -118,7 +118,7 @@ export function AccountActivationModal({ visible, context, onSignOut }: Props) {
             <Text style={styles.title}>تم إنشاء حساب نشاطك بنجاح</Text>
 
             <Text style={styles.subtitle}>
-              حسابك ليس مفعلاً بعد ولن يكون نشاطك ظاهراً للعملاء حتى يتم تفعيله.
+              حسابك ليس مفعلاً بعد ولن يكون نشاطك ظاهراً للعميلات حتى يتم تفعيله.
               {'\n'}
               الخطوة التالية: إرسال المستندات الرسمية عبر واتساب لمراجعتها.
             </Text>
@@ -232,11 +232,7 @@ const styles = StyleSheet.create({
     paddingTop: 8,
     paddingBottom: Platform.OS === 'ios' ? 32 : 20,
     maxHeight: '92%',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 16,
-    elevation: 12,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   handle: {
     alignSelf: 'center',
@@ -260,11 +256,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: DesignSystem.spacing.base,
-    shadowColor: DesignSystem.colors.success,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
-    elevation: 6,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   title: {
     fontFamily: DesignSystem.typography.fontFamily.bold,
@@ -282,7 +274,7 @@ const styles = StyleSheet.create({
     marginBottom: DesignSystem.spacing.lg,
   },
   stepsCard: {
-    backgroundColor: DesignSystem.colors.background,
+    backgroundColor: DesignSystem.colors.surface,
     borderRadius: DesignSystem.borderRadius.xl,
     padding: DesignSystem.spacing.base,
     marginBottom: DesignSystem.spacing.lg,
@@ -331,11 +323,7 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
     paddingHorizontal: DesignSystem.spacing.lg,
     gap: 10,
-    shadowColor: '#25D366',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    elevation: 6,
+    shadowColor: "#000000", shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.15, shadowRadius: 12, elevation: 8,
   },
   ctaButtonDisabled: {
     opacity: 0.7,

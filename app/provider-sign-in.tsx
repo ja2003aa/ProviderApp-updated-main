@@ -11,7 +11,6 @@ import {
   Platform,
   Alert,
 } from 'react-native';
-import type { ConfirmationResult } from 'firebase/auth';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -21,11 +20,10 @@ import {
   NotoNaskhArabic_700Bold,
 } from '@expo-google-fonts/noto-naskh-arabic';
 import { DesignSystem } from '../utils/designSystem';
-import { startProviderPhoneSignIn } from '../lib/auth/provider-phone-auth';
+import { BackButton } from '../components/ui';
+import { sendAuthenticaOtp, verifyAuthenticaOtpAndSignIn } from '../lib/auth/authentica-phone-auth';
 import { firebaseAuthApi } from '../lib/auth/firebase-auth';
-import { auth } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
-import { usePhoneRecaptchaRef } from '../context/PhoneRecaptchaContext';
 import {
   getPostAuthRouteForAccountStatus,
   normalizeToE164,
@@ -38,7 +36,6 @@ type Step = 'phone' | 'otp';
 export default function ProviderSignInScreen() {
   const router = useRouter();
   const { refreshUser, signOut } = useAuth();
-  const recaptchaRef = usePhoneRecaptchaRef();
   const [fontsLoaded] = useFonts({
     NotoNaskhArabic_400Regular,
     NotoNaskhArabic_600SemiBold,
@@ -48,7 +45,7 @@ export default function ProviderSignInScreen() {
   const [step, setStep] = useState<Step>('phone');
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
-  const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
+  const [otpSent, setOtpSent] = useState(false);
   const [loading, setLoading] = useState(false);
   const [noBusiness, setNoBusiness] = useState(false);
 
@@ -63,50 +60,37 @@ export default function ProviderSignInScreen() {
     try {
       setLoading(true);
       setNoBusiness(false);
-      const verifier = recaptchaRef.current;
-      if (!verifier) {
-        throw new Error('RECAPTCHA_NOT_READY');
-      }
-      const c = await startProviderPhoneSignIn(p, verifier);
-      setConfirmation(c);
+      await sendAuthenticaOtp(p);
+      setOtpSent(true);
       setStep('otp');
     } catch (e: any) {
-      const msg =
-        e?.message === 'RECAPTCHA_NOT_READY'
-          ? 'جاري تهيئة التحقق. حاولي مرة أخرى بعد لحظة.'
-          : e?.message || 'تعذر إرسال الرمز';
-      Alert.alert('خطأ', msg);
+      Alert.alert('خطأ', e?.message || 'تعذر إرسال الرمز');
     } finally {
       setLoading(false);
     }
   };
 
   const handleVerify = async () => {
-    if (!confirmation || !otp.trim()) {
+    if (!otpSent || !otp.trim()) {
       Alert.alert('تنبيه', 'الرجاء إدخال رمز التحقق');
       return;
     }
     try {
       setLoading(true);
-      await confirmation.confirm(otp.trim());
-      const uid = auth.currentUser?.uid;
-      if (!uid) {
-        throw new Error('لم يتم تسجيل الدخول');
-      }
+      const { uid } = await verifyAuthenticaOtpAndSignIn(phoneE164(), otp);
       const userRow = await firebaseAuthApi.getUserData(uid);
       if (!userRow) {
         await firebaseAuthApi.signOut();
         setNoBusiness(true);
         setStep('phone');
         setOtp('');
-        setConfirmation(null);
+        setOtpSent(false);
         return;
       }
       const loaded = await refreshUser();
       router.replace(getPostAuthRouteForAccountStatus(loaded?.accountStatus));
     } catch (e: any) {
-      const msg = e?.message || 'رمز غير صحيح';
-      Alert.alert('خطأ', msg);
+      Alert.alert('خطأ', e?.message || 'رمز غير صحيح');
     } finally {
       setLoading(false);
     }
@@ -139,44 +123,50 @@ export default function ProviderSignInScreen() {
         style={{ flex: 1 }}
       >
         <View style={styles.topBar}>
-          <TouchableOpacity onPress={() => router.back()} style={styles.backBtn}>
-            <Ionicons name="chevron-forward" size={24} color="#241b49" />
-          </TouchableOpacity>
+          <BackButton onPress={() => router.back()} iconColor="#333333" />
           <Text style={styles.screenTitle}>تسجيل الدخول</Text>
         </View>
 
         <View style={styles.content}>
           {noBusiness ? (
-            <View style={styles.card}>
-              <Ionicons name="alert-circle-outline" size={48} color="#c47a00" />
-              <Text style={styles.noBizTitle}>
-                No business account is linked to this phone number.
+            <View style={styles.noticeBox}>
+              <Text style={styles.noticeTitle}>لا يوجد نشاط مرتبط بهذا الرقم</Text>
+              <Text style={styles.noticeBody}>
+                يمكنكِ تسجيل نشاط تجاري جديد، أو المحاولة برقم آخر.
               </Text>
-              <Text style={styles.noBizBody}>
-                لم يُعثر على مستند stylist لهذا الرقم. يمكنكِ تسجيل نشاط تجاري جديد بعد التحقق من الجوال.
-              </Text>
-              <TouchableOpacity style={styles.primaryBtn} onPress={goRegister}>
-                <Text style={styles.primaryBtnText}>تسجيل نشاط تجاري جديد</Text>
+              <TouchableOpacity style={styles.primaryBtn} onPress={goRegister} activeOpacity={0.85}>
+                <Text style={styles.primaryBtnText}>تسجيل نشاط جديد</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={() => {
+                  setNoBusiness(false);
+                  setPhone('');
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.secondaryBtnText}>رقم آخر</Text>
               </TouchableOpacity>
             </View>
           ) : step === 'phone' ? (
             <>
-              <Text style={styles.label}>رقم الجوال (دولي)</Text>
+              <Text style={styles.label}>رقم الجوال</Text>
               <TextInput
+                style={styles.input}
                 value={phone}
                 onChangeText={setPhone}
-                style={styles.input}
                 placeholder="+9665xxxxxxxx"
+                placeholderTextColor="#999"
                 keyboardType="phone-pad"
-                textAlign="right"
                 autoCapitalize="none"
+                textAlign="right"
               />
-              <Text style={styles.hint}>للتطوير: استخدمي أرقام الاختبار من Firebase Console مع رمز OTP
-                الثابت.</Text>
+              <Text style={styles.hint}>سيصلك رمز التحقق عبر رسالة نصية (Authentica)</Text>
               <TouchableOpacity
-                style={[styles.primaryBtn, loading && styles.disabled]}
+                style={[styles.primaryBtn, loading && styles.btnDisabled]}
                 onPress={handleSendCode}
                 disabled={loading}
+                activeOpacity={0.85}
               >
                 {loading ? (
                   <ActivityIndicator color="#fff" />
@@ -189,18 +179,20 @@ export default function ProviderSignInScreen() {
             <>
               <Text style={styles.label}>رمز التحقق</Text>
               <TextInput
+                style={styles.input}
                 value={otp}
                 onChangeText={setOtp}
-                style={styles.input}
-                placeholder="••••••"
+                placeholder="أدخلي الرمز"
+                placeholderTextColor="#999"
                 keyboardType="number-pad"
                 textAlign="center"
                 maxLength={8}
               />
               <TouchableOpacity
-                style={[styles.primaryBtn, loading && styles.disabled]}
+                style={[styles.primaryBtn, loading && styles.btnDisabled]}
                 onPress={handleVerify}
                 disabled={loading}
+                activeOpacity={0.85}
               >
                 {loading ? (
                   <ActivityIndicator color="#fff" />
@@ -208,8 +200,15 @@ export default function ProviderSignInScreen() {
                   <Text style={styles.primaryBtnText}>تأكيد والدخول</Text>
                 )}
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => setStep('phone')} style={styles.linkBtn}>
-                <Text style={styles.linkText}>تغيير الرقم</Text>
+              <TouchableOpacity
+                style={styles.linkBtn}
+                onPress={() => {
+                  setStep('phone');
+                  setOtp('');
+                  setOtpSent(false);
+                }}
+              >
+                <Text style={styles.linkText}>تغيير الرقم / إعادة الإرسال</Text>
               </TouchableOpacity>
             </>
           )}
@@ -225,36 +224,37 @@ const styles = StyleSheet.create({
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
-  backBtn: { padding: 8 },
+  backBtn: { width: 34 },
   screenTitle: {
     flex: 1,
-    fontFamily: 'NotoNaskhArabic_700Bold',
-    fontSize: 20,
-    color: '#241b49',
     textAlign: 'center',
-    marginRight: -40,
+    fontFamily: 'NotoNaskhArabic_700Bold',
+    fontSize: 18,
+    color: '#333333',
+    marginRight: 34,
   },
-  content: { flex: 1, paddingHorizontal: 24, paddingTop: 16 },
+  content: { flex: 1, paddingHorizontal: 24, paddingTop: 24 },
   label: {
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 14,
-    color: '#6b5a84',
-    marginBottom: 8,
+    color: '#333333',
     textAlign: 'right',
+    marginBottom: 8,
   },
   input: {
-    backgroundColor: '#f5f5f5',
-    borderRadius: 12,
-    padding: 16,
-    fontSize: 17,
-    fontFamily: 'NotoNaskhArabic_400Regular',
     borderWidth: 1,
-    borderColor: '#e0e0e0',
+    borderColor: '#e5e5ef',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    fontSize: 16,
+    fontFamily: 'NotoNaskhArabic_400Regular',
+    color: '#333333',
     marginBottom: 12,
-    color: '#241b49',
+    backgroundColor: '#fafafa',
   },
   hint: {
     fontFamily: 'NotoNaskhArabic_400Regular',
@@ -265,40 +265,50 @@ const styles = StyleSheet.create({
   },
   primaryBtn: {
     backgroundColor: ACCENT,
-    borderRadius: 12,
+    borderRadius: 14,
     paddingVertical: 16,
     alignItems: 'center',
-    marginTop: 8,
+    marginBottom: 12,
   },
   primaryBtnText: {
     color: '#fff',
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 16,
   },
-  disabled: { opacity: 0.6 },
-  linkBtn: { marginTop: 20, alignSelf: 'center' },
-  linkText: { fontFamily: 'NotoNaskhArabic_400Regular', color: ACCENT, fontSize: 15 },
-  card: {
+  secondaryBtn: {
+    borderWidth: 1.5,
+    borderColor: ACCENT,
+    borderRadius: 14,
+    paddingVertical: 14,
     alignItems: 'center',
-    padding: 20,
-    backgroundColor: '#ffffff',
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: '#ece6f5',
   },
-  noBizTitle: {
+  secondaryBtnText: {
+    color: ACCENT,
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+    fontSize: 16,
+  },
+  btnDisabled: { opacity: 0.7 },
+  linkBtn: { alignItems: 'center', paddingVertical: 12 },
+  linkText: {
+    fontFamily: 'NotoNaskhArabic_400Regular',
+    fontSize: 13,
+    color: ACCENT,
+    textDecorationLine: 'underline',
+  },
+  noticeBox: { marginTop: 24 },
+  noticeTitle: {
     fontFamily: 'NotoNaskhArabic_700Bold',
-    fontSize: 17,
-    color: '#241b49',
+    fontSize: 18,
+    color: '#333333',
     textAlign: 'center',
-    marginTop: 12,
+    marginBottom: 10,
   },
-  noBizBody: {
+  noticeBody: {
     fontFamily: 'NotoNaskhArabic_400Regular',
     fontSize: 14,
-    color: '#555',
+    color: '#666',
     textAlign: 'center',
-    marginTop: 10,
+    marginBottom: 24,
     lineHeight: 22,
   },
 });

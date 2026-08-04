@@ -26,6 +26,20 @@ export function usePermissions() {
     if (isEmployee) return true;
     return user.role === "expert";
   }, [user, isEmployee]);
+
+  /**
+   * Calendar «حدث شخصي» for team artists (not salon-owner admin).
+   * Requires teamMemberId/employeeId OR explicit employeeRole — not phone-only owner login.
+   */
+  const canUsePersonalEventCalendar = useMemo(() => {
+    if (!user) return false;
+    if (user.employeeRole === "employee") return true;
+    const salonOwnerAdmin =
+      user.employeeRole === "admin" ||
+      (user.role === "admin" && !user.teamMemberId && !user.employeeId);
+    if (salonOwnerAdmin) return false;
+    return !!(user.teamMemberId || user.employeeId);
+  }, [user]);
   
   // Recalculate permissions when user changes
   const permissions = useMemo(() => {
@@ -47,7 +61,6 @@ export function usePermissions() {
         "manage_experts",
         "manage_settings",
         "view_all_reports",
-        "manage_inventory",
         "manage_subscriptions",
         "view_all_sales",
         "view_all_clients",
@@ -86,8 +99,8 @@ export function usePermissions() {
     canManageServices: isAdmin,
     canManageTeam: isAdmin,
     canViewAnalytics: isAdmin,
-    canManageInventory: isAdmin,
     canAccessAccountManagement: isAdmin,
+    canUsePersonalEventCalendar,
   };
 }
 

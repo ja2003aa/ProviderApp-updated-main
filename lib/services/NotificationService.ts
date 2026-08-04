@@ -15,9 +15,48 @@ dayjs.extend(timezone);
 // Constants
 const SAUDI_TZ = 'Asia/Riyadh';
 const REMINDER_CHANNEL_ID = 'reminders';
+const BOOKINGS_CHANNEL_ID = 'bookings';
 
 // Storage for notification IDs (in a real app, this would be in AsyncStorage or a database)
 const notificationStore: Record<string, string> = {};
+
+function getReminderIdentifier(appointmentId: string): string {
+  const safeId = String(appointmentId).replace(/[^a-zA-Z0-9_]/g, '_');
+  return `appt_reminder_${safeId}`;
+}
+
+async function findScheduledRemindersForAppointment(
+  appointmentId: string
+): Promise<Notifications.NotificationRequest[]> {
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  const stableId = getReminderIdentifier(appointmentId);
+  return scheduled.filter((notification) => {
+    if (notification.identifier === stableId) return true;
+    const data = notification.content.data as Record<string, unknown> | undefined;
+    return data?.appointmentId === appointmentId && data?.type === 'appointment_reminder';
+  });
+}
+
+async function cancelAllRemindersForAppointment(appointmentId: string): Promise<void> {
+  const matches = await findScheduledRemindersForAppointment(appointmentId);
+  await Promise.all(
+    matches.map((notification) =>
+      Notifications.cancelScheduledNotificationAsync(notification.identifier).catch(() => {})
+    )
+  );
+  delete notificationStore[appointmentId];
+}
+
+async function syncNotificationStoreFromDevice(): Promise<void> {
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  for (const notification of scheduled) {
+    const data = notification.content.data as Record<string, unknown> | undefined;
+    const appointmentId = data?.appointmentId;
+    if (typeof appointmentId === 'string' && data?.type === 'appointment_reminder') {
+      notificationStore[appointmentId] = notification.identifier;
+    }
+  }
+}
 
 export class NotificationService {
   private static instance: NotificationService;
@@ -71,22 +110,35 @@ export class NotificationService {
           lightColor: '#FF231F7C',
           sound: 'default',
         });
+        await Notifications.setNotificationChannelAsync(BOOKINGS_CHANNEL_ID, {
+          name: 'Bookings',
+          importance: Notifications.AndroidImportance.HIGH,
+          vibrationPattern: [0, 250, 250, 250],
+          lightColor: '#9884B4',
+          sound: 'default',
+        });
       }
 
-      // Get push token only for remote notifications (not needed for local)
-      if (Device.isDevice && Constants.appOwnership !== 'expo') {
+      // Get push token for remote notifications (dev build / production)
+      if (Device.isDevice) {
         try {
-          const token = await Notifications.getExpoPushTokenAsync();
+          const projectId =
+            Constants.expoConfig?.extra?.eas?.projectId ??
+            Constants.easConfig?.projectId;
+          const token = await Notifications.getExpoPushTokenAsync(
+            projectId ? { projectId } : undefined
+          );
           this.expoPushToken = token.data;
           console.log('Expo push token obtained:', this.expoPushToken);
         } catch (error) {
-          console.log('Could not get push token (remote notifications disabled):', error);
+          console.log('Could not get push token:', error);
           this.expoPushToken = null;
         }
       }
 
       console.log('✅ Notification service initialized successfully');
       console.log('=== END INITIALIZATION ===');
+      await syncNotificationStoreFromDevice();
       return 'notifications-enabled';
     } catch (error) {
       console.error('❌ Error initializing notifications:', error);
@@ -111,8 +163,8 @@ export class NotificationService {
         end: appointment.end.toISOString()
       });
 
-      // Cancel any existing notification for this appointment
-      await this.cancelReminder(appointment.id);
+      // Cancel any existing notification for this appointment (including legacy duplicates)
+      await cancelAllRemindersForAppointment(appointment.id);
 
       // Calculate notification time: 1 hour before appointment
       const appointmentTime = new Date(appointment.start);
@@ -139,13 +191,16 @@ export class NotificationService {
       const finalNotificationTime = notificationTime;
 
       // Format time for display
-      const appointmentTimeStr = appointmentTime.toLocaleTimeString('ar-SA', { 
+      const appointmentTimeStr = appointmentTime.toLocaleTimeString('ar-SA-u-nu-latn', { 
         hour: '2-digit', 
         minute: '2-digit' 
       });
 
+      const reminderIdentifier = getReminderIdentifier(appointment.id);
+
       // Schedule the notification (only once, no repeats)
       const notificationId = await Notifications.scheduleNotificationAsync({
+        identifier: reminderIdentifier,
         content: {
           title: 'تذكير بالموعد',
           body: `موعد ${appointment.title} بعد ساعة واحدة (${appointmentTimeStr})`,
@@ -183,12 +238,8 @@ export class NotificationService {
   // Cancel reminder for a specific appointment
   async cancelReminder(appointmentId: string): Promise<void> {
     try {
-      const notificationId = notificationStore[appointmentId];
-      if (notificationId) {
-        await Notifications.cancelScheduledNotificationAsync(notificationId);
-        delete notificationStore[appointmentId];
-        console.log(`Cancelled notification ${notificationId} for appointment ${appointmentId}`);
-      }
+      await cancelAllRemindersForAppointment(appointmentId);
+      console.log(`Cancelled reminder notifications for appointment ${appointmentId}`);
     } catch (error) {
       console.error('Error cancelling notification:', error);
     }
@@ -202,12 +253,19 @@ export class NotificationService {
     end: Date;
     employeeId: string;
     notificationId?: string;
+    bookingStatus?: string;
   }>): Promise<void> {
     try {
+      await syncNotificationStoreFromDevice();
+
       const now = dayjs().utc();
       const next48Hours = now.add(48, 'hour');
 
       const upcomingAppointments = appointments.filter(appointment => {
+        const status = appointment.bookingStatus;
+        if (status === 'cancelled_by_user' || status === 'cancelled_by_provider') {
+          return false;
+        }
         const appointmentTime = dayjs(appointment.start).utc();
         return appointmentTime.isAfter(now) && appointmentTime.isBefore(next48Hours);
       });
@@ -215,13 +273,23 @@ export class NotificationService {
       console.log(`Healing notifications for ${upcomingAppointments.length} upcoming appointments`);
 
       for (const appointment of upcomingAppointments) {
-        // Only schedule if no notification ID exists (prevents duplicates)
-        if (!appointment.notificationId) {
-          console.log(`Scheduling notification for appointment without ID: ${appointment.id}`);
-          await this.scheduleOneHourBefore(appointment);
-        } else {
-          console.log(`Skipping appointment with existing notification: ${appointment.id}`);
+        const existing = await findScheduledRemindersForAppointment(appointment.id);
+
+        if (existing.length > 1) {
+          console.log(`Removing ${existing.length - 1} duplicate reminders for ${appointment.id}`);
+          for (let i = 1; i < existing.length; i += 1) {
+            await Notifications.cancelScheduledNotificationAsync(existing[i].identifier).catch(() => {});
+          }
         }
+
+        if (existing.length >= 1) {
+          notificationStore[appointment.id] = existing[0].identifier;
+          console.log(`Skipping appointment with existing notification: ${appointment.id}`);
+          continue;
+        }
+
+        console.log(`Scheduling notification for appointment without reminder: ${appointment.id}`);
+        await this.scheduleOneHourBefore(appointment);
       }
     } catch (error) {
       console.error('Error during healing pass:', error);
@@ -309,21 +377,62 @@ export class NotificationService {
     return this.expoPushToken;
   }
 
-  async persistPushTokenForUser(userId: string): Promise<void> {
-    if (!userId) return;
+  async persistPushTokenForUser(userId: string, stylistId?: string | null): Promise<boolean> {
+    if (!userId) return false;
     if (!this.expoPushToken) {
       await this.initialize();
     }
-    if (!this.expoPushToken) return;
-    await setDoc(
-      doc(db, 'users', userId),
-      {
-        expoPushToken: this.expoPushToken,
-        expoPushTokenUpdatedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    if (!this.expoPushToken) return false;
+
+    const salonId = (stylistId || userId).trim();
+    const token = this.expoPushToken;
+
+    try {
+      const { getFunctions, httpsCallable } = await import('../firebase');
+      const register = httpsCallable<
+        { expoPushToken: string; stylistId?: string },
+        { ok?: boolean; salonId?: string }
+      >(getFunctions(undefined, 'us-central1'), 'registerSalonPushToken');
+      const result = await register({ expoPushToken: token, stylistId: salonId });
+      const registeredSalonId = result.data?.salonId || salonId;
+      console.log('✅ Push token registered via Cloud Function', {
+        userId,
+        salonId: registeredSalonId,
+      });
+      return true;
+    } catch (callableError) {
+      console.warn('Callable registerSalonPushToken failed, falling back to client write:', callableError);
+    }
+
+    const payload = {
+      expoPushToken: token,
+      expoPushTokenUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(doc(db, 'users', userId), payload, { merge: true });
+
+      if (salonId) {
+        await setDoc(
+          doc(db, 'salonPushTokens', salonId),
+          {
+            ...payload,
+            [`tokens.${userId}`]: token,
+            lastDeviceUserId: userId,
+          },
+          { merge: true }
+        );
+
+        await setDoc(doc(db, 'stylists', salonId), payload, { merge: true });
+      }
+
+      console.log('✅ Push token persisted via client write', { userId, salonId });
+      return true;
+    } catch (error) {
+      console.error('❌ Failed to persist push token:', error);
+      return false;
+    }
   }
 
   // Get available notification sounds (platform-specific)

@@ -15,9 +15,19 @@ import {
   deleteField,
   arrayUnion,
   writeBatch,
+  runTransaction,
   type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import {
+  loadClientAvatar,
+  primeClientAvatarCache,
+} from '../avatar/clientAvatarService';
+import {
+  parseSettlementProposalFromFirestore,
+  parseSettlementRecordFromFirestore,
+} from './settlementHelpers';
+import { assertCanConfirmRemainingCash } from './orderSettlement';
 import { FinalPriceStatus } from '../constants/finalPriceStatus';
 import {
   OrderItemFinalPriceStatus,
@@ -37,6 +47,20 @@ import {
   computeOrderPriceRollupStatus,
   completeSaleItemsForOrderWrite,
 } from './orderPricing';
+import {
+  buildOrderRollupFields,
+  collectBookingIdsForOrder,
+  reconcileOrderItemsFromBookings,
+  resolveOrderLineIndexForBookingMeta,
+} from './reconcileOrderFromBookings';
+import { resolveOrderPaymentAmounts, paymentAmountPatchFromTotals } from './orderPaymentAmounts';
+import {
+  appendOrderLedgerEventToTransaction,
+  grandTotalChangeNoteAr,
+  mapFirestoreDocToLedgerEntry,
+  shouldLogGrandTotalChange,
+  type OrderLedgerTimelineEntry,
+} from './orderLedger';
 
 /**
  * Order document structure from Firestore
@@ -160,7 +184,13 @@ export interface OrderDocument {
   
   // Dates
   createdAt?: Timestamp | Date | string;
+  /** @deprecated Prefer `serviceDate` for sales/calendar; legacy order-day field */
   date?: string; // YYYY-MM-DD format
+  /** Service day from linked booking(s) — used for sales list/filter */
+  serviceDate?: string;
+  /** Start time of earliest linked appointment (e.g. "10:00 AM") */
+  serviceStartTime?: string | null;
+  clientNameSnapshot?: string | null;
   updatedAt?: Timestamp | Date | string;
   depositDueAt?: Timestamp | Date | string | null;
   remainingDueAt?: Timestamp | Date | string | null;
@@ -193,6 +223,9 @@ export interface OrderDocument {
   remainingCashConfirmationStatus?: string | null;
   remainingCashRequestedAt?: Timestamp | Date | string | null;
   remainingCashReceivedAt?: Timestamp | Date | string | null;
+
+  settlement?: Record<string, unknown> | null;
+  settlementProposal?: Record<string, unknown> | null;
 }
 
 /** Root-level legacy fields merged onto lines when `items[]` omits per-line final pricing */
@@ -382,77 +415,24 @@ function rollupStatusFromRawLines(lines: Array<Record<string, unknown>>): OrderP
   return computeOrderPriceRollupStatus(pseudo);
 }
 
-/**
- * Billable amount for one raw `items[]` row. Must stay aligned with `normalizeRawOrderItemsToSaleItems`
- * so order rollups match what readers compute (e.g. fixed lines may have `baseUnitPriceSnapshot` /
- * `finalPrice` but omit `unitPrice`/`total`).
- */
-function rawOrderLineNetBillable(it: Record<string, unknown>): number {
-  const row = it as Record<string, any>;
-  const legacyQty = Math.max(1, Math.floor(Number(row.qty ?? row.quantity ?? 1)));
-  const disc = Number(row.discount ?? 0);
-  if (row.total != null && row.total !== '') {
-    const t = Number(row.total);
-    return Number.isFinite(t) ? Math.max(0, t) : 0;
-  }
-  const unit = Number(row.unitPrice ?? row.price ?? row.baseUnitPriceSnapshot ?? 0);
-  const fromUnit = Math.max(0, unit * legacyQty - disc);
-  if (fromUnit > 0) return fromUnit;
-  const fp =
-    row.finalPrice != null && row.finalPrice !== '' ? Number(row.finalPrice) : NaN;
-  if (Number.isFinite(fp) && fp > 0) {
-    return Math.max(0, fp * legacyQty - disc);
-  }
-  return 0;
-}
+function computeOrderRollupPatch(
+  items: any[],
+  orderData: Record<string, any>,
+  assignedStylistUid?: string | null
+): Record<string, unknown> {
+  const rollup = buildOrderRollupFields(items, orderData, {
+    assignedStylistUid,
+    orderPriceRollupStatus: rollupStatusFromRawLines(items),
+  });
 
-/** Why `resolveOrderLineIndexForBookingMeta` picked an index (for debug logs). */
-type OrderLineResolveReason =
-  | 'empty_booking_doc_id'
-  | 'empty_items'
-  | 'items_bookingId_match'
-  | 'order_bookingIds_index'
-  | 'single_line_fallback'
-  | 'unresolved_multi_line';
-
-/**
- * Finds which `items[]` row corresponds to this Firestore booking document.
- * User-app orders often set `bookingIds: [docId]` but omit or mis-set `items[].bookingId`.
- */
-function resolveOrderLineIndexForBookingMeta(
-  items: Array<Record<string, unknown>>,
-  bookingDocId: string,
-  orderData: Record<string, unknown>
-): { index: number; reason: OrderLineResolveReason; bookingIdsOnOrder: string[] } {
-  const bookingIdsOnOrder = Array.isArray(orderData.bookingIds)
-    ? (orderData.bookingIds as unknown[]).map((x) => String(x).trim())
-    : [];
-
-  const b = String(bookingDocId).trim();
-  if (!b) {
-    return { index: -1, reason: 'empty_booking_doc_id', bookingIdsOnOrder };
-  }
-  if (items.length === 0) {
-    return { index: -1, reason: 'empty_items', bookingIdsOnOrder };
-  }
-
-  const onLine = items.findIndex((it) => String(it.bookingId ?? '').trim() === b);
-  if (onLine >= 0) {
-    return { index: onLine, reason: 'items_bookingId_match', bookingIdsOnOrder };
-  }
-
-  if (bookingIdsOnOrder.includes(b)) {
-    const pos = bookingIdsOnOrder.indexOf(b);
-    if (pos >= 0 && pos < items.length) {
-      return { index: pos, reason: 'order_bookingIds_index', bookingIdsOnOrder };
-    }
-  }
-
-  if (items.length === 1) {
-    return { index: 0, reason: 'single_line_fallback', bookingIdsOnOrder };
-  }
-
-  return { index: -1, reason: 'unresolved_multi_line', bookingIdsOnOrder };
+  return {
+    ...rollup,
+    finalPrice: deleteField(),
+    finalPriceStatus: deleteField(),
+    finalPriceUpdatedAt: deleteField(),
+    finalPriceUpdatedBy: deleteField(),
+    updatedAt: serverTimestamp(),
+  };
 }
 
 function resolveOrderLineIndexForBooking(
@@ -555,9 +535,165 @@ export async function linkBookingToOrderDocument(
 }
 
 /**
+ * Atomically rebuild `orders/{orderId}` pricing from **all** linked bookings.
+ * Safe for group orders: every save re-reads every `bookingIds[]` entry inside a transaction.
+ */
+export async function reconcileOrderFromLinkedBookings(
+  orderId: string,
+  options?: {
+    touchBookingId?: string;
+    touchFinalPrice?: number;
+    updatedBy?: string | null;
+    assignedStylistUid?: string | null;
+  }
+): Promise<void> {
+  const logPrefix = '[reconcileOrderFromLinkedBookings]';
+  const id = orderId?.trim();
+  if (!id) {
+    console.warn(`${logPrefix} Missing orderId — abort`);
+    return;
+  }
+
+  const orderRef = doc(db, 'orders', id);
+  const touchBookingId = options?.touchBookingId?.trim() || null;
+  const touchFinalPrice = options?.touchFinalPrice;
+  const updatedBy = options?.updatedBy ?? null;
+  const assignedStylistUid = options?.assignedStylistUid?.trim() || null;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        console.warn(`${logPrefix} Order not found — abort`, { orderId: id });
+        return;
+      }
+
+      const o = orderSnap.data() as Record<string, any>;
+      const bookingIds = collectBookingIdsForOrder(o, touchBookingId);
+      const items0 = Array.isArray(o.items) ? o.items.map((it: any) => ({ ...it })) : [];
+
+      console.log(`${logPrefix} transaction read`, {
+        orderId: id,
+        itemCount: items0.length,
+        bookingIds,
+        touchBookingId,
+      });
+
+      const bookingsById = new Map<string, Record<string, unknown>>();
+      for (const bId of bookingIds) {
+        const bRef = doc(db, 'bookings', bId);
+        const bSnap = await tx.get(bRef);
+        if (bSnap.exists()) {
+          bookingsById.set(bId, { id: bId, ...bSnap.data() });
+        }
+      }
+
+      const schedule = resolveServiceScheduleFromBookings([...bookingsById.values()]);
+
+      let items = reconcileOrderItemsFromBookings(items0, o, bookingsById, {
+        updatedBy,
+        touchBookingId: touchBookingId ?? undefined,
+        touchFinalPrice,
+        lineUpdatedAt: new Date(),
+      });
+
+      // Legacy single-line order with no bookingIds array
+      if (
+        items.length === 1 &&
+        bookingIds.length <= 1 &&
+        touchBookingId &&
+        touchFinalPrice != null &&
+        Number.isFinite(touchFinalPrice) &&
+        touchFinalPrice > 0
+      ) {
+        const line: Record<string, unknown> = { ...items[0] };
+        line.bookingId = touchBookingId;
+        line.baseUnitPriceSnapshot = touchFinalPrice;
+        line.unitPrice = touchFinalPrice;
+        line.total = touchFinalPrice;
+        line.pricingType = line.pricingType || 'range';
+        line.priceTypeSnapshot = line.priceTypeSnapshot || 'range';
+        line.needsFinalPrice = false;
+        line.finalPrice = touchFinalPrice;
+        line.finalPriceStatus = OrderItemFinalPriceStatus.FINALIZED;
+        line.finalPriceUpdatedAt = new Date();
+        line.finalPriceUpdatedBy = updatedBy;
+        line.priceDisplaySnapshot = String(touchFinalPrice);
+        delete line.awaitingAdminDecision;
+        delete line.qty;
+        delete line.quantity;
+        items = [line];
+      }
+
+      const previousAmounts = resolveOrderPaymentAmounts(o);
+
+      const patch = computeOrderRollupPatch(items, o, assignedStylistUid);
+      if (schedule.serviceDate) {
+        patch.serviceDate = schedule.serviceDate;
+      }
+      if (schedule.serviceStartTime) {
+        patch.serviceStartTime = schedule.serviceStartTime;
+      }
+      if (schedule.clientName && !resolveClientNameFromOrder(o as OrderDocument)) {
+        patch.clientNameSnapshot = schedule.clientName;
+      }
+
+      const newGrandTotal = Number(patch.grandTotal ?? 0);
+      const newOutstanding = Number(patch.amountOutstanding ?? 0);
+      if (
+        shouldLogGrandTotalChange(
+          previousAmounts.grandTotal,
+          newGrandTotal,
+          previousAmounts.outstanding,
+          newOutstanding
+        )
+      ) {
+        appendOrderLedgerEventToTransaction(tx, {
+          orderId: id,
+          type: 'grand_total_updated',
+          amount: 0,
+          status: 'recorded',
+          previousGrandTotal: previousAmounts.grandTotal,
+          newGrandTotal,
+          previousOutstanding: previousAmounts.outstanding,
+          newOutstanding,
+          note: grandTotalChangeNoteAr(
+            previousAmounts.grandTotal,
+            newGrandTotal,
+            previousAmounts.outstanding,
+            newOutstanding
+          ),
+          userId: typeof o.userId === 'string' ? o.userId : null,
+          stylistId: typeof o.stylistId === 'string' ? o.stylistId : null,
+          providerId: typeof o.providerId === 'string' ? o.providerId : null,
+        });
+      }
+
+      tx.update(orderRef, patch);
+
+      console.log(`${logPrefix} ✅ transaction write`, {
+        orderId: id,
+        bookingIds,
+        subtotalServices: patch.subtotalServices,
+        grandTotal: patch.grandTotal,
+        amountOutstanding: patch.amountOutstanding,
+        orderPriceRollupStatus: patch.orderPriceRollupStatus,
+      });
+    });
+  } catch (e: any) {
+    console.error(`${logPrefix} ❌ transaction failed`, {
+      orderId: id,
+      code: e?.code,
+      message: e?.message,
+    });
+    throw e;
+  }
+}
+
+/**
  * After stylist sets final price on a range booking:
- * - Updates the matching `items[]` line with per-item `finalPriceStatus` etc.
- * - Recomputes order rollups only (`grandTotal`, `amountOutstanding`, `orderPriceRollupStatus`).
+ * - Rebuilds the whole order from all linked bookings (group-safe).
+ * - Recomputes rollups (`grandTotal`, `amountOutstanding`, `orderPriceRollupStatus`).
  * - Removes deprecated root-level `finalPrice*` fields from the order document.
  *
  * Order document ID is expected to match booking.orderId when present (orders/{orderId}).
@@ -596,217 +732,288 @@ export async function syncOrderAfterStylistFinalPrice(
     return;
   }
 
-  const orderRef = doc(db, 'orders', id);
-  let snap;
-  try {
-    snap = await getDoc(orderRef);
-  } catch (e) {
-    console.error(`${logPrefix} getDoc failed`, e);
-    throw e;
-  }
-  if (!snap.exists()) {
-    console.warn(`${logPrefix} Order doc not found — abort`, { orderId: id });
-    return;
-  }
-
-  const o = snap.data() as Record<string, any>;
-  const paid = Number(o.amountPaidTotal ?? 0);
-  const homeFee = Number(o.homeServiceFee ?? 0);
-  const extras = Number(o.subtotalExtras ?? o.specExtraFeeTotal ?? 0);
-  const platformFee = Number(o.platformFee ?? 0);
-  const discount = Number(o.discountTotal ?? o.discount ?? 0);
-  const tax = Number(o.taxTotal ?? o.tax ?? 0);
-
-  const items = Array.isArray(o.items) ? o.items.map((it: any) => ({ ...it })) : [];
-  const lineMeta = resolveOrderLineIndexForBookingMeta(items, bookingId, o);
-  const lineIdx = lineMeta.index;
-
-  console.log(`${logPrefix} Order snapshot`, {
-    orderUserId: o.userId ?? null,
-    itemCount: items.length,
-    bookingIdsOnOrder: lineMeta.bookingIdsOnOrder,
-    itemsBookingIds: items.map((it: any, i: number) => ({ i, bookingId: it?.bookingId ?? null })),
-    resolvedLineIndex: lineIdx,
-    resolveReason: lineMeta.reason,
+  await reconcileOrderFromLinkedBookings(id, {
+    touchBookingId: bookingId,
+    touchFinalPrice: finalPrice,
+    updatedBy,
+    assignedStylistUid,
   });
-
-  if (lineIdx < 0 && items.length > 1) {
-    console.warn(
-      `${logPrefix} Multi-line order: cannot match booking to a line — abort`,
-      { orderId: id, bookingId, bookingIds: o.bookingIds, lineCount: items.length, reason: lineMeta.reason }
-    );
-    return;
-  }
-
-  if (lineIdx >= 0) {
-    const line = { ...items[lineIdx] };
-    line.bookingId = bookingId;
-    line.pricingType = 'range';
-    line.priceTypeSnapshot = line.priceTypeSnapshot || 'range';
-    line.baseUnitPriceSnapshot = finalPrice;
-    line.unitPrice = finalPrice;
-    line.total = finalPrice;
-    line.needsFinalPrice = false;
-    line.finalPrice = null;
-    line.finalPriceStatus = OrderItemFinalPriceStatus.PRICE_UPDATED;
-    // serverTimestamp() is not allowed inside array elements; use Timestamp for line-level fields.
-    line.finalPriceUpdatedAt = Timestamp.now();
-    line.finalPriceUpdatedBy = updatedBy ?? null;
-    delete (line as any).awaitingAdminDecision;
-    delete line.qty;
-    delete line.quantity;
-    items[lineIdx] = line;
-
-    const subtotalServices = items.reduce(
-      (sum: number, it: any) => sum + rawOrderLineNetBillable(it as Record<string, unknown>),
-      0
-    );
-
-    const grandTotal = Math.max(
-      0,
-      subtotalServices + homeFee + extras + platformFee + tax - discount
-    );
-    const amountOutstanding = Math.max(0, grandTotal - paid);
-
-    const orderPriceRollupStatus = rollupStatusFromRawLines(items);
-
-    const patch: Record<string, unknown> = {
-      items,
-      subtotalServices,
-      grandTotal,
-      total: grandTotal,
-      amountOutstanding,
-      outstandingTotal: amountOutstanding,
-      remainingAmountRequired: amountOutstanding,
-      orderPriceRollupStatus,
-      finalPrice: deleteField(),
-      finalPriceStatus: deleteField(),
-      finalPriceUpdatedAt: deleteField(),
-      finalPriceUpdatedBy: deleteField(),
-      updatedAt: serverTimestamp(),
-    };
-    if (assignedStylistUid) {
-      patch.stylistId = assignedStylistUid;
-    }
-
-    try {
-      await updateDoc(orderRef, patch);
-      console.log(`${logPrefix} ✅ updateDoc succeeded (primary line path)`, {
-        orderId: id,
-        bookingId,
-        lineIndex: lineIdx,
-        resolveReason: lineMeta.reason,
-        grandTotal,
-        amountOutstanding,
-        orderPriceRollupStatus,
-      });
-    } catch (e: any) {
-      console.error(`${logPrefix} ❌ updateDoc failed (primary line path)`, {
-        orderId: id,
-        bookingId,
-        lineIndex: lineIdx,
-        code: e?.code,
-        message: e?.message,
-      });
-      throw e;
-    }
-    return;
-  }
-
-  // Legacy: no items[].bookingId — order-level mirror + first line (supports legacy qty on first row).
-  // Note: we no longer bail when some lines have bookingId but this booking didn't match — that
-  // stranded multi-line updates; single-line orders still reach here if resolve failed.
-  const itemsCopy = items.length > 0 ? items : [];
-  if (itemsCopy.length > 0) {
-    const first = { ...itemsCopy[0] };
-    const qty = Math.max(1, Number(first.qty ?? first.quantity ?? 1));
-    const lineTotal = finalPrice * qty;
-    first.baseUnitPriceSnapshot = finalPrice;
-    first.unitPrice = finalPrice;
-    first.total = lineTotal;
-    first.pricingType = first.pricingType || 'range';
-    first.priceTypeSnapshot = first.priceTypeSnapshot || 'range';
-    first.needsFinalPrice = false;
-    first.finalPrice = null;
-    first.finalPriceStatus = OrderItemFinalPriceStatus.PRICE_UPDATED;
-    first.finalPriceUpdatedAt = Timestamp.now();
-    first.finalPriceUpdatedBy = updatedBy ?? null;
-    delete (first as any).awaitingAdminDecision;
-    if (qty > 1) {
-      first.quantity = qty;
-      first.qty = qty;
-    } else {
-      delete first.qty;
-      delete first.quantity;
-    }
-    itemsCopy[0] = first;
-  }
-
-  const subtotalServices =
-    itemsCopy.length > 0
-      ? itemsCopy.reduce(
-          (sum: number, it: any) =>
-            sum + rawOrderLineNetBillable(it as Record<string, unknown>),
-          0
-        )
-      : finalPrice;
-
-  const grandTotal = Math.max(
-    0,
-    subtotalServices + homeFee + extras + platformFee + tax - discount
-  );
-  const amountOutstanding = Math.max(0, grandTotal - paid);
-  const orderPriceRollupStatus = rollupStatusFromRawLines(itemsCopy);
-
-  console.log(`${logPrefix} Using legacy path (lineIdx < 0 or empty items branch)`, {
-    orderId: id,
-    bookingId,
-    itemsCopyLength: itemsCopy.length,
-    resolveReason: lineMeta.reason,
-  });
-
-  const legacyPatch: Record<string, unknown> = {
-    ...(itemsCopy.length > 0 ? { items: itemsCopy } : {}),
-    subtotalServices,
-    grandTotal,
-    total: grandTotal,
-    amountOutstanding,
-    outstandingTotal: amountOutstanding,
-    remainingAmountRequired: Math.max(0, grandTotal - paid),
-    orderPriceRollupStatus,
-    finalPrice: deleteField(),
-    finalPriceStatus: deleteField(),
-    finalPriceUpdatedAt: deleteField(),
-    finalPriceUpdatedBy: deleteField(),
-    updatedAt: serverTimestamp(),
-  };
-  if (assignedStylistUid) {
-    legacyPatch.stylistId = assignedStylistUid;
-  }
-
-  try {
-    await updateDoc(orderRef, legacyPatch);
-    console.log(`${logPrefix} ✅ updateDoc succeeded (legacy path)`, {
-      orderId: id,
-      bookingId,
-      grandTotal,
-      amountOutstanding,
-      orderPriceRollupStatus,
-    });
-  } catch (e: any) {
-    console.error(`${logPrefix} ❌ updateDoc failed (legacy path)`, {
-      orderId: id,
-      bookingId,
-      code: e?.code,
-      message: e?.message,
-    });
-    throw e;
-  }
 }
 
-/**
- * Convert Firestore order document to Sale type
- */
+const repairScheduledOrderIds = new Set<string>();
+
+function scheduleOrderPaymentFieldsRepair(
+  orderId: string,
+  grandTotal: number,
+  paidAmount: number
+): void {
+  if (repairScheduledOrderIds.has(orderId)) return;
+  repairScheduledOrderIds.add(orderId);
+  const patch = paymentAmountPatchFromTotals(grandTotal, paidAmount);
+  updateDoc(doc(db, 'orders', orderId), {
+    amountOutstanding: patch.amountOutstanding,
+    outstandingTotal: patch.outstandingTotal,
+    remainingAmountRequired: patch.remainingAmountRequired,
+    paymentStatus: patch.paymentStatus,
+    orderStatus: patch.orderStatus,
+    updatedAt: serverTimestamp(),
+  }).catch((e) => {
+    repairScheduledOrderIds.delete(orderId);
+    console.warn('[scheduleOrderPaymentFieldsRepair]', orderId, e);
+  });
+}
+
+function localDateYmdFromIso(iso: string): string {
+  const dateObj = new Date(iso);
+  const year = dateObj.getFullYear();
+  const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const day = String(dateObj.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function parseAppointmentClockToMinutes(timeStr: string): number {
+  const raw = String(timeStr).trim();
+  const m12 = raw.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m12) {
+    let h = Number(m12[1]);
+    const min = Number(m12[2]);
+    const ap = m12[3].toUpperCase();
+    if (ap === 'PM' && h < 12) h += 12;
+    if (ap === 'AM' && h === 12) h = 0;
+    return h * 60 + min;
+  }
+  const m24 = raw.match(/^(\d{1,2}):(\d{2})/);
+  if (m24) return Number(m24[1]) * 60 + Number(m24[2]);
+  return 0;
+}
+
+export type ServiceScheduleFromBookings = {
+  serviceDate: string | null;
+  serviceStartTime: string | null;
+  clientName: string | null;
+};
+
+/** Earliest linked booking defines service day/time for sales display. */
+export function resolveServiceScheduleFromBookings(
+  bookings: Array<Record<string, unknown>>
+): ServiceScheduleFromBookings {
+  let best: { date: string; time: string; minutes: number } | null = null;
+  let clientName: string | null = null;
+
+  for (const b of bookings) {
+    const name =
+      (typeof b.clientNameSnapshot === 'string' && b.clientNameSnapshot.trim()) ||
+      (typeof b.clientName === 'string' && b.clientName.trim()) ||
+      null;
+    if (name) clientName = clientName || name;
+
+    const d = String(b.date ?? '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    const t = String(b.startTime ?? b.time ?? '12:00 AM').trim();
+    const minutes = parseAppointmentClockToMinutes(t);
+    if (!best || d < best.date || (d === best.date && minutes < best.minutes)) {
+      best = { date: d, time: t, minutes };
+    }
+  }
+
+  return {
+    serviceDate: best?.date ?? null,
+    serviceStartTime: best?.time ?? null,
+    clientName,
+  };
+}
+
+function resolveClientNameFromOrder(order: OrderDocument): string | null {
+  const snap = order.userSnapshot as Record<string, unknown> | null | undefined;
+  const fromSnap =
+    (typeof snap?.name === 'string' && snap.name.trim()) ||
+    (typeof snap?.displayName === 'string' && snap.displayName.trim()) ||
+    (typeof snap?.fullName === 'string' && snap.fullName.trim()) ||
+    null;
+
+  return (
+    (typeof order.clientName === 'string' && order.clientName.trim()) ||
+    (typeof order.clientNameSnapshot === 'string' && order.clientNameSnapshot.trim()) ||
+    fromSnap ||
+    null
+  );
+}
+
+function resolveSaleServiceDate(order: OrderDocument, createdAt: string): string {
+  const serviceDate = String(order.serviceDate ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(serviceDate)) return serviceDate;
+  const legacyOrderDate = String(order.date ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(legacyOrderDate)) return legacyOrderDate;
+  return localDateYmdFromIso(createdAt);
+}
+
+function collectBookingIdsForOrderDoc(order: OrderDocument): string[] {
+  const fromArray = Array.isArray(order.bookingIds)
+    ? order.bookingIds.map((x) => String(x).trim()).filter(Boolean)
+    : [];
+  const primary = order.bookingId ? [String(order.bookingId).trim()] : [];
+  const appointment = order.appointmentId ? [String(order.appointmentId).trim()] : [];
+  return [...new Set([...fromArray, ...primary, ...appointment].filter(Boolean))];
+}
+
+function orderHasExplicitServiceDate(order: OrderDocument): boolean {
+  const serviceDate = String(order.serviceDate ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(serviceDate)) return true;
+  const legacyOrderDate = String(order.date ?? '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(legacyOrderDate);
+}
+
+function isSaleDateInRange(saleDateYmd: string, filterStart: Date, filterEnd: Date): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDateYmd)) return false;
+  const [year, month, day] = saleDateYmd.split('-').map(Number);
+  const saleDate = new Date(year, month - 1, day);
+  const start = new Date(filterStart);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(filterEnd);
+  end.setHours(23, 59, 59, 999);
+  return saleDate >= start && saleDate <= end;
+}
+
+/** Pre-filter before booking lookup; linked orders defer to post-enrich filter by appointment day. */
+function passesSaleDatePreFilter(
+  order: OrderDocument,
+  sale: Sale,
+  filterStart: Date,
+  filterEnd: Date
+): boolean {
+  if (orderHasExplicitServiceDate(order)) {
+    const ymd = String(order.serviceDate ?? order.date ?? sale.date).trim();
+    return isSaleDateInRange(ymd, filterStart, filterEnd);
+  }
+  if (collectBookingIdsForOrderDoc(order).length > 0) {
+    return true;
+  }
+  return isSaleDateInRange(sale.date, filterStart, filterEnd);
+}
+
+async function buildSalesFromOrderSnapshot(
+  docs: Array<{ id: string; data: () => DocumentData }>,
+  filterStart: Date | null,
+  filterEnd: Date | null
+): Promise<Sale[]> {
+  const rows: Array<{ id: string; order: OrderDocument; sale: Sale }> = [];
+
+  for (const docSnap of docs) {
+    try {
+      const orderData = { id: docSnap.id, ...docSnap.data() } as OrderDocument;
+      const sale = orderToSale(orderData, docSnap.id);
+      if (filterStart && filterEnd) {
+        if (!passesSaleDatePreFilter(orderData, sale, filterStart, filterEnd)) {
+          continue;
+        }
+      }
+      rows.push({ id: docSnap.id, order: orderData, sale });
+    } catch (error) {
+      console.error(`Error converting order ${docSnap.id} to sale:`, error);
+    }
+  }
+
+  const enriched = await enrichSalesMetadata(rows);
+  if (!filterStart || !filterEnd) return enriched;
+  return enriched.filter((sale) => isSaleDateInRange(sale.date, filterStart, filterEnd));
+}
+
+async function enrichSalesMetadata(
+  rows: Array<{ id: string; order: OrderDocument; sale: Sale }>
+): Promise<Sale[]> {
+  const userIdsNeeded = new Map<string, number[]>();
+  const avatarUserIdsNeeded = new Map<string, number[]>();
+  const bookingKeysNeeded = new Map<string, number[]>();
+
+  rows.forEach((row, index) => {
+    const { order, sale } = row;
+    const uid = String(order.userId || order.clientId || sale.clientId || '').trim();
+    if (!sale.clientName && uid) {
+      if (!userIdsNeeded.has(uid)) userIdsNeeded.set(uid, []);
+      userIdsNeeded.get(uid)!.push(index);
+    }
+    if (uid) {
+      if (!avatarUserIdsNeeded.has(uid)) avatarUserIdsNeeded.set(uid, []);
+      avatarUserIdsNeeded.get(uid)!.push(index);
+    }
+
+    const hasServiceDate = /^\d{4}-\d{2}-\d{2}$/.test(String(order.serviceDate ?? '').trim());
+    const bookingIds = Array.isArray(order.bookingIds)
+      ? order.bookingIds.map((x) => String(x).trim()).filter(Boolean)
+      : order.bookingId
+        ? [String(order.bookingId).trim()]
+        : [];
+    if (!hasServiceDate && bookingIds.length > 0) {
+      const key = bookingIds.join('|');
+      if (!bookingKeysNeeded.has(key)) bookingKeysNeeded.set(key, []);
+      bookingKeysNeeded.get(key)!.push(index);
+    }
+  });
+
+  await Promise.all([
+    ...[...userIdsNeeded.entries()].map(async ([uid, indices]) => {
+      try {
+        const snap = await getDoc(doc(db, 'users', uid));
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const name =
+          (typeof data.name === 'string' && data.name.trim()) ||
+          (typeof data.displayName === 'string' && data.displayName.trim()) ||
+          (typeof data.fullName === 'string' && data.fullName.trim()) ||
+          null;
+        if (!name) return;
+        indices.forEach((i) => {
+          rows[i].sale.clientName = name;
+        });
+      } catch (e) {
+        console.warn('[enrichSalesMetadata] user lookup failed', uid, e);
+      }
+    }),
+    ...[...avatarUserIdsNeeded.entries()].map(async ([uid, indices]) => {
+      try {
+        const stylistId =
+          String(rows[indices[0]]?.order.stylistId || rows[indices[0]]?.order.providerId || '').trim() ||
+          null;
+        const avatar = await loadClientAvatar({
+          userId: uid,
+          stylistId,
+          fallbackUrl: rows[indices[0]]?.sale.clientAvatarUrl ?? null,
+          fallbackColorIndex: rows[indices[0]]?.sale.clientAvatarColorIndex ?? null,
+        });
+        indices.forEach((i) => {
+          rows[i].sale.clientAvatarUrl = avatar.avatarUrl;
+          rows[i].sale.clientAvatarColorIndex = avatar.colorIndex;
+        });
+        primeClientAvatarCache({ userId: uid }, avatar);
+      } catch (e) {
+        console.warn('[enrichSalesMetadata] avatar lookup failed', uid, e);
+      }
+    }),
+    ...[...bookingKeysNeeded.entries()].map(async ([key, indices]) => {
+      try {
+        const ids = key.split('|').filter(Boolean);
+        const bookings: Array<Record<string, unknown>> = [];
+        for (const id of ids) {
+          const snap = await getDoc(doc(db, 'bookings', id));
+          if (snap.exists()) bookings.push({ id, ...snap.data() });
+        }
+        const schedule = resolveServiceScheduleFromBookings(bookings);
+        indices.forEach((i) => {
+          if (schedule.serviceDate) rows[i].sale.date = schedule.serviceDate;
+          if (schedule.serviceStartTime) rows[i].sale.time = schedule.serviceStartTime;
+          if (!rows[i].sale.clientName && schedule.clientName) {
+            rows[i].sale.clientName = schedule.clientName;
+          }
+        });
+      } catch (e) {
+        console.warn('[enrichSalesMetadata] booking lookup failed', key, e);
+      }
+    }),
+  ]);
+
+  return rows.map((r) => r.sale);
+}
+
 function orderToSale(order: OrderDocument, orderDocId: string): Sale {
   let items: SaleItem[] = [];
 
@@ -866,46 +1073,13 @@ function orderToSale(order: OrderDocument, orderDocId: string): Sale {
   } else {
     createdAt = new Date().toISOString();
   }
-  
-  // Extract date (YYYY-MM-DD) - preserve as-is from database
-  let date: string;
-  if (order.date) {
-    // Use date from database as-is (no conversion)
-    // If it's already YYYY-MM-DD format, use it directly
-    if (typeof order.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(order.date)) {
-      date = order.date;
-    } else {
-      // If it's a different format, try to extract YYYY-MM-DD
-      const dateStr = String(order.date);
-      if (dateStr.length >= 10) {
-        date = dateStr.substring(0, 10);
-      } else {
-        // Fallback: extract from createdAt but use local date (not UTC)
-        const dateObj = order.createdAt instanceof Timestamp 
-          ? order.createdAt.toDate() 
-          : order.createdAt instanceof Date 
-            ? order.createdAt 
-            : new Date(createdAt);
-        // Use local date components to avoid UTC conversion issues
-        const year = dateObj.getFullYear();
-        const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-        const day = String(dateObj.getDate()).padStart(2, '0');
-        date = `${year}-${month}-${day}`;
-      }
-    }
-  } else {
-    // No date field - extract from createdAt using LOCAL date (not UTC)
-    const dateObj = order.createdAt instanceof Timestamp 
-      ? order.createdAt.toDate() 
-      : order.createdAt instanceof Date 
-        ? order.createdAt 
-        : new Date(createdAt);
-    // Use local date components to preserve the actual date as stored
-    const year = dateObj.getFullYear();
-    const month = String(dateObj.getMonth() + 1).padStart(2, '0');
-    const day = String(dateObj.getDate()).padStart(2, '0');
-    date = `${year}-${month}-${day}`;
-  }
+
+  const date = resolveSaleServiceDate(order, createdAt);
+  const time =
+    (typeof order.serviceStartTime === 'string' && order.serviceStartTime.trim()) ||
+    (order as any).time ||
+    (order as any).startTime ||
+    null;
   
   // Map payment method
   const paymentMethodMap: Record<string, PaymentMethod> = {
@@ -932,98 +1106,33 @@ function orderToSale(order: OrderDocument, orderDocId: string): Sale {
 
   // Extract employee information
   const employeeId = order.employeeId || order.stylistId || order.providerId || null;
-  const employeeName = order.employeeName || order.providerName || null;
+  const employeeName = order.employeeName || order.providerName || order.stylistNameSnapshot || order.providerNameSnapshot || null;
 
   // Extract client information
   const clientId = order.clientId || order.userId || null;
-  const clientName = order.clientName || null;
+  const clientName = resolveClientNameFromOrder(order);
 
-  // Extract booking ID (prefer bookingId, then appointmentId)
-  const bookingId = order.bookingId || order.appointmentId || null;
+  // Extract booking ID (prefer bookingId, then appointmentId, then first bookingIds[])
+  const bookingId =
+    order.bookingId ||
+    order.appointmentId ||
+    (Array.isArray(order.bookingIds) && order.bookingIds.length > 0
+      ? String(order.bookingIds[0])
+      : null);
 
   const grandTotalNum = total;
 
-  let outstandingTotal: number;
-  let paidAmount: number;
+  const resolvedAmounts = resolveOrderPaymentAmounts(order, { grandTotal: grandTotalNum });
+  const outstandingTotal = resolvedAmounts.outstanding;
+  const paidAmount = resolvedAmounts.paidAmount;
 
-  if (order.amountOutstanding != null && order.amountPaidTotal != null) {
-    outstandingTotal = Number(order.amountOutstanding);
-    paidAmount = Number(order.amountPaidTotal);
-  } else if (order.amountOutstanding != null) {
-    outstandingTotal = Number(order.amountOutstanding);
-    paidAmount = Math.max(0, grandTotalNum - outstandingTotal);
-  } else if (order.amountPaidTotal != null) {
-    paidAmount = Number(order.amountPaidTotal);
-    outstandingTotal = Math.max(0, grandTotalNum - paidAmount);
-  } else if (
-    order.paymentPlanType === 'deposit_then_remaining' &&
-    order.depositAmountRequired != null &&
-    order.amountPaidTotal == null &&
-    order.amountOutstanding == null &&
-    order.outstandingTotal == null &&
-    (order.paymentStatus?.toLowerCase() === 'partially_paid' ||
-      order.orderStatus === 'pending_payment')
-  ) {
-    const dep = Number(order.depositAmountRequired);
-    paidAmount = dep;
-    outstandingTotal = Math.max(0, grandTotalNum - dep);
-  } else if (order.outstandingTotal != null) {
-    outstandingTotal = Number(order.outstandingTotal);
-    paidAmount = Math.max(0, grandTotalNum - outstandingTotal);
-  } else {
-    let legacyStatus =
-      statusMap[order.status?.toLowerCase() || order.paymentStatus?.toLowerCase() || ''] || 'paid';
-    outstandingTotal = legacyStatus === 'pending' ? grandTotalNum : 0;
-    paidAmount = Math.max(0, grandTotalNum - outstandingTotal);
-  }
-
-  /**
-   * Deposit + cash remainder: never treat as fully paid while cash is not confirmed.
-   * Some backends mistakenly set `amountPaidTotal` to `grandTotal` after the card deposit only.
-   */
-  const cashRemainderChosen =
-    String(order.remainingSettlementMethod ?? '').toLowerCase() === 'cash';
-  const cashNotConfirmed =
-    order.remainingCashConfirmationStatus == null ||
-    order.remainingCashConfirmationStatus === 'awaiting_stylist' ||
-    (order.remainingCashConfirmationStatus !== 'received' &&
-      order.remainingCashConfirmationStatus !== '');
-
-  if (
-    order.paymentPlanType === 'deposit_then_remaining' &&
-    cashRemainderChosen &&
-    cashNotConfirmed
-  ) {
-    const ao =
-      order.amountOutstanding != null ? Number(order.amountOutstanding) : null;
-    const ra =
-      order.remainingAmountRequired != null ? Number(order.remainingAmountRequired) : null;
-    const dep =
-      order.depositAmountRequired != null ? Number(order.depositAmountRequired) : null;
-
-    if (ao != null && ao > 0.005) {
-      outstandingTotal = ao;
-      paidAmount = Math.max(0, grandTotalNum - outstandingTotal);
-    } else if (ra != null && ra > 0.005) {
-      outstandingTotal = ra;
-      paidAmount = Math.max(0, grandTotalNum - outstandingTotal);
-    } else if (
-      dep != null &&
-      dep < grandTotalNum - 0.005 &&
-      paidAmount >= grandTotalNum - 0.005 &&
-      outstandingTotal < 0.005 &&
-      (order.remainingCashConfirmationStatus === 'awaiting_stylist' ||
-        order.paymentStatus?.toLowerCase() === 'partially_paid' ||
-        order.orderStatus === 'pending_payment')
-    ) {
-      paidAmount = dep;
-      outstandingTotal = Math.max(0, grandTotalNum - dep);
-    }
+  if (resolvedAmounts.fieldsWereInconsistent) {
+    scheduleOrderPaymentFieldsRepair(orderDocId, resolvedAmounts.grandTotal, resolvedAmounts.paidAmount);
   }
 
   let status: SaleStatus =
     statusMap[order.status?.toLowerCase() || order.paymentStatus?.toLowerCase() || ''] || 'paid';
-  if (order.paymentStatus?.toLowerCase() === 'partially_paid') {
+  if (resolvedAmounts.paymentStatus === 'partially_paid') {
     status = 'pending';
   }
   if (outstandingTotal > 0.005 && status === 'paid') {
@@ -1055,6 +1164,7 @@ function orderToSale(order: OrderDocument, orderDocId: string): Sale {
     employeeName,
     createdAt,
     date,
+    time,
     orderPriceRollupStatus,
     orderPaymentStatus: order.paymentStatus ?? null,
     orderPaymentPlanType: order.paymentPlanType ?? null,
@@ -1062,6 +1172,8 @@ function orderToSale(order: OrderDocument, orderDocId: string): Sale {
     remainingCashConfirmationStatus: order.remainingCashConfirmationStatus ?? null,
     depositAmountRequired:
       order.depositAmountRequired != null ? Number(order.depositAmountRequired) : null,
+    settlement: parseSettlementRecordFromFirestore(order.settlement),
+    settlementProposal: parseSettlementProposalFromFirestore(order.settlementProposal),
   };
 }
 
@@ -1150,8 +1262,8 @@ export function dailyTotalsFromSalesList(salesList: Sale[]): Record<string, numb
 }
 
 /**
- * Stylist confirms physical cash for the remaining balance. Updates the order rollups and
- * appends one `orderPayments` document (only on this confirmation, not when the customer selects cash).
+ * Provider records that the client paid the outstanding balance in cash.
+ * Cash is never chosen in the customer app — only confirmed here after service.
  */
 export async function confirmRemainingCashReceived(orderId: string): Promise<void> {
   const orderRef = doc(db, 'orders', orderId);
@@ -1161,36 +1273,32 @@ export async function confirmRemainingCashReceived(orderId: string): Promise<voi
   }
   const order = { id: snap.id, ...snap.data() } as OrderDocument;
 
-  const grandTotal = Number(order.grandTotal ?? order.total ?? 0);
-  const prevPaid =
-    order.amountPaidTotal != null
-      ? Number(order.amountPaidTotal)
-      : Math.max(0, grandTotal - Number(order.amountOutstanding ?? order.outstandingTotal ?? 0));
-  const outstanding =
-    order.amountOutstanding != null
-      ? Number(order.amountOutstanding)
-      : Math.max(0, grandTotal - prevPaid);
+  assertCanConfirmRemainingCash(order);
 
-  if (String(order.remainingSettlementMethod ?? '').toLowerCase() !== 'cash') {
-    throw new Error('Remaining settlement is not cash');
-  }
+  const grandTotal = Number(order.grandTotal ?? order.total ?? 0);
+  const resolved = resolveOrderPaymentAmounts(order, { grandTotal });
+  const outstanding = resolved.outstanding;
+
   if (outstanding <= 0) {
     throw new Error('No outstanding balance to confirm');
   }
 
-  const newPaidTotal = prevPaid + outstanding;
+  const newPaidTotal = resolved.paidAmount + outstanding;
+  const paymentPatch = paymentAmountPatchFromTotals(grandTotal, newPaidTotal);
   const payRef = doc(collection(db, 'orderPayments'));
   const ts = serverTimestamp();
 
   const batch = writeBatch(db);
 
   batch.update(orderRef, {
+    remainingSettlementMethod: 'cash',
     remainingCashConfirmationStatus: 'received',
-    amountPaidTotal: newPaidTotal,
-    amountOutstanding: 0,
-    remainingAmountRequired: 0,
-    outstandingTotal: 0,
-    paymentStatus: 'paid',
+    amountPaidTotal: paymentPatch.amountPaidTotal,
+    amountOutstanding: paymentPatch.amountOutstanding,
+    remainingAmountRequired: paymentPatch.remainingAmountRequired,
+    outstandingTotal: paymentPatch.outstandingTotal,
+    paymentStatus: paymentPatch.paymentStatus,
+    orderStatus: paymentPatch.orderStatus,
     paidAt: ts,
     lastPaymentAt: ts,
     remainingCashReceivedAt: ts,
@@ -1220,25 +1328,8 @@ export async function confirmRemainingCashReceived(orderId: string): Promise<voi
   await batch.commit();
 }
 
-/** One row from root `orderPayments` (deposit, remaining_cash, etc.) */
-export type OrderPaymentLedgerEntry = {
-  id: string;
-  orderId: string;
-  amount: number;
-  type: string;
-  gateway?: string | null;
-  status?: string | null;
-  currency?: string | null;
-  paidAtMs: number;
-  createdAtMs: number;
-};
-
-function timestampToMs(v: unknown): number {
-  if (v instanceof Timestamp) return v.toMillis();
-  if (v instanceof Date) return v.getTime();
-  if (typeof v === 'string') return new Date(v).getTime() || 0;
-  return 0;
-}
+/** One row from root `orderPayments` (deposit, ledger events, etc.) */
+export type OrderPaymentLedgerEntry = OrderLedgerTimelineEntry;
 
 /**
  * Live list of payment records for an order (deposit vs cash remainder, etc.).
@@ -1251,21 +1342,10 @@ export function subscribeOrderPaymentsForOrder(
   return onSnapshot(
     q,
     (snap) => {
-      const entries: OrderPaymentLedgerEntry[] = snap.docs.map((d) => {
-        const x = d.data() as DocumentData;
-        return {
-          id: d.id,
-          orderId: String(x.orderId ?? ''),
-          amount: Number(x.amount ?? 0),
-          type: String(x.type ?? 'payment'),
-          gateway: x.gateway != null ? String(x.gateway) : null,
-          status: x.status != null ? String(x.status) : null,
-          currency: x.currency != null ? String(x.currency) : null,
-          paidAtMs: timestampToMs(x.paidAt ?? x.createdAt),
-          createdAtMs: timestampToMs(x.createdAt ?? x.paidAt),
-        };
-      });
-      entries.sort((a, b) => a.createdAtMs - b.createdAtMs);
+      const entries: OrderPaymentLedgerEntry[] = snap.docs.map((d) =>
+        mapFirestoreDocToLedgerEntry(d.id, d.data() as Record<string, unknown>)
+      );
+      entries.sort((a, b) => a.atMs - b.atMs);
       callback(entries);
     },
     (err) => {
@@ -1285,102 +1365,38 @@ export const salesFirebaseApi = {
   async listSales(period?: SalesPeriod, startDate?: Date, endDate?: Date): Promise<Sale[]> {
     try {
       const ordersRef = collection(db, 'orders');
-      
-      // Fetch all orders and filter client-side for maximum flexibility
-      // This works regardless of whether date is stored as Timestamp or string
-      let q = query(ordersRef, orderBy('createdAt', 'desc'));
-      
+
+      let filterStart: Date | null = null;
+      let filterEnd: Date | null = null;
+
+      if (period && period !== 'custom') {
+        const range = getDateRangeForPeriod(period);
+        filterStart = range.start;
+        filterEnd = range.end;
+      } else if (startDate && endDate) {
+        filterStart = startDate;
+        filterEnd = new Date(
+          endDate.getFullYear(),
+          endDate.getMonth(),
+          endDate.getDate(),
+          23,
+          59,
+          59,
+          999
+        );
+      }
+
+      const runQuery = async (orderField: 'createdAt' | 'date') => {
+        const q = query(ordersRef, orderBy(orderField, 'desc'));
+        const snapshot = await getDocs(q);
+        return buildSalesFromOrderSnapshot(snapshot.docs, filterStart, filterEnd);
+      };
+
       try {
-        const snapshot = await getDocs(q);
-        const sales: Sale[] = [];
-        
-        // Get date range for filtering
-        let filterStart: Date | null = null;
-        let filterEnd: Date | null = null;
-        
-        if (period) {
-          const range = getDateRangeForPeriod(period);
-          filterStart = range.start;
-          filterEnd = range.end;
-        } else if (startDate && endDate) {
-          filterStart = startDate;
-          filterEnd = endDate;
-        }
-        
-        snapshot.forEach((doc) => {
-          try {
-            const orderData = { id: doc.id, ...doc.data() } as OrderDocument;
-            const sale = orderToSale(orderData, doc.id);
-            
-            // Apply client-side date filtering using local dates (not UTC)
-            if (filterStart && filterEnd) {
-              // Parse YYYY-MM-DD as local date to avoid UTC conversion
-              const [year, month, day] = sale.date.split('-').map(Number);
-              const saleDate = new Date(year, month - 1, day);
-              
-              const start = new Date(filterStart);
-              start.setHours(0, 0, 0, 0);
-              const end = new Date(filterEnd);
-              end.setHours(23, 59, 59, 999);
-              
-              if (saleDate < start || saleDate > end) {
-                return; // Skip this sale
-              }
-            }
-            
-            sales.push(sale);
-          } catch (error) {
-            console.error(`Error converting order ${doc.id} to sale:`, error);
-          }
-        });
-        
-        return sales;
+        return await runQuery('createdAt');
       } catch (queryError) {
-        // If createdAt doesn't exist, try ordering by date string
         console.warn('Could not order by createdAt, trying date field:', queryError);
-        q = query(ordersRef, orderBy('date', 'desc'));
-        const snapshot = await getDocs(q);
-        const sales: Sale[] = [];
-        
-        let filterStart: Date | null = null;
-        let filterEnd: Date | null = null;
-        
-        if (period) {
-          const range = getDateRangeForPeriod(period);
-          filterStart = range.start;
-          filterEnd = range.end;
-        } else if (startDate && endDate) {
-          filterStart = startDate;
-          filterEnd = endDate;
-        }
-        
-        snapshot.forEach((doc) => {
-          try {
-            const orderData = { id: doc.id, ...doc.data() } as OrderDocument;
-            const sale = orderToSale(orderData, doc.id);
-            
-            if (filterStart && filterEnd) {
-              // Parse YYYY-MM-DD as local date to avoid UTC conversion
-              const [year, month, day] = sale.date.split('-').map(Number);
-              const saleDate = new Date(year, month - 1, day);
-              
-              const start = new Date(filterStart);
-              start.setHours(0, 0, 0, 0);
-              const end = new Date(filterEnd);
-              end.setHours(23, 59, 59, 999);
-              
-              if (saleDate < start || saleDate > end) {
-                return;
-              }
-            }
-            
-            sales.push(sale);
-          } catch (error) {
-            console.error(`Error converting order ${doc.id} to sale:`, error);
-          }
-        });
-        
-        return sales;
+        return await runQuery('date');
       }
     } catch (error) {
       console.error('Error fetching orders from Firestore:', error);
@@ -1484,6 +1500,16 @@ export const salesFirebaseApi = {
    */
   confirmRemainingCashReceived,
 
+  saveOrderRangeFinalPrices: async (...args: Parameters<typeof import('./orderSettlement').saveOrderRangeFinalPrices>) => {
+    const { saveOrderRangeFinalPrices } = await import('./orderSettlement');
+    return saveOrderRangeFinalPrices(...args);
+  },
+
+  submitOrderSettlement: async (...args: Parameters<typeof import('./orderSettlement').submitOrderSettlement>) => {
+    const { submitOrderSettlement } = await import('./orderSettlement');
+    return submitOrderSettlement(...args);
+  },
+
   subscribeToOrders(
     callback: (sales: Sale[]) => void,
     period?: SalesPeriod,
@@ -1496,13 +1522,14 @@ export const salesFirebaseApi = {
     let filterStart: Date | null = null;
     let filterEnd: Date | null = null;
     
-    if (period) {
+    if (period && period !== 'custom') {
       const range = getDateRangeForPeriod(period);
       filterStart = range.start;
       filterEnd = range.end;
     } else if (startDate && endDate) {
       filterStart = startDate;
-      filterEnd = endDate;
+      // We want to include the whole end day
+      filterEnd = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 23, 59, 59, 999);
     }
     
     // Subscribe to all orders and filter client-side
@@ -1511,34 +1538,14 @@ export const salesFirebaseApi = {
     return onSnapshot(
       q,
       (snapshot) => {
-        const sales: Sale[] = [];
-        snapshot.forEach((doc) => {
-          try {
-            const orderData = { id: doc.id, ...doc.data() } as OrderDocument;
-            const sale = orderToSale(orderData, doc.id);
-            
-            // Apply client-side date filtering using local dates (not UTC)
-            if (filterStart && filterEnd) {
-              // Parse YYYY-MM-DD as local date to avoid UTC conversion
-              const [year, month, day] = sale.date.split('-').map(Number);
-              const saleDate = new Date(year, month - 1, day);
-              
-              const start = new Date(filterStart);
-              start.setHours(0, 0, 0, 0);
-              const end = new Date(filterEnd);
-              end.setHours(23, 59, 59, 999);
-              
-              if (saleDate < start || saleDate > end) {
-                return; // Skip this sale
-              }
-            }
-            
-            sales.push(sale);
-          } catch (error) {
-            console.error(`Error converting order ${doc.id} to sale:`, error);
-          }
-        });
-        callback(sales);
+        void (async () => {
+          const sales = await buildSalesFromOrderSnapshot(
+            snapshot.docs,
+            filterStart,
+            filterEnd
+          );
+          callback(sales);
+        })();
       },
       (error) => {
         console.error('Error in orders subscription:', error);
@@ -1548,33 +1555,14 @@ export const salesFirebaseApi = {
           return onSnapshot(
             q,
             (snapshot) => {
-              const sales: Sale[] = [];
-              snapshot.forEach((doc) => {
-                try {
-                  const orderData = { id: doc.id, ...doc.data() } as OrderDocument;
-                  const sale = orderToSale(orderData, doc.id);
-                  
-                  if (filterStart && filterEnd) {
-                    // Parse YYYY-MM-DD as local date to avoid UTC conversion
-                    const [year, month, day] = sale.date.split('-').map(Number);
-                    const saleDate = new Date(year, month - 1, day);
-                    
-                    const start = new Date(filterStart);
-                    start.setHours(0, 0, 0, 0);
-                    const end = new Date(filterEnd);
-                    end.setHours(23, 59, 59, 999);
-                    
-                    if (saleDate < start || saleDate > end) {
-                      return;
-                    }
-                  }
-                  
-                  sales.push(sale);
-                } catch (error) {
-                  console.error(`Error converting order ${doc.id} to sale:`, error);
-                }
-              });
-              callback(sales);
+              void (async () => {
+                const sales = await buildSalesFromOrderSnapshot(
+                  snapshot.docs,
+                  filterStart,
+                  filterEnd
+                );
+                callback(sales);
+              })();
             },
             (error) => {
               console.error('Error in orders subscription (date fallback):', error);

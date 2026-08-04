@@ -8,30 +8,27 @@ export function useChatScreenLayout() {
 
   return useMemo(() => {
     const paddingHorizontal = CHAT_EXTRA_GUTTER + Math.max(insets.left, insets.right, 0);
-    const paddingBottom = Math.max(insets.bottom, 12);
+    const paddingBottom = Math.max(insets.bottom, 8);
 
     return {
       insets,
       paddingHorizontal,
       paddingBottom,
-      listContentStyle: {
-        paddingTop: 12,
-        paddingBottom: 16,
-        flexGrow: 1 as const,
-      },
       headerStyle: {
-        paddingHorizontal,
-        paddingTop: 4,
-        paddingBottom: 12,
+        paddingLeft: paddingHorizontal,
+        paddingRight: Math.max(insets.right, 4) + 2,
+        paddingTop: insets.top,
+        paddingBottom: 6,
       },
       composerStyle: {
         paddingHorizontal,
-        paddingTop: 10,
+        paddingTop: 6,
         paddingBottom,
       },
       bannerStyle: {
         paddingHorizontal,
+        paddingVertical: 4,
       },
     };
-  }, [insets.bottom, insets.left, insets.right]);
+  }, [insets.bottom, insets.left, insets.right, insets.top]);
 }

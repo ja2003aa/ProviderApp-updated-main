@@ -7,8 +7,8 @@ import Tabs, { TAB_KEYS } from './Tabs';
 import type { PresetKey } from '../../types/analytics';
 
 const PRESETS_AR: { key: PresetKey; label: string }[] = [
-  { key: 'LAST_7D', label: 'آخر ٧ أيام' },
-  { key: 'LAST_30D', label: 'آخر ٣٠ يومًا' },
+  { key: 'LAST_7D', label: 'آخر 7 أيام' },
+  { key: 'LAST_30D', label: 'آخر 30 يومًا' },
   { key: 'THIS_MONTH', label: 'هذا الشهر' },
   { key: 'CUSTOM', label: 'مخصّص' },
 ];
@@ -35,21 +35,13 @@ export default function Toolbar({
     
     if (calendar === 'greg') {
       // Hijri format: 15 رمضان، 1445 (English numbers)
-      const hijriDate = new Intl.DateTimeFormat('ar-SA-u-ca-islamic', { 
+      const hijriDate = new Intl.DateTimeFormat('ar-SA-u-ca-islamic-u-nu-latn', { 
         year: 'numeric', 
         month: 'long', 
         day: 'numeric'
       }).format(date);
       
-      // Convert Arabic numerals to English numbers and remove هـ
-      const arabicToEnglish = {
-        '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
-        '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9'
-      };
-      
-      return hijriDate
-        .replace(/[٠١٢٣٤٥٦٧٨٩]/g, (match) => arabicToEnglish[match])
-        .replace(/هـ/g, ''); // Remove هـ
+      return hijriDate.replace(/هـ/g, '');
     } else {
       // Gregorian format: 12 أغسطس، 2025 (Arabic month names, English numbers)
       const day = date.getDate();

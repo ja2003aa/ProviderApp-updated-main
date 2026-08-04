@@ -308,7 +308,7 @@ export const firebaseAuthApi = {
       
       // Handle Cloud Function errors first
       if (error?.code === 'functions/permission-denied') {
-        throw new Error('ليس لديك صلاحية لتغيير كلمة المرور');
+        throw new Error('ليس لديكِ صلاحية لتغيير كلمة المرور');
       } else if (error?.code === 'functions/invalid-argument') {
         throw new Error(error?.message || 'كلمة المرور غير صالحة');
       } else if (error?.code === 'functions/unauthenticated') {

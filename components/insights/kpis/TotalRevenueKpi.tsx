@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import KpiCard from '../KpiCard';
+import { SarAmount } from '../../ui/SarAmount';
 import { useDashboardFilters } from '../../../context/DashboardFiltersContext';
-import { totalRevenueForRange, previousRangeOf, formatSAR } from '../../../lib/analytics/getTotalRevenue';
-import { totalRevenueForRangeAggregated, previousRangeOf as previousRangeOfAggregated, formatSAR as formatSARAggregated } from '../../../lib/analytics/getTotalRevenueAggregated';
+import { totalRevenueForRange, previousRangeOf } from '../../../lib/analytics/getTotalRevenue';
+import { totalRevenueForRangeAggregated, previousRangeOf as previousRangeOfAggregated } from '../../../lib/analytics/getTotalRevenueAggregated';
 
 // Feature flag: Set to true to use aggregated daily metrics, false for raw payments
 const USE_AGGREGATED_TOTAL_REVENUE = true; // Changed to true to test aggregated
@@ -77,7 +78,7 @@ export default function TotalRevenueKpi() {
   return (
     <KpiCard
       title="إجمالي الإيراد"
-      value={USE_AGGREGATED_TOTAL_REVENUE ? formatSARAggregated(value) : formatSAR(value)}
+      value={<SarAmount amount={value} style={{ fontSize: 22, fontWeight: '700' }} maximumFractionDigits={0} />}
       deltaPct={deltaPct}
       loading={loading}
       dataSource={USE_AGGREGATED_TOTAL_REVENUE ? "Aggregated" : "Mock Data"}

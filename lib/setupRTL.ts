@@ -1,12 +1,27 @@
 import { I18nManager } from 'react-native';
 
+let configured = false;
+
+/** Call once at app startup (see app/_layout.tsx). */
+export function configureAppRtl(): void {
+  if (configured) return;
+  configured = true;
+
+  I18nManager.allowRTL(true);
+  I18nManager.forceRTL(true);
+  I18nManager.swapLeftAndRightInRTL(true);
+}
+
 export const isAppRTL = () => I18nManager.isRTL;
 
-/** Layout/text tokens — rely on app-level RTL; do not stack extra `direction` on screens. */
+/**
+ * Layout/text tokens for edge cases.
+ * Default text alignment: lib/patchRtlUi.ts (StyleSheet.create + Text/TextInput defaults).
+ */
 export const Rtl = Object.freeze({
   row: { flexDirection: 'row' as const },
   text: {
-    textAlign: 'start' as const,
+    textAlign: 'right' as const,
     writingDirection: 'rtl' as const,
   },
   textCenter: {
@@ -17,9 +32,10 @@ export const Rtl = Object.freeze({
     textAlign: 'right' as const,
     writingDirection: 'rtl' as const,
   },
-  /** Titles under app-level forceRTL (physical right edge). */
   headerText: {
     textAlign: 'right' as const,
     writingDirection: 'rtl' as const,
   },
+  /** صف بمواقع ثابتة (أيقونات/أزرار) دون عكس forceRTL */
+  rowLtr: { direction: 'ltr' as const },
 });

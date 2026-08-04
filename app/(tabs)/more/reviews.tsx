@@ -1,43 +1,115 @@
 import { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
-  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
 } from "react-native";
+import {
+  useFonts,
+  NotoNaskhArabic_400Regular,
+  NotoNaskhArabic_500Medium,
+  NotoNaskhArabic_600SemiBold,
+  NotoNaskhArabic_700Bold,
+} from "@expo-google-fonts/noto-naskh-arabic";
 import { Ionicons } from "@expo/vector-icons";
-import { useFocusEffect, useRouter } from "expo-router";
-import { collection, doc, getDoc, getDocs, orderBy, query, Timestamp } from "firebase/firestore";
-import { AppHeader } from "../../../components/ui";
+import { useFocusEffect } from "expo-router";
+import { collection, getDocs, orderBy, query, Timestamp } from "firebase/firestore";
+import { ClientPersonAvatar } from "../../../components/clients/ClientNameWithAvatar";
+import { AppHeader, MoreSubpageHeader } from "../../../components/ui";
 import { useAuth } from "../../../context/AuthContext";
+import { useTabScreenBottomPadding } from "../../../hooks/useTabScreenBottomPadding";
+import { normalizeAvatarColorIndex, resolveUserAvatarUrl } from "../../../lib/avatar/personAvatar";
+import { formatChatInboxTime } from "../../../lib/chat/saudiTime";
 import { db } from "../../../lib/firebase";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { DesignSystem } from "../../../utils/designSystem";
+
+const DS = DesignSystem.colors;
+const CARD_ROW_LTR = { direction: "ltr" as const };
+const STAR_COLOR = "#f5b800";
+
+/** ظل البطاقات — مثل بطاقات الصفحة الرئيسية */
+const CARD_SHADOW = {
+  shadowColor: "#000000",
+  shadowOffset: { width: 0, height: 4 },
+  shadowOpacity: 0.08,
+  shadowRadius: 12,
+  elevation: 4,
+} as const;
+
+const TEXT_RTL = {
+  textAlign: "right" as const,
+  writingDirection: "rtl" as const,
+};
 
 type ReviewListItem = {
   id: string;
   rating: number;
   comment: string;
   reviewerName: string;
-  orderId: string | null;
-  bookingId: string | null;
+  reviewerUserId: string | null;
+  reviewerAvatarUrl: string | null;
+  reviewerAvatarColorIndex: number | null;
   orderDateLabel: string;
   createdAtMs: number;
 };
 
-type LinkedOrderDetails = {
-  orderId: string | null;
-  bookingId: string | null;
-  orderDateLabel: string;
-  orderStatus: string;
-  paymentStatus: string;
-  totalAmount: number | null;
-  serviceCount: number;
-  customerName: string;
-};
+function StarRating({ rating, size = 16 }: { rating: number; size?: number }) {
+  const rounded = Math.round(rating);
+  return (
+    <View style={styles.starRow}>
+      {Array.from({ length: 5 }).map((_, idx) => (
+        <Ionicons
+          key={`star-${idx}`}
+          name={idx < rounded ? "star" : "star-outline"}
+          size={size}
+          color={STAR_COLOR}
+        />
+      ))}
+    </View>
+  );
+}
+
+function ReviewCard({ item, stylistId }: { item: ReviewListItem; stylistId: string }) {
+  return (
+    <View style={styles.reviewCard}>
+      <View style={[styles.reviewCardInner, CARD_ROW_LTR]}>
+        <View style={styles.starsColumn}>
+          <StarRating rating={item.rating} size={17} />
+          <Text style={styles.ratingValue}>{item.rating.toFixed(1)}</Text>
+        </View>
+
+        <View style={styles.reviewContent}>
+          <View style={[styles.reviewerHead, CARD_ROW_LTR]}>
+            <View style={styles.reviewerMeta}>
+              <Text style={styles.reviewerName} numberOfLines={1}>
+                {item.reviewerName}
+              </Text>
+              <Text style={styles.orderDate}>{item.orderDateLabel}</Text>
+            </View>
+            <ClientPersonAvatar
+              name={item.reviewerName}
+              userId={item.reviewerUserId}
+              stylistId={stylistId}
+              imageUri={item.reviewerAvatarUrl}
+              colorIndex={item.reviewerAvatarColorIndex}
+              size={40}
+            />
+          </View>
+
+          {!!item.comment && (
+            <View style={styles.commentBox}>
+              <Text style={styles.commentText}>{item.comment}</Text>
+            </View>
+          )}
+        </View>
+      </View>
+    </View>
+  );
+}
 
 function toMillis(value: unknown): number | null {
   if (value instanceof Timestamp) return value.toMillis();
@@ -56,22 +128,43 @@ function toMillis(value: unknown): number | null {
 
 function formatDate(ms: number | null): string {
   if (!ms) return "غير محدد";
-  return new Date(ms).toLocaleDateString("ar-SA", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+  return formatChatInboxTime(ms) || "غير محدد";
+}
+
+function resolveReviewerUserId(raw: Record<string, any>): string | null {
+  const snapshot = raw.userSnapshot as Record<string, unknown> | undefined;
+  const candidate =
+    raw.userId ?? raw.clientUserId ?? snapshot?.id ?? snapshot?.userId ?? snapshot?.uid;
+  return typeof candidate === "string" && candidate.trim() ? candidate.trim() : null;
+}
+
+function resolveReviewerAvatarUrl(raw: Record<string, any>): string | null {
+  const snapshot = raw.userSnapshot as Record<string, unknown> | undefined;
+  const direct =
+    (typeof raw.clientAvatarUrl === "string" && raw.clientAvatarUrl.trim()) ||
+    (typeof raw.avatarUrl === "string" && raw.avatarUrl.trim()) ||
+    null;
+  return direct || resolveUserAvatarUrl(snapshot) || resolveUserAvatarUrl(raw);
+}
+
+function resolveReviewerAvatarColorIndex(raw: Record<string, any>): number | null {
+  const snapshot = raw.userSnapshot as Record<string, unknown> | undefined;
+  return normalizeAvatarColorIndex(
+    raw.clientAvatarColorIndex ??
+      raw.avatarColorIndex ??
+      snapshot?.clientAvatarColorIndex ??
+      snapshot?.avatarColorIndex
+  );
 }
 
 function normalizeReview(docId: string, raw: Record<string, any>): ReviewListItem {
   const rawRating = Number(raw.rating ?? raw.stars ?? 0);
   const rating = Number.isFinite(rawRating) ? Math.max(0, Math.min(5, rawRating)) : 0;
   const comment = String(raw.comment ?? raw.review ?? raw.text ?? "").trim();
+  const snapshot = raw.userSnapshot as Record<string, unknown> | undefined;
   const reviewerName = String(
-    raw.userName ?? raw.clientName ?? raw.userSnapshot?.name ?? raw.customerName ?? "عميلة"
+    raw.userName ?? raw.clientName ?? snapshot?.name ?? raw.customerName ?? "عميلة"
   ).trim();
-  const orderId = raw.orderId ? String(raw.orderId) : null;
-  const bookingId = raw.bookingId ? String(raw.bookingId) : null;
   const orderDateMs =
     toMillis(raw.orderDate) ??
     toMillis(raw.orderCreatedAt) ??
@@ -83,22 +176,27 @@ function normalizeReview(docId: string, raw: Record<string, any>): ReviewListIte
     rating,
     comment,
     reviewerName: reviewerName || "عميلة",
-    orderId,
-    bookingId,
+    reviewerUserId: resolveReviewerUserId(raw),
+    reviewerAvatarUrl: resolveReviewerAvatarUrl(raw),
+    reviewerAvatarColorIndex: resolveReviewerAvatarColorIndex(raw),
     orderDateLabel: formatDate(orderDateMs),
     createdAtMs: orderDateMs ?? 0,
   };
 }
 
 export default function ReviewsScreen() {
-  const router = useRouter();
+  const tabBottomPadding = useTabScreenBottomPadding();
   const { user, firebaseUser } = useAuth();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [reviews, setReviews] = useState<ReviewListItem[]>([]);
-  const [selectedDetails, setSelectedDetails] = useState<LinkedOrderDetails | null>(null);
-  const [detailsLoading, setDetailsLoading] = useState(false);
-  const [detailsVisible, setDetailsVisible] = useState(false);
+
+  const [fontsLoaded] = useFonts({
+    NotoNaskhArabic_400Regular,
+    NotoNaskhArabic_500Medium,
+    NotoNaskhArabic_600SemiBold,
+    NotoNaskhArabic_700Bold,
+  });
 
   const stylistId = useMemo(
     () => user?.stylistId || firebaseUser?.uid || user?.id || "",
@@ -147,213 +245,85 @@ export default function ReviewsScreen() {
     loadReviews();
   }, [loadReviews]);
 
-  const openOrderDetails = useCallback(async (item: ReviewListItem) => {
-    setDetailsVisible(true);
-    setDetailsLoading(true);
-
-    try {
-      let resolvedOrderId = item.orderId;
-      if (!resolvedOrderId && item.bookingId) {
-        const bookingRef = doc(db, "bookings", item.bookingId);
-        const bookingSnap = await getDoc(bookingRef);
-        if (bookingSnap.exists()) {
-          const bookingData = bookingSnap.data() as Record<string, any>;
-          if (bookingData.orderId) {
-            resolvedOrderId = String(bookingData.orderId);
-          }
-        }
-      }
-
-      if (resolvedOrderId) {
-        setDetailsVisible(false);
-        router.push({
-          pathname: "/sales",
-          params: {
-            orderId: resolvedOrderId,
-            bookingId: item.bookingId ?? "",
-          },
-        });
-        return;
-      }
-
-      const fallback: LinkedOrderDetails = {
-        orderId: item.orderId,
-        bookingId: item.bookingId,
-        orderDateLabel: item.orderDateLabel,
-        orderStatus: "غير محدد",
-        paymentStatus: "غير محدد",
-        totalAmount: null,
-        serviceCount: 0,
-        customerName: item.reviewerName,
-      };
-
-      if (!item.orderId) {
-        Alert.alert("لا يوجد طلب مرتبط", "هذا التقييم لا يحتوي على طلب مرتبط يمكن فتحه حالياً.");
-        setSelectedDetails(fallback);
-        return;
-      }
-
-      const orderRef = doc(db, "orders", item.orderId);
-      const orderSnap = await getDoc(orderRef);
-
-      if (!orderSnap.exists()) {
-        setSelectedDetails(fallback);
-        return;
-      }
-
-      const orderData = orderSnap.data() as Record<string, any>;
-      const orderDateMs =
-        toMillis(orderData.createdAt) ?? toMillis(orderData.updatedAt) ?? toMillis(orderData.date);
-      const items = Array.isArray(orderData.items) ? orderData.items : [];
-      const customerName = String(
-        orderData.clientName ?? orderData.userSnapshot?.name ?? item.reviewerName ?? "غير محدد"
-      );
-
-      setSelectedDetails({
-        orderId: item.orderId,
-        bookingId: item.bookingId ?? (orderData.bookingId ? String(orderData.bookingId) : null),
-        orderDateLabel: formatDate(orderDateMs) === "غير محدد" ? item.orderDateLabel : formatDate(orderDateMs),
-        orderStatus: String(orderData.orderStatus ?? orderData.status ?? "غير محدد"),
-        paymentStatus: String(orderData.paymentStatus ?? "غير محدد"),
-        totalAmount: typeof orderData.total === "number" ? orderData.total : null,
-        serviceCount: items.length,
-        customerName,
-      });
-    } catch (error) {
-      console.error("Failed to load linked order details", error);
-      setSelectedDetails({
-        orderId: item.orderId,
-        bookingId: item.bookingId,
-        orderDateLabel: item.orderDateLabel,
-        orderStatus: "غير محدد",
-        paymentStatus: "غير محدد",
-        totalAmount: null,
-        serviceCount: 0,
-        customerName: item.reviewerName,
-      });
-    } finally {
-      setDetailsLoading(false);
-    }
-  }, []);
-
   const averageRating = useMemo(() => {
     if (!reviews.length) return 0;
     const total = reviews.reduce((sum, item) => sum + item.rating, 0);
     return total / reviews.length;
   }, [reviews]);
 
+  if (!fontsLoaded) {
+    return null;
+  }
+
   return (
-    <View style={styles.container}>
+    <SafeAreaView style={styles.container} edges={["left", "right"]}>
       <AppHeader />
-      <View style={styles.headerRow}>
-        <Text style={styles.title}>التقييمات والمراجعات</Text>
-      </View>
+      <MoreSubpageHeader title="التقييمات" />
 
       {loading ? (
         <View style={styles.centered}>
-          <ActivityIndicator size="large" color="#b190d8" />
+          <ActivityIndicator size="large" color={DS.primary} />
         </View>
       ) : (
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+          style={styles.scroll}
+          contentContainerStyle={[styles.scrollContent, { paddingBottom: tabBottomPadding }]}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={DS.primary} />
+          }
         >
           <View style={styles.summaryCard}>
-            <Text style={styles.summaryValue}>{averageRating.toFixed(1)}</Text>
-            <Text style={styles.summaryLabel}>متوسط التقييم ({reviews.length})</Text>
+            <View style={[styles.summaryInner, CARD_ROW_LTR]}>
+              <View style={styles.summaryIconWrap}>
+                <Ionicons name="star" size={28} color={STAR_COLOR} />
+              </View>
+              <View style={styles.summaryTextBlock}>
+                <Text style={styles.summaryValue}>{averageRating.toFixed(1)}</Text>
+                <View style={styles.summaryStars}>
+                  <StarRating rating={averageRating} size={14} />
+                </View>
+                <Text style={styles.summaryCount}>
+                  {reviews.length} {reviews.length === 1 ? "تقييم" : "تقييمات"}
+                </Text>
+              </View>
+            </View>
           </View>
 
           {reviews.length === 0 ? (
             <View style={styles.emptyCard}>
-              <Text style={styles.emptyTitle}>لا توجد مراجعات حتى الآن</Text>
-              <Text style={styles.emptySubtitle}>ستظهر هنا تقييمات العميلات مع تفاصيل الطلب.</Text>
+              <View style={styles.emptyIconWrap}>
+                <Ionicons name="chatbubble-ellipses-outline" size={40} color={DS.primaryLight} />
+              </View>
+              <Text style={styles.emptyTitle}>لا توجد تقييمات حتى الآن</Text>
+              <Text style={styles.emptySubtitle}>
+                ستظهر هنا تقييمات العميلات فور وصولها.
+              </Text>
             </View>
           ) : (
-            reviews.map((item) => (
-              <View key={item.id} style={styles.reviewCard}>
-                <View style={styles.reviewHead}>
-                  <View style={styles.ratingRow}>
-                    {Array.from({ length: 5 }).map((_, idx) => (
-                      <Ionicons
-                        key={`${item.id}-star-${idx}`}
-                        name={idx < Math.round(item.rating) ? "star" : "star-outline"}
-                        size={18}
-                        color="#f4c400"
-                      />
-                    ))}
-                  </View>
-                  <Text style={styles.ratingValue}>{item.rating.toFixed(1)}</Text>
-                </View>
-
-                <Text style={styles.reviewerName}>{item.reviewerName}</Text>
-                <Text style={styles.orderDate}>تاريخ الطلب: {item.orderDateLabel}</Text>
-                {!!item.comment && <Text style={styles.commentText}>{item.comment}</Text>}
-
-                <TouchableOpacity style={styles.detailsButton} onPress={() => openOrderDetails(item)}>
-                  <Ionicons name="document-text-outline" size={16} color="#6f4ea1" />
-                  <Text style={styles.detailsButtonText}>عرض تفاصيل الحجز / الطلب</Text>
-                </TouchableOpacity>
+            <>
+              <View style={styles.sectionTitleWrap}>
+                <Text style={styles.sectionTitle}>آخر التقييمات</Text>
               </View>
-            ))
+              {reviews.map((item) => (
+                <ReviewCard key={item.id} item={item} stylistId={stylistId} />
+              ))}
+            </>
           )}
         </ScrollView>
       )}
-
-      <Modal
-        visible={detailsVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setDetailsVisible(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>تفاصيل الطلب</Text>
-              <TouchableOpacity onPress={() => setDetailsVisible(false)}>
-                <Ionicons name="close" size={22} color="#666" />
-              </TouchableOpacity>
-            </View>
-
-            {detailsLoading ? (
-              <View style={styles.modalLoading}>
-                <ActivityIndicator size="small" color="#b190d8" />
-              </View>
-            ) : selectedDetails ? (
-              <View style={styles.modalBody}>
-                <Text style={styles.modalLine}>العميلة: {selectedDetails.customerName}</Text>
-                <Text style={styles.modalLine}>تاريخ الطلب: {selectedDetails.orderDateLabel}</Text>
-                <Text style={styles.modalLine}>رقم الطلب: {selectedDetails.orderId || "غير متوفر"}</Text>
-                <Text style={styles.modalLine}>رقم الحجز: {selectedDetails.bookingId || "غير متوفر"}</Text>
-                <Text style={styles.modalLine}>حالة الطلب: {selectedDetails.orderStatus}</Text>
-                <Text style={styles.modalLine}>حالة الدفع: {selectedDetails.paymentStatus}</Text>
-                <Text style={styles.modalLine}>عدد الخدمات: {selectedDetails.serviceCount}</Text>
-                <Text style={styles.modalLine}>
-                  الإجمالي: {selectedDetails.totalAmount != null ? `${selectedDetails.totalAmount} ر.س` : "غير محدد"}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-        </View>
-      </Modal>
-    </View>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#fff",
+    backgroundColor: DesignSystem.colors.screenGrouped,
   },
-  headerRow: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 10,
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: "700",
-    textAlign: "right",
-    color: "#1f1f1f",
+  scroll: {
+    flex: 1,
+    backgroundColor: DesignSystem.colors.screenGrouped,
   },
   centered: {
     flex: 1,
@@ -361,145 +331,185 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   scrollContent: {
-    paddingHorizontal: 14,
-    paddingBottom: 28,
+    paddingHorizontal: DesignSystem.spacing.base,
+    paddingTop: DesignSystem.spacing.base,
     gap: 12,
   },
   summaryCard: {
-    backgroundColor: "#ffffff",
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#f0eef7",
-    alignItems: "center",
-    paddingVertical: 16,
+    backgroundColor: DS.white,
+    borderRadius: DesignSystem.borderRadius.lg,
+    padding: DesignSystem.spacing.lg,
     marginBottom: 4,
+    ...CARD_SHADOW,
+  },
+  summaryInner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: DesignSystem.spacing.base,
+    width: "100%",
+    overflow: "visible",
+  },
+  summaryIconWrap: {
+    width: 56,
+    height: 56,
+    borderRadius: 16,
+    backgroundColor: "rgba(245, 184, 0, 0.12)",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    marginTop: 4,
+  },
+  summaryTextBlock: {
+    flex: 1,
+    alignItems: "flex-end",
+    minWidth: 0,
+    overflow: "visible",
+    paddingVertical: 2,
   },
   summaryValue: {
-    fontSize: 34,
-    fontWeight: "700",
-    color: "#1f1f1f",
+    fontSize: 36,
+    fontFamily: DesignSystem.typography.fontFamily.bold,
+    color: DS.textPrimary,
+    ...TEXT_RTL,
+    width: "100%",
+    lineHeight: 50,
+    paddingTop: 4,
+    overflow: "visible",
   },
-  summaryLabel: {
-    marginTop: 4,
-    fontSize: 14,
-    color: "#6f6f7b",
-  },
-  emptyCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: "#ececec",
-    backgroundColor: "#fff",
-    padding: 18,
-    alignItems: "center",
-  },
-  emptyTitle: {
-    fontSize: 18,
-    fontWeight: "700",
-    color: "#232323",
-  },
-  emptySubtitle: {
+  summaryStars: {
     marginTop: 8,
-    fontSize: 14,
-    color: "#777",
-    textAlign: "center",
+    alignSelf: "flex-end",
   },
-  reviewCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#ececf3",
-    backgroundColor: "#fff",
-    padding: 14,
-    gap: 8,
+  summaryCount: {
+    marginTop: 6,
+    fontSize: DesignSystem.typography.fontSize.sm,
+    fontFamily: DesignSystem.typography.fontFamily.medium,
+    color: DS.primary,
+    ...TEXT_RTL,
+    width: "100%",
   },
-  reviewHead: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  ratingRow: {
+  starRow: {
     flexDirection: "row",
     gap: 2,
   },
+  sectionTitleWrap: {
+    ...CARD_ROW_LTR,
+    alignItems: "flex-end",
+    width: "100%",
+    marginTop: 4,
+    marginBottom: 2,
+    paddingHorizontal: 2,
+  },
+  sectionTitle: {
+    fontSize: DesignSystem.typography.fontSize.sm,
+    fontFamily: DesignSystem.typography.fontFamily.semiBold,
+    color: DS.textTertiary,
+    ...TEXT_RTL,
+  },
+  emptyCard: {
+    borderRadius: DesignSystem.borderRadius.lg,
+    backgroundColor: DS.white,
+    padding: DesignSystem.spacing.xl,
+    alignItems: "flex-end",
+    ...CARD_SHADOW,
+  },
+  emptyIconWrap: {
+    width: "100%",
+    alignItems: "center",
+    marginBottom: DesignSystem.spacing.md,
+  },
+  emptyTitle: {
+    fontSize: DesignSystem.typography.fontSize.lg,
+    fontFamily: DesignSystem.typography.fontFamily.bold,
+    color: DS.textPrimary,
+    ...TEXT_RTL,
+    width: "100%",
+  },
+  emptySubtitle: {
+    marginTop: DesignSystem.spacing.sm,
+    fontSize: DesignSystem.typography.fontSize.base,
+    fontFamily: DesignSystem.typography.fontFamily.regular,
+    color: DS.textSecondary,
+    ...TEXT_RTL,
+    width: "100%",
+    lineHeight: 22,
+  },
+  reviewCard: {
+    borderRadius: DesignSystem.borderRadius.lg,
+    backgroundColor: DS.white,
+    marginBottom: 2,
+    ...CARD_SHADOW,
+  },
+  reviewCardInner: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    width: "100%",
+    minHeight: 120,
+  },
+  starsColumn: {
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: DesignSystem.spacing.base,
+    paddingHorizontal: DesignSystem.spacing.md,
+    backgroundColor: DS.white,
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderRightColor: DS.borderLight,
+    minWidth: 88,
+    flexShrink: 0,
+    gap: 6,
+    borderTopLeftRadius: DesignSystem.borderRadius.lg,
+    borderBottomLeftRadius: DesignSystem.borderRadius.lg,
+  },
+  reviewContent: {
+    flex: 1,
+    minWidth: 0,
+    padding: DesignSystem.spacing.base,
+    gap: DesignSystem.spacing.sm,
+    justifyContent: "center",
+  },
   ratingValue: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#1f1f1f",
+    fontSize: DesignSystem.typography.fontSize.lg,
+    fontFamily: DesignSystem.typography.fontFamily.bold,
+    color: DS.textPrimary,
+  },
+  reviewerHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: DesignSystem.spacing.sm,
+    width: "100%",
+  },
+  reviewerMeta: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: "flex-end",
   },
   reviewerName: {
-    fontSize: 17,
-    fontWeight: "700",
-    textAlign: "right",
-    color: "#212121",
+    fontSize: DesignSystem.typography.fontSize.md,
+    fontFamily: DesignSystem.typography.fontFamily.bold,
+    ...TEXT_RTL,
+    color: DS.textPrimary,
+    width: "100%",
   },
   orderDate: {
-    fontSize: 14,
-    textAlign: "right",
-    color: "#5f5f6b",
+    marginTop: 3,
+    fontSize: DesignSystem.typography.fontSize.sm,
+    fontFamily: DesignSystem.typography.fontFamily.regular,
+    ...TEXT_RTL,
+    color: DS.textTertiary,
   },
-  commentText: {
-    fontSize: 15,
-    lineHeight: 23,
-    textAlign: "right",
-    color: "#2f2f2f",
-  },
-  detailsButton: {
-    marginTop: 4,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#d8caeb",
-    backgroundColor: "#f7f2ff",
+  commentBox: {
+    backgroundColor: "#fafafa",
+    borderRadius: DesignSystem.borderRadius.sm + 2,
     paddingVertical: 10,
     paddingHorizontal: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
+    width: "100%",
   },
-  detailsButtonText: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#6f4ea1",
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.35)",
-    justifyContent: "flex-end",
-  },
-  modalCard: {
-    backgroundColor: "#fff",
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    paddingBottom: 22,
-    minHeight: 280,
-  },
-  modalHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: "#f0f0f0",
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontWeight: "700",
-    color: "#212121",
-  },
-  modalLoading: {
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 30,
-  },
-  modalBody: {
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    gap: 8,
-  },
-  modalLine: {
-    fontSize: 15,
-    textAlign: "right",
-    color: "#2f2f2f",
+  commentText: {
+    fontSize: DesignSystem.typography.fontSize.base,
+    fontFamily: DesignSystem.typography.fontFamily.regular,
+    lineHeight: 22,
+    ...TEXT_RTL,
+    color: DS.textSecondary,
+    width: "100%",
   },
 });

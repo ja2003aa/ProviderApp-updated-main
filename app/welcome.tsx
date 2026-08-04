@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, SafeAreaView, ActivityIndicator } from 'react-native';
+import { View, Text, Pressable, StyleSheet, SafeAreaView, ActivityIndicator } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -48,62 +48,64 @@ export default function WelcomeScreen() {
               أنتِ مسجّلة الدخول بالفعل. يمكنكِ المتابعة إلى لوحة التحكم، أو تسجيل الخروج لتجربة شاشة الترحيب
               وتسجيل الدخول برقم الجوال.
             </Text>
-            <TouchableOpacity
-              style={styles.primaryBtn}
+            <Pressable
+              style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
               onPress={() => router.replace('/home')}
-              activeOpacity={0.85}
             >
               <Ionicons name="home-outline" size={22} color="#fff" />
               <Text style={styles.primaryBtnText}>متابعة إلى التطبيق</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.secondaryBtn}
+            </Pressable>
+            <Pressable
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.btnPressed]}
               onPress={() => signOut()}
-              activeOpacity={0.85}
             >
               <Ionicons name="log-out-outline" size={22} color={ACCENT} />
               <Text style={styles.secondaryBtnText}>تسجيل الخروج</Text>
-            </TouchableOpacity>
+            </Pressable>
           </>
         ) : (
           <>
-            <TouchableOpacity
-              style={styles.primaryBtn}
+            <Pressable
+              style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
               onPress={() => router.push('/provider-sign-in')}
-              activeOpacity={0.85}
             >
               <Ionicons name="log-in-outline" size={22} color="#fff" />
               <Text style={styles.primaryBtnText}>تسجيل الدخول</Text>
-            </TouchableOpacity>
+            </Pressable>
 
-            <TouchableOpacity
-              style={styles.secondaryBtn}
+            <Pressable
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.btnPressed]}
               onPress={() => router.push('/provider-register')}
-              activeOpacity={0.85}
             >
               <Ionicons name="add-circle-outline" size={22} color={ACCENT} />
               <Text style={styles.secondaryBtnText}>تسجيل نشاط تجاري جديد</Text>
-            </TouchableOpacity>
+            </Pressable>
           </>
         )}
 
-        <TouchableOpacity style={styles.devLink} onPress={() => router.push('/login')}>
+        <Pressable
+          style={({ pressed }) => [styles.devLink, pressed && styles.btnPressed]}
+          onPress={() => router.push('/login')}
+          hitSlop={16}
+          accessibilityRole="button"
+          accessibilityLabel="دخول المطوّر"
+        >
           <Text style={styles.devLinkText}>دخول المطوّر (بريد وكلمة مرور)</Text>
-        </TouchableOpacity>
+        </Pressable>
       </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#fff' },
-  inner: { flex: 1, paddingHorizontal: 28, justifyContent: 'center' },
+  container: { flex: 1, backgroundColor: '#ffffff' },
+  inner: { flex: 1, paddingHorizontal: 28, justifyContent: 'center', zIndex: 1 },
   centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: { alignItems: 'center', marginBottom: 40 },
   title: {
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 26,
-    color: '#241b49',
+    color: '#333333',
     marginTop: 16,
     textAlign: 'center',
   },
@@ -154,11 +156,19 @@ const styles = StyleSheet.create({
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 17,
   },
-  devLink: { alignSelf: 'center', paddingVertical: 8 },
+  btnPressed: { opacity: 0.75 },
+  devLink: {
+    alignSelf: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    minHeight: 44,
+    justifyContent: 'center',
+  },
   devLinkText: {
     fontFamily: 'NotoNaskhArabic_400Regular',
     fontSize: 13,
     color: '#9884b4',
     textDecorationLine: 'underline',
+    textAlign: 'center',
   },
 });

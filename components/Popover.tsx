@@ -11,6 +11,7 @@ type Props = {
   width?: number;                    // default 260
   maxHeight?: number;                // default 360
   inset?: number;                    // screen margin, default 8
+  placement?: 'beside' | 'below';    // default beside
   children?: React.ReactNode;        // content of the popover
 };
 
@@ -21,6 +22,7 @@ export default function Popover({
   width = 260,
   maxHeight = 360,
   inset = 8,
+  placement = 'beside',
   children
 }: Props) {
   const { left, top, side } = useMemo(() => {
@@ -29,6 +31,14 @@ export default function Popover({
 
     if (!anchor) {
       return { left: inset, top: inset, side: 'right' as 'right' | 'left' };
+    }
+
+    if (placement === 'below') {
+      const idealTop = anchor.y + anchor.height + inset / 2;
+      const maxTop = H - inset - maxHeight;
+      const top = Math.max(inset, Math.min(idealTop, maxTop));
+      const left = Math.max(inset, Math.min(anchor.x, W - inset - width));
+      return { left, top, side: 'right' as 'right' | 'left' };
     }
 
     const rightSpace = W - (anchor.x + anchor.width);
@@ -51,7 +61,7 @@ export default function Popover({
       : Math.max(inset, anchor.x - inset - width);
 
     return { left, top, side };
-  }, [anchor, width, maxHeight, inset]);
+  }, [anchor, width, maxHeight, inset, placement]);
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onRequestClose}>
@@ -59,7 +69,7 @@ export default function Popover({
       <Pressable style={StyleSheet.absoluteFill} onPress={onRequestClose} />
 
       {/* Popover panel */}
-      <View style={[styles.panel, { width, maxHeight, left, top }]}>
+      <View style={[styles.panel, { width, maxHeight, left, top, overflow: 'hidden' }]}>
         {children}
       </View>
 

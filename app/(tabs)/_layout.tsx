@@ -1,93 +1,69 @@
-import { Tabs, useRouter, useSegments } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import { TouchableOpacity, View } from 'react-native';
+import React from 'react';
+import { DynamicColorIOS, Platform, useColorScheme, View } from 'react-native';
+import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
+import { Icon, Label, NativeTabs, Badge } from 'expo-router/unstable-native-tabs';
 import { usePermissions } from '../../hooks/usePermissions';
 import { ActivationGate } from '../../components/onboarding/ActivationGate';
-import { DesignSystem } from '../../utils/designSystem';
+import { useChatNotifications } from '../../context/ChatNotificationContext';
 
-/**
- * Main app shell only — no auth screens here, so the tab bar never appears on Welcome/Login.
- */
+const ACTIVE_TINT =
+  Platform.OS === 'ios'
+    ? DynamicColorIOS({ light: '#9884b4', dark: '#c4b3dc' })
+    : '#9884b4';
+
+const UNSELECTED_TINT =
+  Platform.OS === 'ios'
+    ? DynamicColorIOS({ light: '#8E8E93', dark: '#98989D' })
+    : '#8E8E93';
+
 export default function TabsLayout() {
+  const colorScheme = useColorScheme();
   const { isEmployee } = usePermissions();
-  const segments = useSegments();
-  const router = useRouter();
-
-  const isOnProfilePage = segments.length >= 2 && (segments as string[])[1] === 'profile';
+  const { unreadChatsCount } = useChatNotifications();
 
   return (
     <View style={{ flex: 1 }}>
-    <Tabs
-      screenOptions={({ route }) => {
-        let iconName: keyof typeof Ionicons.glyphMap = 'ellipse-outline';
+      <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
+        <NativeTabs 
+          tintColor={ACTIVE_TINT} 
+          iconColor={{ default: UNSELECTED_TINT, selected: ACTIVE_TINT }}
+          labelStyle={{ default: { color: UNSELECTED_TINT }, selected: { color: ACTIVE_TINT } }}
+          minimizeBehavior="automatic"
+        >
+          <NativeTabs.Trigger name="home" options={{ iconColor: '#8E8E93', selectedIconColor: ACTIVE_TINT }}>
+            <Icon sf={{ default: 'house', selected: 'house.fill' }} />
+            <Label>الرئيسية</Label>
+          </NativeTabs.Trigger>
 
-        switch (route.name) {
-          case 'home':
-            iconName = 'home-outline';
-            break;
-          case 'calendar':
-            iconName = 'calendar-outline';
-            break;
-          case 'clients':
-            iconName = 'people-outline';
-            break;
-          case 'sales':
-            iconName = 'cash-outline';
-            break;
-          case 'more':
-            iconName = isEmployee ? 'settings-outline' : 'menu-outline';
-            break;
-        }
+          <NativeTabs.Trigger name="calendar" options={{ iconColor: '#8E8E93', selectedIconColor: ACTIVE_TINT }}>
+            <Icon sf={{ default: 'calendar', selected: 'calendar.circle.fill' }} />
+            <Label>التقويم</Label>
+          </NativeTabs.Trigger>
 
-        return {
-          headerShown: false,
-          tabBarStyle: { backgroundColor: DesignSystem.colors.background },
-          tabBarActiveTintColor: '#9884b4',
-          tabBarInactiveTintColor: 'gray',
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name={iconName} size={size} color={color} />
-          ),
-        };
-      }}
-    >
-      <Tabs.Screen name="home" options={{ title: 'الرئيسية' }} />
-      <Tabs.Screen name="calendar" options={{ title: 'التقويم' }} />
-      <Tabs.Screen name="sales" options={{ title: 'المبيعات' }} />
-      <Tabs.Screen
-        name="clients"
-        options={{
-          title: 'العميلات',
-          tabBarButton: isEmployee ? () => null : undefined,
-        }}
-      />
-      <Tabs.Screen
-        name="more"
-        listeners={{
-          tabPress: (e) => {
-            e.preventDefault();
-            router.replace('/more');
-          },
-        }}
-        options={{
-          title: isEmployee ? 'الإعدادات' : 'المزيد',
-          tabBarButton: isOnProfilePage
-            ? (props) => {
-                const { onPress } = props;
-                return (
-                  <TouchableOpacity
-                    onPress={onPress}
-                    style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}
-                    accessibilityState={{ selected: false }}
-                  >
-                    {props.children}
-                  </TouchableOpacity>
-                );
-              }
-            : undefined,
-        }}
-      />
-    </Tabs>
-    <ActivationGate />
+          <NativeTabs.Trigger name="sales" options={{ iconColor: '#8E8E93', selectedIconColor: ACTIVE_TINT }}>
+            <Icon sf={{ default: 'banknote', selected: 'banknote.fill' }} />
+            <Label>المبيعات</Label>
+          </NativeTabs.Trigger>
+
+          {!isEmployee && (
+            <NativeTabs.Trigger name="clients" options={{ iconColor: '#8E8E93', selectedIconColor: ACTIVE_TINT }}>
+              <Icon sf={{ default: 'person.2', selected: 'person.2.fill' }} />
+              <Label>العميلات</Label>
+            </NativeTabs.Trigger>
+          )}
+
+          <NativeTabs.Trigger name="more" href="/more" options={{ iconColor: '#8E8E93', selectedIconColor: ACTIVE_TINT }}>
+            <Icon 
+              sf={isEmployee ? { default: 'gearshape', selected: 'gearshape.fill' } : { default: 'line.3.horizontal', selected: 'line.3.horizontal' }} 
+            />
+            <Label>{isEmployee ? 'الإعدادات' : 'المزيد'}</Label>
+            {unreadChatsCount > 0 && (
+              <Badge>{unreadChatsCount > 99 ? '99+' : unreadChatsCount}</Badge>
+            )}
+          </NativeTabs.Trigger>
+        </NativeTabs>
+      </ThemeProvider>
+      <ActivationGate />
     </View>
   );
 }

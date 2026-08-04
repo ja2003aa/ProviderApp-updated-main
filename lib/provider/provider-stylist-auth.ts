@@ -173,6 +173,15 @@ export async function createStylistForNewRegistration(
       lastPaymentId: null,
     },
 
+    team: [
+      {
+        id: authUid,
+        name: input.businessType === 'freelancer' ? input.ownerName : input.businessName,
+        role: 'صاحبة الحساب',
+        employeeRole: 'admin',
+      }
+    ],
+
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });

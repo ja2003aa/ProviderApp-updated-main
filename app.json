@@ -8,7 +8,7 @@
     "userInterfaceStyle": "light",
     "scheme": "provider-app",
     "splash": {
-      "image": "./assets/splash-icon.png",
+      "image": "./assets/blank-splash.png",
       "resizeMode": "contain",
       "backgroundColor": "#ffffff"
     },
@@ -22,6 +22,11 @@
         "CFBundleDevelopmentRegion": "ar",
         "CFBundleLocalizations": [
           "ar"
+        ],
+        "LSApplicationQueriesSchemes": [
+          "tel",
+          "telprompt",
+          "whatsapp"
         ]
       }
     },
@@ -86,7 +91,8 @@
       },
       "support": {
         "whatsappNumber": "+966500000000"
-      }
+      },
+      "bookingWebBaseUrl": "https://book.zaina-app.com"
     }
   }
 }

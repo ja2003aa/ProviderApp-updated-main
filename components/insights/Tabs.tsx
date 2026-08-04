@@ -7,7 +7,7 @@ export const TAB_KEYS: TabKey[] = ['Overview', 'Providers', 'Customers', 'Operat
 const LABELS_AR: Record<TabKey, string> = {
   Overview: 'نظرة عامة',
   Providers: 'المزوّدون',
-  Customers: 'العملاء',
+  Customers: 'العميلات',
   Operations: 'العمليات',
   Market: 'السوق',
 };

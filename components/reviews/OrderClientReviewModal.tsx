@@ -1,34 +1,83 @@
 import { Ionicons } from "@expo/vector-icons";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  I18nManager,
   Modal,
+  Platform,
+  Pressable,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ClientPersonAvatar } from "../clients/ClientNameWithAvatar";
+import { DesignSystem } from "../../utils/designSystem";
+
+const DS = DesignSystem;
+const STAR_COLOR = "#f5b800";
+const STAR_COLOR_DIM = "#e0d5b8";
+const SHEET_BG = "rgba(255, 255, 255, 0.92)";
 
 type Props = {
   visible: boolean;
   clientName?: string;
-  serviceSummary?: string;
+  clientId?: string | null;
+  clientAvatarUrl?: string | null;
+  clientAvatarColorIndex?: number | null;
   onClose: () => void;
-  onLater: () => void;
+  onLater?: () => void;
   onSubmit: (payload: { rating: number; comment: string }) => void;
   submitting?: boolean;
 };
 
+function StarRatingPicker({
+  rating,
+  onChange,
+}: {
+  rating: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <View style={styles.starRow}>
+      {[1, 2, 3, 4, 5].map((star) => {
+        const filled = star <= rating;
+        return (
+          <TouchableOpacity
+            key={star}
+            onPress={() => onChange(star)}
+            style={styles.starButton}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`${star} نجوم`}
+          >
+            <Ionicons
+              name={filled ? "star" : "star-outline"}
+              size={34}
+              color={filled ? STAR_COLOR : STAR_COLOR_DIM}
+            />
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
 export function OrderClientReviewModal({
   visible,
   clientName,
-  serviceSummary,
+  clientId,
+  clientAvatarUrl,
+  clientAvatarColorIndex,
   onClose,
-  onLater,
   onSubmit,
   submitting = false,
 }: Props) {
+  const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState("");
 
@@ -38,57 +87,75 @@ export function OrderClientReviewModal({
     setComment("");
   }, [visible]);
 
+  const displayName = useMemo(
+    () => (clientName?.trim() ? clientName.trim() : "العميلة"),
+    [clientName],
+  );
+
   const canSubmit = rating >= 1;
+  const sheetHeight = Math.round(windowHeight * 0.28);
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      onRequestClose={onClose}
+    >
       <View style={styles.overlay}>
-        <View style={styles.content}>
-          <View style={styles.header}>
-            <Text style={styles.title}>قيّم العميلة</Text>
-            <TouchableOpacity onPress={onClose}>
-              <Ionicons name="close" size={22} color="#666" />
-            </TouchableOpacity>
+        <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" />
+
+        <View
+          style={[
+            styles.sheet,
+            {
+              minHeight: sheetHeight,
+              paddingBottom: Math.max(insets.bottom, 12),
+            },
+          ]}
+        >
+          <View style={styles.handle} />
+
+          <View style={styles.clientRow}>
+            <ClientPersonAvatar
+              name={displayName}
+              userId={clientId}
+              imageUri={clientAvatarUrl}
+              colorIndex={clientAvatarColorIndex}
+              size={44}
+            />
+            <View style={styles.clientMeta}>
+              <Text style={styles.clientName} numberOfLines={1}>
+                {displayName}
+              </Text>
+            </View>
           </View>
 
-          <Text style={styles.subtitle}>
-            {clientName ? `تقييم ${clientName} للطلب` : "تقييم العميلة للطلب كاملاً"}
-          </Text>
-          {serviceSummary ? <Text style={styles.summary}>{serviceSummary}</Text> : null}
-
-          <View style={styles.starRow}>
-            {[1, 2, 3, 4, 5].map((star) => (
-              <TouchableOpacity key={star} onPress={() => setRating(star)}>
-                <Text style={styles.star}>{star <= rating ? "★" : "☆"}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+          <StarRatingPicker rating={rating} onChange={setRating} />
 
           <TextInput
             style={styles.commentInput}
-            placeholder="تعليق (اختياري)"
-            placeholderTextColor="#aaa"
+            placeholder="شاركي ملاحظاتك عن التعامل مع العميلة..."
+            placeholderTextColor={DS.colors.textTertiary}
             value={comment}
             onChangeText={setComment}
             multiline
+            textAlign="right"
+            textAlignVertical="top"
           />
 
-          <View style={styles.footer}>
-            <TouchableOpacity style={styles.laterButton} onPress={onLater}>
-              <Text style={styles.laterText}>لاحقاً</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.submitButton, (!canSubmit || submitting) && styles.submitDisabled]}
-              onPress={() => onSubmit({ rating, comment })}
-              disabled={!canSubmit || submitting}
-            >
-              {submitting ? (
-                <ActivityIndicator color="#fff" size="small" />
-              ) : (
-                <Text style={styles.submitText}>إرسال التقييم</Text>
-              )}
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity
+            style={[styles.submitButton, (!canSubmit || submitting) && styles.submitDisabled]}
+            onPress={() => onSubmit({ rating, comment })}
+            disabled={!canSubmit || submitting}
+            activeOpacity={0.85}
+          >
+            {submitting ? (
+              <ActivityIndicator color={DS.colors.white} size="small" />
+            ) : (
+              <Text style={styles.submitText}>تأكيد</Text>
+            )}
+          </TouchableOpacity>
         </View>
       </View>
     </Modal>
@@ -98,52 +165,101 @@ export function OrderClientReviewModal({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: "rgba(0,0,0,0.45)",
     justifyContent: "flex-end",
+    backgroundColor: "rgba(0, 0, 0, 0.35)",
   },
-  content: {
-    backgroundColor: "#fff",
+  backdrop: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  sheet: {
+    backgroundColor: SHEET_BG,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
-    padding: 16,
+    paddingHorizontal: 20,
+    paddingTop: 8,
+    gap: 14,
+    ...Platform.select({
+      ios: {
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: -4 },
+        shadowOpacity: 0.08,
+        shadowRadius: 12,
+      },
+      android: {
+        elevation: 12,
+      },
+    }),
   },
-  header: {
+  handle: {
+    width: 36,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "rgba(0, 0, 0, 0.12)",
+    alignSelf: "center",
+    marginBottom: 2,
+  },
+  clientRow: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 8,
+    gap: 12,
+    direction: "rtl",
+    alignSelf: I18nManager.isRTL ? "flex-start" : "flex-end",
+    maxWidth: "100%",
   },
-  title: { fontSize: 20, fontWeight: "700", color: "#333" },
-  subtitle: { color: "#666", marginBottom: 6, textAlign: "right" },
-  summary: { color: "#888", fontSize: 13, marginBottom: 12, textAlign: "right" },
-  starRow: { flexDirection: "row", justifyContent: "center", marginVertical: 12 },
-  star: { fontSize: 36, color: "#FBAE3C", marginHorizontal: 6 },
-  commentInput: {
-    borderWidth: 1,
-    borderColor: "#ddd",
-    borderRadius: 8,
-    padding: 10,
-    minHeight: 88,
+  clientMeta: {
+    flexShrink: 1,
+    gap: 2,
+    alignItems: "flex-end",
+  },
+  clientName: {
+    fontFamily: DS.typography.fontFamily.bold,
+    fontSize: DS.typography.fontSize.md,
+    color: DS.colors.textPrimary,
     textAlign: "right",
-    color: "#333",
+    writingDirection: "rtl",
   },
-  footer: { flexDirection: "row", gap: 8, marginTop: 14 },
-  laterButton: {
-    flex: 1,
+  starRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "center",
+    width: "100%",
+    gap: 2,
+  },
+  starButton: {
+    padding: 4,
+  },
+  commentInput: {
+    minHeight: 56,
+    maxHeight: 72,
+    fontFamily: DS.typography.fontFamily.regular,
+    fontSize: DS.typography.fontSize.base,
+    color: DS.colors.textPrimary,
+    backgroundColor: "transparent",
+    borderRadius: DS.borderRadius.sm,
     borderWidth: 1,
-    borderColor: "#ccc",
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: "center",
+    borderColor: "rgba(0, 0, 0, 0.08)",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    lineHeight: 20,
+    textAlign: 'right',
+    writingDirection: 'rtl',
   },
-  laterText: { color: "#666", fontWeight: "600" },
   submitButton: {
-    flex: 2,
-    backgroundColor: "#9884b4",
-    borderRadius: 10,
-    paddingVertical: 12,
     alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: DS.colors.primaryLight,
+    borderRadius: DS.borderRadius.md,
+    paddingVertical: 14,
   },
-  submitDisabled: { backgroundColor: "#c9bfdc" },
-  submitText: { color: "#fff", fontWeight: "700" },
+  submitDisabled: {
+    backgroundColor: DS.colors.primaryLighter,
+    shadowOpacity: 0,
+    elevation: 0,
+  },
+  submitText: {
+    fontFamily: DS.typography.fontFamily.bold,
+    fontSize: DS.typography.fontSize.base,
+    color: DS.colors.white,
+  },
 });

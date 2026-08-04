@@ -11,6 +11,14 @@ export interface StylistCoords {
 export interface StylistContact {
   whatsappNumber?: string;
   instagramUrl?: string;
+  tiktokUrl?: string;
+  snapchatUrl?: string;
+}
+
+export interface StylistSocialMedia {
+  instagram?: string | null;
+  tiktok?: string | null;
+  snapchat?: string | null;
 }
 
 export interface StylistScheduleDay {
@@ -71,8 +79,9 @@ export interface StylistDocument {
   area?: string;
   city: string;
   category?: string; // "شعر", "مكياج", "أظافر", etc.
-  image?: string; // Main salon image URL
+  image?: string; // Main salon image URL (first gallery image for legacy clients)
   logo?: string; // Logo image URL
+  portfolioImages?: string[]; // Gallery images (up to 5)
   coords?: StylistCoords;
   serviceType?: "both" | "location" | "home"; // saved in Firestore as "both" | "location" | "home"
   
@@ -80,6 +89,8 @@ export interface StylistDocument {
   rating?: number;
   reviews?: number;
   ratePerKm?: number; // Delivery fee per kilometer (saved as ratePerKm in Firestore)
+  /** Minimum clients per home-service booking; studio visits unaffected */
+  homeServiceMinClients?: number;
   prepaymentOnly?: boolean; // If true, requires full prepayment (saved as prepaymentOnly in Firestore)
   /** percent | fixed_order (SAR once per order) | per_service (SAR × number of services) */
   depositMode?: "percent" | "fixed_order" | "per_service";
@@ -87,11 +98,18 @@ export interface StylistDocument {
   depositFixedAmount?: number; // SAR total for whole order when depositMode is fixed_order
   depositPerServiceAmount?: number; // SAR per line when depositMode is per_service
   bufferTimeMinutes?: number; // Buffer time between appointments in minutes (for travel between locations)
+  maxBookingPeriodType?: "months" | "custom" | null;
+  maxBookingMonths?: number | null;
+  maxBookingDate?: string | null; // YYYY-MM-DD
+  minBookingNoticeType?: "hours" | "days" | null;
+  minBookingNoticeValue?: number | null;
   bookingAdvanceMonths?: number;
   scheduleTemplate?: StylistScheduleTemplate;
   workingHours?: StylistWorkingHour[];
   team?: StylistTeamMember[];
   contact?: StylistContact;
+  /** Denormalized social links for client apps (mirrors contact.*Url fields) */
+  socialMedia?: StylistSocialMedia;
   isFreelancer?: boolean; // Whether the stylist is a freelancer (individual) or a business/salon
   
   /** Firebase Phone Auth uid for dev linking when doc id ≠ phone uid */

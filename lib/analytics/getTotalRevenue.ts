@@ -1,5 +1,4 @@
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from '../firebase';
+import { formatSar } from '../currency/sar';
 
 type Range = { start: number; end: number };
 
@@ -32,9 +31,4 @@ export function previousRangeOf(range: Range): Range {
   return { start: prevStart, end: prevEnd };
 }
 
-export const formatSAR = (n: number) =>
-  new Intl.NumberFormat('en-US', { 
-    style: 'currency', 
-    currency: 'SAR', 
-    maximumFractionDigits: 0 
-  }).format(n); 
+export const formatSAR = (n: number) => formatSar(n, { maximumFractionDigits: 0 }); 

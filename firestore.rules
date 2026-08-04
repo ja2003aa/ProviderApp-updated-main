@@ -10,6 +10,10 @@ service cloud.firestore {
       allow read: if true;
       allow write: if request.auth != null;
 
+      match /private/{docId} {
+        allow read, write: if isSalonStaffForStylist(stylistId) || isAdminUser();
+      }
+
       match /services/{serviceId} {
         allow read: if true;
         allow write: if request.auth != null;
@@ -49,7 +53,7 @@ service cloud.firestore {
     }
 
     function isBookingStylist() {
-      return request.auth != null && request.auth.uid == resource.data.stylistId;
+      return isSalonStaffForStylist(resource.data.stylistId);
     }
 
     function isOrderSalonProvider() {
@@ -88,6 +92,16 @@ service cloud.firestore {
         isCancellationBookingStatus(request.resource.data.bookingStatus) &&
         bookingBlocksCancellation(resource.data.bookingStatus)
       );
+    }
+
+    match /salonPushTokens/{stylistId} {
+      allow read: if request.auth != null && (
+        isSalonStaffForStylist(stylistId) || request.auth.uid == stylistId
+      );
+      allow create, update: if request.auth != null && (
+        isSalonStaffForStylist(stylistId) || request.auth.uid == stylistId
+      );
+      allow delete: if false;
     }
 
     match /users/{userId} {
@@ -193,7 +207,7 @@ service cloud.firestore {
       allow update: if canWriteBookingChat() && (
         isAdminUser() ||
         isSalonAdminForStylist(resource.data.stylistId) ||
-        bookingChatStillActive()
+        request.auth.uid == resource.data.userId
       );
       allow delete: if isAdminUser();
 
@@ -212,7 +226,6 @@ service cloud.firestore {
 
         allow read: if canAccessParentChat();
         allow create: if canAccessParentChat() &&
-          parentChat().expiresAt > request.time &&
           request.resource.data.senderId == request.auth.uid &&
           request.resource.data.senderRole in ['client', 'admin'] &&
           request.resource.data.type in ['text', 'image', 'audio'];
@@ -221,6 +234,97 @@ service cloud.firestore {
           request.resource.data.type == resource.data.type &&
           request.resource.data.text == resource.data.text &&
           request.resource.data.mediaUrl == resource.data.mediaUrl;
+        allow delete: if false;
+      }
+    }
+
+    function isSupportConversationOwner() {
+      return request.auth != null && resource.data.userId == request.auth.uid;
+    }
+
+    function supportConversationActiveForUser() {
+      return resource.data.status == 'open' || resource.data.status == 'pending';
+    }
+
+    function providerStylistMatches(providerId) {
+      return request.auth != null &&
+        providerId is string &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.stylistId == providerId;
+    }
+
+    function canCreateSupportConversation() {
+      return request.auth != null &&
+        request.resource.data.userId == request.auth.uid &&
+        (
+          request.resource.data.sourceApp == 'customer' ||
+          (
+            request.resource.data.sourceApp == 'provider' &&
+            request.resource.data.providerId is string &&
+            providerStylistMatches(request.resource.data.providerId)
+          )
+        );
+    }
+
+    function userCanReadSupportConversation() {
+      return request.auth != null && (
+        isAdminUser() ||
+        (resource.data.userId == request.auth.uid && resource.data.hiddenForUser != true)
+      );
+    }
+
+    function userCanUpdateSupportConversation() {
+      return request.auth != null && (
+        isAdminUser() ||
+        (
+          isSupportConversationOwner() &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.sourceApp == resource.data.sourceApp
+        )
+      );
+    }
+
+    match /supportConversations/{conversationId} {
+      allow read: if userCanReadSupportConversation();
+      allow create: if canCreateSupportConversation();
+      allow update: if userCanUpdateSupportConversation();
+      allow delete: if isAdminUser();
+
+      match /messages/{messageId} {
+        function parentConversation() {
+          return get(/databases/$(database)/documents/supportConversations/$(conversationId)).data;
+        }
+
+        function canReadSupportMessage() {
+          return request.auth != null && (
+            isAdminUser() ||
+            (parentConversation().userId == request.auth.uid && parentConversation().hiddenForUser != true)
+          );
+        }
+
+        allow read: if canReadSupportMessage();
+        allow create: if request.auth != null && (
+          isAdminUser() ||
+          (
+            parentConversation().userId == request.auth.uid &&
+            parentConversation().hiddenForUser != true &&
+            (
+              (
+                parentConversation().sourceApp == 'provider' &&
+                (parentConversation().status == 'open' || parentConversation().status == 'pending') &&
+                request.resource.data.senderId == request.auth.uid &&
+                request.resource.data.senderRole == 'provider'
+              ) ||
+              (
+                parentConversation().sourceApp == 'customer' &&
+                (parentConversation().status == 'open' || parentConversation().status == 'pending') &&
+                request.resource.data.senderId == request.auth.uid &&
+                request.resource.data.senderRole == 'customer'
+              )
+            )
+          )
+        );
+        allow update: if isAdminUser();
         allow delete: if false;
       }
     }

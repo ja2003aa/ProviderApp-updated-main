@@ -1,4 +1,5 @@
 import type { OrderItemFinalPriceStatusValue } from "../constants/orderItemFinalPrice";
+import type { OrderSettlementProposal, OrderSettlementRecord } from "./settlementTypes";
 
 export type ID = string;
 
@@ -48,6 +49,8 @@ export type Sale = {
   id: ID;
   clientId?: string | null;
   clientName?: string | null;
+  clientAvatarUrl?: string | null;
+  clientAvatarColorIndex?: number | null;
   appointmentId?: string | null;
   bookingId?: string | null;
   items: SaleItem[];
@@ -64,7 +67,10 @@ export type Sale = {
   employeeId?: string | null;
   employeeName?: string | null;
   createdAt: string;
+  /** Service day (YYYY-MM-DD) — sales list, filters, and card header */
   date: string;
+  /** Earliest appointment start time on `date` */
+  time?: string | null;
   /** Aggregated from line-level `items[].finalPriceStatus` + `needsFinalPrice` */
   orderPriceRollupStatus?: OrderPriceRollupStatus;
 
@@ -78,6 +84,11 @@ export type Sale = {
 
   /** Expected deposit from order doc (display / heuristics) */
   depositAmountRequired?: number | null;
+
+  /** Last applied settlement (stylist closed the bill) */
+  settlement?: OrderSettlementRecord | null;
+  /** Increase pending customer approval */
+  settlementProposal?: OrderSettlementProposal | null;
 };
 
 export type SalesPeriod = "today" | "thisWeek" | "thisMonth" | "custom";

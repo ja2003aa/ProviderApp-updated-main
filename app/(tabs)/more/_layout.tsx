@@ -5,6 +5,8 @@ export default function MoreLayout() {
     <Stack
       screenOptions={{
         headerShown: false,
+        animation: 'slide_from_right',
+        contentStyle: { backgroundColor: '#f2f2f7' },
       }}
     />
   );

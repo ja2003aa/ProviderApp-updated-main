@@ -271,7 +271,7 @@ export const clientsApi = {
   async getClient(id: string) {
     await delay();
     const client = clients.get(id);
-    if (!client) throw new Error("العميل غير موجود");
+    if (!client) throw new Error("العميلة غير موجودة");
     const stage = computeLifecycleStage(client);
     const loyaltyTag = computeLoyaltyTag(client);
     const loyaltyTags = client.tags.filter((t) => t === "vip" || t === "loyal");

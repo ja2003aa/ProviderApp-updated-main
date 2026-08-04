@@ -17,11 +17,17 @@ export type UseBookingsOptions = {
    * اختيارياً: هل المستخدم هو مدير (admin)؟ إذا كان true، سيتم عرض جميع المواعيد بغض النظر عن providerId
    */
   isAdmin?: boolean;
+  /**
+   * معرّف وثيقة الصالون في Firestore (`stylists/{id}`) — يُفضّل على user.id عند توفره
+   */
+  salonStylistId?: string | null;
 };
 
 export type UseBookingsResult = {
   /** كل المواعيد (حسب الفلتر) */
   events: CalendarEvent[];
+  /** كل مواعيد الصالون قبل فلترة الموظف */
+  salonEvents: CalendarEvent[];
   /** مواعيد اليوم فقط (مستخرجة من الأحداث) */
   todayEvents: CalendarEvent[];
   loading: boolean;
@@ -33,7 +39,7 @@ export type UseBookingsResult = {
  * يستخدم في التقويم والرئيسية بحيث أي تغيير في منبع البيانات ينعكس على الكل.
  */
 export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult {
-  const { filterToday = false, providerId, isAdmin: explicitIsAdmin } = options;
+  const { filterToday = false, providerId, isAdmin: explicitIsAdmin, salonStylistId } = options;
   const { user, firebaseUser } = useAuth();
   const { isEmployee } = usePermissions();
   
@@ -41,6 +47,7 @@ export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult
   const isAdmin = explicitIsAdmin !== undefined ? explicitIsAdmin : !isEmployee;
 
   const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [salonEvents, setSalonEvents] = useState<CalendarEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
@@ -51,7 +58,10 @@ export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult
       return;
     }
 
-    const stylistIdForQuery = user.stylistId || user.id;
+    const stylistIdForQuery =
+      (salonStylistId && String(salonStylistId).trim()) ||
+      (user.stylistId && String(user.stylistId).trim()) ||
+      user.id;
     if (!stylistIdForQuery) {
       console.warn("⚠️ useBookings: missing stylistIdForQuery");
       setLoading(false);
@@ -68,12 +78,18 @@ export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult
           let result = allEvents;
 
           // لو الموظف، نفلتر على providerId المرتبط به (إن وجد)
-          if (isEmployee && user.employeeId) {
+          if (isEmployee && (user.employeeId || user.teamMemberId)) {
+            const memberId = user.employeeId || user.teamMemberId;
             result = result.filter((e: any) => {
-              return e.employeeId === user.employeeId || e.providerId === user.employeeId;
+              return (
+                e.employeeId === memberId ||
+                e.providerId === memberId ||
+                e.stylistId === stylistIdForQuery
+              );
             });
           }
 
+          setSalonEvents(allEvents);
           setEvents(result);
           setLoading(false);
         } catch (e: any) {
@@ -95,7 +111,7 @@ export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult
     return () => {
       unsubscribe();
     };
-  }, [firebaseUser, user, isEmployee, providerId, isAdmin]);
+  }, [firebaseUser, user, isEmployee, providerId, isAdmin, salonStylistId]);
 
   const todayEvents = useMemo(() => {
     if (events.length === 0) return [];
@@ -112,6 +128,7 @@ export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult
 
   return {
     events: filterToday ? todayEvents : events,
+    salonEvents,
     todayEvents,
     loading,
     error,
