@@ -61,6 +61,12 @@ import {
   shouldLogGrandTotalChange,
   type OrderLedgerTimelineEntry,
 } from './orderLedger';
+import {
+  isCancelledOrderDoc,
+  pickCancellationBookingStatus,
+  resolveCancelledOrderLabel,
+} from '../calendar/cancelledBooking';
+import { isCancellationBookingStatus } from '../calendar/bookingStatusGuards';
 
 /**
  * Order document structure from Firestore
@@ -226,6 +232,9 @@ export interface OrderDocument {
 
   settlement?: Record<string, unknown> | null;
   settlementProposal?: Record<string, unknown> | null;
+
+  travelApprovalStatus?: string | null;
+  bookingStatus?: string | null;
 }
 
 /** Root-level legacy fields merged onto lines when `items[]` omits per-line final pricing */
@@ -851,9 +860,14 @@ function collectBookingIdsForOrderDoc(order: OrderDocument): string[] {
   const fromArray = Array.isArray(order.bookingIds)
     ? order.bookingIds.map((x) => String(x).trim()).filter(Boolean)
     : [];
+  const fromItems = Array.isArray(order.items)
+    ? order.items
+        .map((item) => String(item.bookingId ?? '').trim())
+        .filter(Boolean)
+    : [];
   const primary = order.bookingId ? [String(order.bookingId).trim()] : [];
   const appointment = order.appointmentId ? [String(order.appointmentId).trim()] : [];
-  return [...new Set([...fromArray, ...primary, ...appointment].filter(Boolean))];
+  return [...new Set([...fromArray, ...fromItems, ...primary, ...appointment].filter(Boolean))];
 }
 
 function orderHasExplicitServiceDate(order: OrderDocument): boolean {
@@ -924,6 +938,7 @@ async function enrichSalesMetadata(
   const userIdsNeeded = new Map<string, number[]>();
   const avatarUserIdsNeeded = new Map<string, number[]>();
   const bookingKeysNeeded = new Map<string, number[]>();
+  const cancelledStatusKeysNeeded = new Map<string, number[]>();
 
   rows.forEach((row, index) => {
     const { order, sale } = row;
@@ -937,16 +952,23 @@ async function enrichSalesMetadata(
       avatarUserIdsNeeded.get(uid)!.push(index);
     }
 
+    const bookingIds = collectBookingIdsForOrderDoc(order);
     const hasServiceDate = /^\d{4}-\d{2}-\d{2}$/.test(String(order.serviceDate ?? '').trim());
-    const bookingIds = Array.isArray(order.bookingIds)
-      ? order.bookingIds.map((x) => String(x).trim()).filter(Boolean)
-      : order.bookingId
-        ? [String(order.bookingId).trim()]
-        : [];
     if (!hasServiceDate && bookingIds.length > 0) {
       const key = bookingIds.join('|');
       if (!bookingKeysNeeded.has(key)) bookingKeysNeeded.set(key, []);
       bookingKeysNeeded.get(key)!.push(index);
+    }
+
+    if (
+      sale.isCancelledOrder &&
+      !isCancellationBookingStatus(sale.linkedBookingStatus)
+    ) {
+      if (bookingIds.length > 0) {
+        const key = bookingIds.join('|');
+        if (!cancelledStatusKeysNeeded.has(key)) cancelledStatusKeysNeeded.set(key, []);
+        cancelledStatusKeysNeeded.get(key)!.push(index);
+      }
     }
   });
 
@@ -998,15 +1020,63 @@ async function enrichSalesMetadata(
           if (snap.exists()) bookings.push({ id, ...snap.data() });
         }
         const schedule = resolveServiceScheduleFromBookings(bookings);
+        const cancellationStatus = pickCancellationBookingStatus(
+          bookings.map((b) => String(b.bookingStatus ?? ''))
+        );
         indices.forEach((i) => {
           if (schedule.serviceDate) rows[i].sale.date = schedule.serviceDate;
           if (schedule.serviceStartTime) rows[i].sale.time = schedule.serviceStartTime;
           if (!rows[i].sale.clientName && schedule.clientName) {
             rows[i].sale.clientName = schedule.clientName;
           }
+          if (
+            rows[i].sale.isCancelledOrder &&
+            cancellationStatus &&
+            !isCancellationBookingStatus(rows[i].sale.linkedBookingStatus)
+          ) {
+            rows[i].sale.linkedBookingStatus = cancellationStatus;
+            rows[i].sale.cancelledOrderLabel = resolveCancelledOrderLabel(
+              {
+                orderStatus: rows[i].order.orderStatus,
+                paymentStatus: rows[i].order.paymentStatus,
+                status: rows[i].order.status,
+                travelApprovalStatus: rows[i].order.travelApprovalStatus,
+                bookingStatus: rows[i].order.bookingStatus,
+              },
+              cancellationStatus
+            );
+          }
         });
       } catch (e) {
         console.warn('[enrichSalesMetadata] booking lookup failed', key, e);
+      }
+    }),
+    ...[...cancelledStatusKeysNeeded.entries()].map(async ([key, indices]) => {
+      try {
+        const ids = key.split('|').filter(Boolean);
+        const bookingStatuses: string[] = [];
+        for (const id of ids) {
+          const snap = await getDoc(doc(db, 'bookings', id));
+          if (!snap.exists()) continue;
+          bookingStatuses.push(String(snap.data().bookingStatus ?? ''));
+        }
+        const cancellationStatus = pickCancellationBookingStatus(bookingStatuses);
+        if (!cancellationStatus) return;
+        indices.forEach((i) => {
+          rows[i].sale.linkedBookingStatus = cancellationStatus;
+          rows[i].sale.cancelledOrderLabel = resolveCancelledOrderLabel(
+            {
+              orderStatus: rows[i].order.orderStatus,
+              paymentStatus: rows[i].order.paymentStatus,
+              status: rows[i].order.status,
+              travelApprovalStatus: rows[i].order.travelApprovalStatus,
+              bookingStatus: rows[i].order.bookingStatus,
+            },
+            cancellationStatus
+          );
+        });
+      } catch (e) {
+        console.warn('[enrichSalesMetadata] cancelled booking status lookup failed', key, e);
       }
     }),
   ]);
@@ -1112,13 +1182,9 @@ function orderToSale(order: OrderDocument, orderDocId: string): Sale {
   const clientId = order.clientId || order.userId || null;
   const clientName = resolveClientNameFromOrder(order);
 
-  // Extract booking ID (prefer bookingId, then appointmentId, then first bookingIds[])
-  const bookingId =
-    order.bookingId ||
-    order.appointmentId ||
-    (Array.isArray(order.bookingIds) && order.bookingIds.length > 0
-      ? String(order.bookingIds[0])
-      : null);
+  // Extract booking ID (prefer bookingIds[], then line items, then legacy fields)
+  const linkedBookingIds = collectBookingIdsForOrderDoc(order);
+  const bookingId = linkedBookingIds[0] ?? null;
 
   const grandTotalNum = total;
 
@@ -1142,6 +1208,25 @@ function orderToSale(order: OrderDocument, orderDocId: string): Sale {
   const orderPriceRollupStatus: OrderPriceRollupStatus =
     (order.orderPriceRollupStatus as OrderPriceRollupStatus) ||
     computeOrderPriceRollupStatus(items);
+
+  const linkedBookingStatus =
+    (typeof order.bookingStatus === 'string' && order.bookingStatus.trim()) || null;
+  const isCancelledOrder = isCancelledOrderDoc({
+    orderStatus: order.orderStatus,
+    paymentStatus: order.paymentStatus,
+    status: order.status,
+    travelApprovalStatus: order.travelApprovalStatus,
+    bookingStatus: linkedBookingStatus,
+  });
+  const cancelledOrderLabel = isCancelledOrder
+    ? resolveCancelledOrderLabel({
+        orderStatus: order.orderStatus,
+        paymentStatus: order.paymentStatus,
+        status: order.status,
+        travelApprovalStatus: order.travelApprovalStatus,
+        bookingStatus: linkedBookingStatus,
+      })
+    : null;
 
   return {
     id: orderDocId,
@@ -1174,6 +1259,10 @@ function orderToSale(order: OrderDocument, orderDocId: string): Sale {
       order.depositAmountRequired != null ? Number(order.depositAmountRequired) : null,
     settlement: parseSettlementRecordFromFirestore(order.settlement),
     settlementProposal: parseSettlementProposalFromFirestore(order.settlementProposal),
+    isCancelledOrder,
+    cancelledOrderLabel,
+    orderStatus: order.orderStatus ?? null,
+    linkedBookingStatus,
   };
 }
 
@@ -1213,14 +1302,15 @@ function getDateRangeForPeriod(period: SalesPeriod): { start: Date; end: Date } 
 
 /** Pure aggregation from an in-memory list (used by real-time subscription + one-shot fetch). */
 export function summarizeSalesList(salesList: Sale[]): SalesSummary {
-  const totalSales = salesList.reduce((sum, sale) => sum + sale.total, 0);
-  const totalTransactions = salesList.length;
+  const activeSales = salesList.filter((sale) => !sale.isCancelledOrder);
+  const totalSales = activeSales.reduce((sum, sale) => sum + sale.total, 0);
+  const totalTransactions = activeSales.length;
   const averageTicket = totalTransactions > 0 ? Math.round(totalSales / totalTransactions) : 0;
 
   const byService: Record<string, { total: number; count: number }> = {};
   const byEmployee: Record<string, { total: number; count: number }> = {};
 
-  salesList.forEach((sale) => {
+  activeSales.forEach((sale) => {
     sale.items.forEach((item) => {
       if (item.type === "service") {
         if (!byService[item.name]) {
@@ -1252,6 +1342,7 @@ export function summarizeSalesList(salesList: Sale[]): SalesSummary {
 export function dailyTotalsFromSalesList(salesList: Sale[]): Record<string, number> {
   const daily: Record<string, number> = {};
   salesList.forEach((sale) => {
+    if (sale.isCancelledOrder) return;
     const dateKey = sale.date;
     if (!daily[dateKey]) {
       daily[dateKey] = 0;

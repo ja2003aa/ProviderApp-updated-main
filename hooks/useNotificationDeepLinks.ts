@@ -7,6 +7,20 @@ function routeFromNotificationData(data: Record<string, unknown> | undefined) {
 
   const type = typeof data.type === 'string' ? data.type : '';
 
+  if (type === 'travel_booking_request') {
+    const orderId = typeof data.orderId === 'string' ? data.orderId : '';
+    const bookingId = typeof data.bookingId === 'string' ? data.bookingId : '';
+    router.push({
+      pathname: '/calendar',
+      params: {
+        travelApproval: '1',
+        ...(orderId ? { orderId } : {}),
+        ...(bookingId ? { bookingId } : {}),
+      },
+    });
+    return;
+  }
+
   if (type === 'appointment_reminder' || type === 'new_booking') {
     router.push('/calendar');
     return;

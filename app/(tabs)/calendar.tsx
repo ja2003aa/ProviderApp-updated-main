@@ -278,6 +278,14 @@ import {
   isPersonalEvent,
 } from '../../lib/calendar/personalEvent';
 import { EventDetailsModal } from '../../components/calendar/EventDetailsModal';
+import { TravelBookingApprovalModal } from '../../components/calendar/TravelBookingApprovalModal';
+import {
+  isTravelGhostBookingStatus,
+  isTravelPendingApprovalStatus,
+  isTravelAwaitingDepositStatus,
+} from '../../lib/booking/travelBookingPolicy';
+import { findTravelDayLock } from '../../lib/booking/bookingSlotAvailability';
+import { shouldShowBookingOnCalendar } from '../../lib/calendar/cancelledBooking';
 import {
   AppointmentCard,
   APPOINTMENT_LIST_COLUMN_GAP,
@@ -1118,9 +1126,7 @@ const CustomMonthView: React.FC<{
                          ]}
                        >
                          <Text style={styles.monthEventText} numberOfLines={1}>
-                           {event.clientName && event.title 
-                             ? `${event.clientName} - ${event.title}`
-                             : event.clientName || event.title || 'موعد'}
+                           {formatScheduleGridEventLabel(event)}
                          </Text>
                        </View>
                      ))}
@@ -1782,15 +1788,9 @@ const CalendarScreen: React.FC = () => {
     providerId: !isAdmin && currentEmployeeId ? currentEmployeeId : null,
   });
 
-  // Manual bookings that are cancelled should disappear from calendar UI.
+  // Manual bookings + all client-app bookings: hide cancelled from calendar grid.
   const visibleEvents = useMemo(() => {
-    return events.filter((event) => {
-      const isManualBooking =
-        !event.orderFirestoreId &&
-        (!!event.bookingDocumentId ? event.id === event.bookingDocumentId : true);
-      const isCancelled = event.bookingStatus === 'cancelled_by_provider';
-      return !(isManualBooking && isCancelled);
-    });
+    return events.filter((event) => shouldShowBookingOnCalendar(event.bookingStatus));
   }, [events]);
   
   // معالجة الأخطاء من useBookings
@@ -2362,11 +2362,23 @@ const CalendarScreen: React.FC = () => {
   );
   const [appointmentModalEvent, setAppointmentModalEvent] = useState<CalendarEvent | null>(null);
   const [returnToDetailsAfterPrice, setReturnToDetailsAfterPrice] = useState(false);
+  const [travelApprovalEvent, setTravelApprovalEvent] = useState<CalendarEvent | null>(null);
+  const [travelApprovalVisible, setTravelApprovalVisible] = useState(false);
 
   const closeAppointmentModal = useCallback(() => {
     setAppointmentModalStep('none');
     setAppointmentModalEvent(null);
     setReturnToDetailsAfterPrice(false);
+  }, []);
+
+  const closeTravelApprovalModal = useCallback(() => {
+    setTravelApprovalVisible(false);
+    setTravelApprovalEvent(null);
+  }, []);
+
+  const openTravelApprovalModal = useCallback((event: CalendarEvent) => {
+    setTravelApprovalEvent(event);
+    setTravelApprovalVisible(true);
   }, []);
 
   const appointmentModalEventResolved = useMemo(() => {
@@ -2378,6 +2390,16 @@ const CalendarScreen: React.FC = () => {
       events.find((item) => (item.bookingDocumentId || item.id) === targetId) ?? appointmentModalEvent
     );
   }, [appointmentModalEvent, events]);
+
+  const travelApprovalEventResolved = useMemo(() => {
+    if (!travelApprovalEvent) {
+      return null;
+    }
+    const targetId = travelApprovalEvent.bookingDocumentId || travelApprovalEvent.id;
+    return (
+      events.find((item) => (item.bookingDocumentId || item.id) === targetId) ?? travelApprovalEvent
+    );
+  }, [travelApprovalEvent, events]);
   
   // Helper function to get service duration from provider services
   const getServiceDuration = (serviceType: string, services: ServiceWithDuration[]): number => {
@@ -2565,7 +2587,12 @@ const CalendarScreen: React.FC = () => {
   }, []);
   
   // Client selection state
-  const params = useLocalSearchParams<{ clientId?: string }>();
+  const params = useLocalSearchParams<{
+    clientId?: string;
+    orderId?: string;
+    bookingId?: string;
+    travelApproval?: string;
+  }>();
   const [selectedClient, setSelectedClient] = useState<ClientProfile | null>(null);
   const [clientPickerOpen, setClientPickerOpen] = useState(false);
   const [shouldReopenAddModal, setShouldReopenAddModal] = useState(false);
@@ -2628,6 +2655,56 @@ const CalendarScreen: React.FC = () => {
   const employeeRef = useRef<any>(null);
   const serviceRef = useRef<any>(null);
   const notificationHealDoneRef = useRef(false);
+  const travelDeepLinkHandledRef = useRef<string | null>(null);
+
+  // Open travel approval modal from push deep link, or once when a pending request exists.
+  useEffect(() => {
+    if (bookingsLoading || events.length === 0) return;
+
+    const orderIdParam = typeof params.orderId === 'string' ? params.orderId.trim() : '';
+    const bookingIdParam = typeof params.bookingId === 'string' ? params.bookingId.trim() : '';
+    const wantsTravel =
+      params.travelApproval === '1' ||
+      params.travelApproval === 'true' ||
+      !!orderIdParam ||
+      !!bookingIdParam;
+
+    if (wantsTravel) {
+      let match: CalendarEvent | undefined;
+      if (bookingIdParam) {
+        match = events.find(
+          (e) => e.bookingDocumentId === bookingIdParam || e.id === bookingIdParam
+        );
+      }
+      if (!match && orderIdParam) {
+        match = events.find((e) => e.orderFirestoreId === orderIdParam);
+      }
+      if (!match) {
+        match = events.find((e) => isTravelPendingApprovalStatus(e.bookingStatus));
+      }
+      if (!match || !isTravelGhostBookingStatus(match.bookingStatus)) return;
+
+      const key = `deeplink:${match.orderFirestoreId || ''}:${match.bookingDocumentId || match.id}`;
+      if (travelDeepLinkHandledRef.current === key) return;
+      travelDeepLinkHandledRef.current = key;
+      openTravelApprovalModal(match);
+      return;
+    }
+
+    // Session auto-prompt: first pending travel approval when opening calendar.
+    if (travelDeepLinkHandledRef.current) return;
+    const pending = events.find((e) => isTravelPendingApprovalStatus(e.bookingStatus));
+    if (!pending) return;
+    travelDeepLinkHandledRef.current = `auto:${pending.bookingDocumentId || pending.id}`;
+    openTravelApprovalModal(pending);
+  }, [
+    bookingsLoading,
+    events,
+    params.orderId,
+    params.bookingId,
+    params.travelApproval,
+    openTravelApprovalModal,
+  ]);
 
   // Initialize notifications once bookings are loaded (avoids duplicate heal passes)
   useEffect(() => {
@@ -2875,6 +2952,14 @@ const CalendarScreen: React.FC = () => {
   // Check if date is within max booking period and has working hours
   // STRICT: If max booking period is configured, enforce it strictly
   const isDateBookable = (date: Date, employeeId: string): { allowed: boolean; reason?: string } => {
+    const travelLock = findTravelDayLock(date, employeeId, events);
+    if (travelLock.locked) {
+      return {
+        allowed: false,
+        reason: travelLock.reason || 'اليوم مقفول بسبب طلب سفر معلّق',
+      };
+    }
+
     // First check if providerProfile is loaded
     if (!providerProfile) {
       console.log('⚠️ providerProfile is null - BLOCKING booking until profile is loaded');
@@ -3655,6 +3740,14 @@ const CalendarScreen: React.FC = () => {
     if (isPersonalEvent(event)) {
       setPersonalEventDetailsEvent(event);
       setPersonalEventDetailsVisible(true);
+      return;
+    }
+    if (
+      isTravelGhostBookingStatus(event.bookingStatus) ||
+      isTravelPendingApprovalStatus(event.bookingStatus) ||
+      isTravelAwaitingDepositStatus(event.bookingStatus)
+    ) {
+      openTravelApprovalModal(event);
       return;
     }
     setAppointmentModalEvent(event);
@@ -5446,6 +5539,18 @@ const CalendarScreen: React.FC = () => {
         formatTimeRange={formatTimeRange}
         onRequestFinalPrice={handleRequestFinalPriceFromDetails}
         onDeletePress={handleEventDeletePress}
+      />
+
+      <TravelBookingApprovalModal
+        visible={travelApprovalVisible}
+        event={travelApprovalEventResolved}
+        employees={employees}
+        onClose={closeTravelApprovalModal}
+        onOpenChat={(ev) => {
+          void handleEventChatPress(ev);
+        }}
+        formatEventDate={formatEventDate}
+        formatTimeRange={formatTimeRange}
       />
 
       <FinalPriceModal

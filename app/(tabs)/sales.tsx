@@ -694,19 +694,17 @@ function OrderPaymentDetailsSection({
   cashConfirmingOrderId,
 }: OrderPaymentDetailsProps) {
   const [ledger, setLedger] = useState<OrderPaymentLedgerEntry[]>([]);
+  const isCancelled = !!sale.isCancelledOrder;
+  const cancelledLabel = sale.cancelledOrderLabel || 'ملغي';
 
   useEffect(() => {
+    if (isCancelled) return undefined;
     const unsub = subscribeOrderPaymentsForOrder(sale.id, setLedger);
     return () => unsub();
-  }, [sale.id]);
-
-  const outstanding = sale.outstandingTotal ?? 0;
-  const hasConfirmedCashLedger = ledger.some(
-    (e) => e.type.toLowerCase() === "remaining_cash" && e.status?.toLowerCase() === "succeeded"
-  );
-  const showCashConfirm = canConfirmRemainingCashForSale(sale) && !hasConfirmedCashLedger;
+  }, [sale.id, isCancelled]);
 
   const timeline = useMemo(() => {
+    if (isCancelled) return [];
     const entries: OrderPaymentLedgerEntry[] = [...ledger];
 
     if (
@@ -750,7 +748,61 @@ function OrderPaymentDetailsSection({
     }
 
     return entries.sort((a, b) => a.atMs - b.atMs);
-  }, [ledger, sale]);
+  }, [ledger, sale, isCancelled]);
+
+  if (isCancelled) {
+    return (
+      <View style={styles.orderDetailsRoot}>
+        <View style={[styles.statusPill, styles.cancelledStatusPill]}>
+          <Text style={[styles.statusPillText, styles.cancelledStatusPillText]}>{cancelledLabel}</Text>
+        </View>
+
+        {sale.bookingId ? (
+          <TouchableOpacity
+            style={styles.orderBookingRow}
+            onPress={() => copyBookingIdToClipboard(sale.bookingId!)}
+            activeOpacity={0.75}
+          >
+            <Ionicons name="copy-outline" size={16} color={NEUTRAL_ICON} />
+            <View style={styles.orderBookingTextCol}>
+              <Text style={styles.orderBookingLabel}>رقم الحجز</Text>
+              <Text style={styles.orderBookingValue} selectable numberOfLines={1}>
+                {sale.bookingId}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        ) : null}
+
+        <OrderDetailSectionCard>
+          <OrderDetailSectionHeader icon="calendar-outline" title="تفاصيل الطلب" />
+          <OrderDetailRow label="تاريخ الطلب" value={formatDate(sale.createdAt)} />
+          <OrderDetailRow label="وقت الطلب" value={formatTime(sale.createdAt)} isLast />
+        </OrderDetailSectionCard>
+
+        <OrderDetailSectionCard>
+          <OrderDetailSectionHeader icon="sparkles-outline" title="الخدمات" />
+          <SaleLineItemsList items={sale.items} embedded />
+        </OrderDetailSectionCard>
+
+        <OrderDetailSectionCard>
+          <OrderDetailSectionHeader icon="wallet-outline" title="الدفع" />
+          <OrderFinancialHighlight
+            total={sale.total}
+            paid={sale.paidAmount ?? 0}
+            outstanding={sale.outstandingTotal ?? 0}
+          />
+          <OrderDetailRow label="حالة الدفع" value={formatOrderPaymentStatusAr(sale.orderPaymentStatus)} />
+          <OrderDetailRow label="خطة الدفع" value={formatPaymentPlanTypeAr(sale.orderPaymentPlanType)} isLast />
+        </OrderDetailSectionCard>
+      </View>
+    );
+  }
+
+  const outstanding = sale.outstandingTotal ?? 0;
+  const hasConfirmedCashLedger = ledger.some(
+    (e) => e.type.toLowerCase() === "remaining_cash" && e.status?.toLowerCase() === "succeeded"
+  );
+  const showCashConfirm = canConfirmRemainingCashForSale(sale) && !hasConfirmedCashLedger;
 
   return (
     <View style={styles.orderDetailsRoot}>
@@ -1067,9 +1119,10 @@ function SaleOrderCard({
   cardStyle,
 }: SaleOrderCardProps) {
   const settlementButton = getSettlementButtonState(sale);
+  const isCancelled = !!sale.isCancelledOrder;
 
   return (
-    <View style={[styles.saleCard, cardStyle]}>
+    <View style={[styles.saleCard, isCancelled && styles.saleCardCancelled, cardStyle]}>
       <View style={styles.saleCardHeader}>
         <View style={styles.saleCardHeaderMain}>
           <ClientNameWithAvatar
@@ -1078,11 +1131,11 @@ function SaleOrderCard({
             imageUri={sale.clientAvatarUrl}
             colorIndex={sale.clientAvatarColorIndex}
             size={34}
-            textStyle={styles.saleClientName}
+            textStyle={[styles.saleClientName, isCancelled && styles.saleClientNameCancelled]}
             style={styles.saleClientRow}
             fallbackName="عميلة"
           />
-          <Text style={styles.saleDate}>
+          <Text style={[styles.saleDate, isCancelled && styles.saleDateCancelled]}>
             {formatDate(sale.date)}
             {sale.time ? ` • ${formatAppointmentTime(sale.time)}` : ""}
           </Text>
@@ -1090,10 +1143,10 @@ function SaleOrderCard({
         <View style={styles.saleAmountWrap}>
           <SarAmount
             amount={sale.total}
-            style={styles.saleAmount}
+            style={[styles.saleAmount, isCancelled && styles.saleAmountCancelled]}
             rowStyle={styles.saleAmountRow}
           />
-          {isSaleFullyPaid(sale) ? (
+          {!isCancelled && isSaleFullyPaid(sale) ? (
             <Ionicons
               name="checkmark-circle"
               size={24}
@@ -1104,7 +1157,7 @@ function SaleOrderCard({
         </View>
       </View>
 
-      {hasPendingCustomerSettlement(sale) ? (
+      {!isCancelled && hasPendingCustomerSettlement(sale) ? (
         <View style={styles.settlementStatusBanner}>
           <Text style={styles.settlementStatusBannerText}>
             بانتظار موافقة العميلة على متبقٍ {formatCurrency(sale.settlementProposal?.proposedOutstanding ?? 0)}
@@ -1113,6 +1166,7 @@ function SaleOrderCard({
         </View>
       ) : null}
 
+      {!isCancelled ? (
       <TouchableOpacity
         style={[
           styles.settlementButton,
@@ -1136,7 +1190,8 @@ function SaleOrderCard({
           تسوية المبلغ
         </Text>
       </TouchableOpacity>
-      {settlementButton.disabled && settlementButton.disabledReason ? (
+      ) : null}
+      {!isCancelled && settlementButton.disabled && settlementButton.disabledReason ? (
         <Text style={styles.settlementDisabledHint}>{settlementButton.disabledReason}</Text>
       ) : null}
 
@@ -2735,6 +2790,30 @@ const styles = StyleSheet.create({
     padding: 16,
     marginBottom: 12,
     ...SALES_CARD_SHADOW,
+  },
+  saleCardCancelled: {
+    backgroundColor: "#F3F3F4",
+    borderWidth: 1,
+    borderColor: "#E0E0E0",
+    opacity: 0.92,
+  },
+  saleClientNameCancelled: {
+    color: "#6B6B6B",
+  },
+  saleDateCancelled: {
+    color: "#9E9E9E",
+  },
+  saleAmountCancelled: {
+    color: "#8A8A8A",
+  },
+  cancelledStatusPill: {
+    alignSelf: "stretch",
+    backgroundColor: "#E8E8EA",
+    marginBottom: 10,
+  },
+  cancelledStatusPillText: {
+    color: "#616161",
+    textAlign: "center",
   },
   saleCardHeader: {
     flexDirection: "row",

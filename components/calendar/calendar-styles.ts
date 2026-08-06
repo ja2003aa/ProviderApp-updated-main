@@ -1,6 +1,9 @@
 import { StyleSheet, Dimensions, Platform, I18nManager } from 'react-native';
 import { DesignSystem } from '../../utils/designSystem';
-import { getStatusBackgroundColor } from '../../lib/calendar/bookingStatusColors';
+import {
+  getStatusBackgroundColor,
+  getTravelGhostBarExtras,
+} from '../../lib/calendar/bookingStatusColors';
 import type { BookingStatus } from '../../types/calendar';
 import {
   scheduleEventBarShell,
@@ -14,9 +17,11 @@ export const CALENDAR_LTR_ROW = { direction: 'ltr' as const };
 export { scheduleEventBarShell, scheduleEventBarHeight };
 
 export function getScheduleEventBarShell(status?: BookingStatus | string) {
+  const ghost = getTravelGhostBarExtras(status);
   return {
     ...scheduleEventBarShell,
     backgroundColor: getStatusBackgroundColor(status),
+    ...(ghost || {}),
   };
 }
 

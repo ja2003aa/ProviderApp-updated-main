@@ -114,10 +114,16 @@ export function formatScheduleGridEventLabel(event: CalendarEvent): string {
 
   const peopleSuffix =
     event.numberOfPeople && event.numberOfPeople > 1 ? ` (${event.numberOfPeople})` : '';
+  const travelPrefix =
+    event.bookingStatus === 'pending_travel_approval'
+      ? 'سفر · '
+      : event.bookingStatus === 'pending_travel_deposit'
+        ? 'عربون · '
+        : '';
   if (event.clientName && event.title) {
-    return `${event.clientName} - ${event.title}${peopleSuffix}`;
+    return `${travelPrefix}${event.clientName} - ${event.title}${peopleSuffix}`;
   }
-  return `${event.clientName || event.title || 'موعد'}${peopleSuffix}`;
+  return `${travelPrefix}${event.clientName || event.title || 'موعد'}${peopleSuffix}`;
 }
 
 export function isCalendarBlockingStatus(status?: string | null): boolean {
@@ -138,6 +144,14 @@ export type SchedulingConflictResult = {
   reason?: string;
 };
 
+function sameLocalDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
 export function findSchedulingConflict(
   start: Date,
   end: Date,
@@ -157,6 +171,16 @@ export function findSchedulingConflict(
 
     const evStart = new Date(ev.start);
     const evEnd = new Date(ev.end);
+
+    // Pending travel requests lock the entire day for that employee.
+    if (
+      (ev.bookingStatus === 'pending_travel_approval' ||
+        ev.bookingStatus === 'pending_travel_deposit') &&
+      sameLocalDay(evStart, start)
+    ) {
+      return { conflict: true, reason: 'اليوم مقفول بسبب طلب سفر معلّق' };
+    }
+
     if (!intervalsOverlap(start, end, evStart, evEnd)) continue;
 
     if (isPersonalEvent(ev)) {

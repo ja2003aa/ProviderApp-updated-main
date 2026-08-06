@@ -62,6 +62,10 @@ function getStatusText(status?: string) {
       return 'ملغي (عميلة)';
     case 'cancelled_by_provider':
       return 'ملغي (الصالون)';
+    case 'pending_travel_approval':
+      return 'طلب سفر — بانتظار موافقتك';
+    case 'pending_travel_deposit':
+      return 'بانتظار دفع العربون';
     default:
       return 'مؤكد';
   }
@@ -80,6 +84,10 @@ function getStatusColor(status?: string) {
     case 'cancelled_by_user':
     case 'cancelled_by_provider':
       return '#9E9E9E';
+    case 'pending_travel_approval':
+      return '#8B7AA8';
+    case 'pending_travel_deposit':
+      return '#C4A574';
     default:
       return '#2196F3';
   }

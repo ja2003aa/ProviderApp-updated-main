@@ -197,6 +197,10 @@ function isCancelledStatus(s?: string): boolean {
   return s === "cancelled_by_user" || s === "cancelled_by_provider";
 }
 
+function isTravelDayLockStatus(s?: string): boolean {
+  return s === "pending_travel_approval" || s === "pending_travel_deposit";
+}
+
 function isInactiveForNextBooking(s?: string): boolean {
   return (
     isCancelledStatus(s) ||
@@ -271,6 +275,11 @@ export function buildManualBookingSlotDates(params: {
       sameLocalDay(e.start, day) &&
       !isCancelledStatus(e.bookingStatus)
   );
+
+  // Pending travel requests lock the entire day — no manual slots.
+  if (busy.some((e) => isTravelDayLockStatus(e.bookingStatus))) {
+    return [];
+  }
 
   const out: Date[] = [];
 

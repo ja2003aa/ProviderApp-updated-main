@@ -2,6 +2,7 @@ import React, { useMemo, useRef } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, Platform, Dimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { styles, CALENDAR_LTR_ROW, getScheduleEventBarShell, scheduleEventBarHeight, getWeekScheduleEventLayout, scheduleEventTitleText } from '../calendar-styles';
+import { formatScheduleGridEventLabel } from '../../../lib/calendar/personalEvent';
 import { getStatusBackgroundColor } from '../../../lib/calendar/bookingStatusColors';
 import { CalendarCurrentTimeLine } from '../CalendarCurrentTimeLine';
 import { addMinutes, isBefore, isAfter, isEqual, format, startOfDay, addHours } from 'date-fns';
@@ -288,9 +289,7 @@ export const CustomDayView: React.FC<{
                                   ]}
                                 >
                                   <Text style={[styles.eventTitle, scheduleEventTitleText]} numberOfLines={2}>
-                                    {event.clientName && event.title 
-                                      ? `${event.clientName} - ${event.title}${event.numberOfPeople && event.numberOfPeople > 1 ? ` (${event.numberOfPeople})` : ''}`
-                                      : `${event.clientName || event.title || 'موعد'}${event.numberOfPeople && event.numberOfPeople > 1 ? ` (${event.numberOfPeople})` : ''}`}
+                                    {formatScheduleGridEventLabel(event)}
                                   </Text>
                                 </TouchableOpacity>
                               

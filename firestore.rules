@@ -79,6 +79,8 @@ service cloud.firestore {
         || status == 'completed'
         || status == 'no_show'
         || status == 'rescheduled'
+        || status == 'pending_travel_approval'
+        || status == 'pending_travel_deposit'
         || status == 'cancelled_by_user'
         || status == 'cancelled_by_provider';
     }

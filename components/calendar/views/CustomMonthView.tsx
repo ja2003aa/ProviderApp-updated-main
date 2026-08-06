@@ -2,7 +2,8 @@ import React, { useMemo } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, Platform, Dimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { styles, CALENDAR_LTR_ROW } from '../calendar-styles';
-import { getStatusBackgroundColor } from '../../../lib/calendar/bookingStatusColors';
+import { getStatusBackgroundColor, getTravelGhostBarExtras } from '../../../lib/calendar/bookingStatusColors';
+import { formatScheduleGridEventLabel } from '../../../lib/calendar/personalEvent';
 import { CalendarCurrentTimeLine } from '../CalendarCurrentTimeLine';
 import { addMinutes, isBefore, isAfter, isEqual, format, startOfDay, addHours } from 'date-fns';
 import { ar } from 'date-fns/locale';
@@ -267,13 +268,14 @@ export const CustomMonthView: React.FC<{
                          key={eventIndex}
                          style={[
                            styles.monthEvent,
-                           { backgroundColor: getStatusBackgroundColor(event.bookingStatus) },
+                           {
+                             backgroundColor: getStatusBackgroundColor(event.bookingStatus),
+                             ...(getTravelGhostBarExtras(event.bookingStatus) || {}),
+                           },
                          ]}
                        >
                          <Text style={styles.monthEventText} numberOfLines={1}>
-                           {event.clientName && event.title 
-                             ? `${event.clientName} - ${event.title}`
-                             : event.clientName || event.title || 'موعد'}
+                           {formatScheduleGridEventLabel(event)}
                          </Text>
                        </View>
                      ))}

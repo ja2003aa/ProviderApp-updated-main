@@ -28,6 +28,10 @@ import {
   SETTLEMENT_DECREASE_REASONS,
   SETTLEMENT_INCREASE_REASONS,
 } from '../../lib/sales/settlementReasons';
+import {
+  normalizeArabicDigits,
+  sanitizeDecimalPriceInput,
+} from '../../lib/arabicDigits';
 
 const ACCENT = DesignSystem.colors.primary;
 
@@ -393,10 +397,6 @@ function RangePriceRow({
       />
     </View>
   );
-}
-
-function normalizeArabicDigits(value: string): string {
-  return value.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
 }
 
 const styles = StyleSheet.create({

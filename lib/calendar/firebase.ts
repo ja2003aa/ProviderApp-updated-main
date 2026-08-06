@@ -48,6 +48,7 @@ import {
   normalizeAvatarColorIndex,
   resolveUserAvatarUrl,
 } from '../avatar/personAvatar';
+import { coerceTravelDeadline } from '../booking/travelBookingPolicy';
 import { getClientId, normalizeToE164 } from '../clients/phone-utils';
 
 type EventUserInfo = {
@@ -286,6 +287,20 @@ export interface BookingDocument {
   personalEventPlace?: string;
   personalEventPerson?: string;
   personalEventColor?: string;
+  /** Travel booking (remote home service) */
+  serviceTier?: string | null;
+  travelApprovalStatus?: string | null;
+  travelApprovalDeadlineAt?: Timestamp | Date | null;
+  travelDepositDeadlineAt?: Timestamp | Date | null;
+  artistTravelFee?: number | null;
+  travelDepositAmount?: number | null;
+  distanceKm?: number | null;
+  baseTotal?: number | null;
+  depositAmountRequired?: number | null;
+  remainingAmountRequired?: number | null;
+  grandTotal?: number | null;
+  startTime?: string;
+  addressSnapshot?: unknown;
 }
 
 /**
@@ -418,7 +433,7 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
   
   // DEFAULT BEHAVIOR: Auto-complete if 24 hours have passed and status is still 'confirmed' or 'in_progress'
   // EXCEPTION: Don't auto-complete if stylist/admin manually updated the status (respect their choice)
-  // Personal events never auto-complete
+  // Personal events and travel-pipeline bookings never auto-complete
   if (
     !isPersonal &&
     hoursSinceEnd >= 24 &&
@@ -464,8 +479,8 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
   }
 
   const rawOrderId = typeof booking.orderId === 'string' ? booking.orderId.trim() : '';
-  const orderFirestoreId =
-    rawOrderId && rawOrderId !== booking.id ? rawOrderId : undefined;
+  // Keep order id even when it matches booking id — travel approve callable needs orders/{orderId}.
+  const orderFirestoreId = rawOrderId || undefined;
 
   const hasBookingAddress = !!(
     booking.district ||
@@ -530,6 +545,29 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
     clientAddress: bookingClientAddress,
     clientDistrict: bookingClientDistrict, // Initial district from booking (can be overridden by user profile)
     clientCoordinates, // Precise coordinates for home appointments
+    serviceTier: (booking.serviceTier as CalendarEvent['serviceTier']) ?? null,
+    travelApprovalStatus:
+      (booking.travelApprovalStatus as CalendarEvent['travelApprovalStatus']) ?? null,
+    travelApprovalDeadlineAt: coerceTravelDeadline(booking.travelApprovalDeadlineAt),
+    travelDepositDeadlineAt: coerceTravelDeadline(booking.travelDepositDeadlineAt),
+    artistTravelFee:
+      typeof booking.artistTravelFee === 'number' ? booking.artistTravelFee : null,
+    travelDepositAmount:
+      typeof booking.travelDepositAmount === 'number' ? booking.travelDepositAmount : null,
+    distanceKm: typeof booking.distanceKm === 'number' ? booking.distanceKm : null,
+    servicesTotal:
+      typeof booking.baseTotal === 'number'
+        ? booking.baseTotal
+        : typeof booking.basePrice === 'number'
+          ? booking.basePrice
+          : null,
+    depositAmountRequired:
+      typeof booking.depositAmountRequired === 'number' ? booking.depositAmountRequired : null,
+    remainingAmountRequired:
+      typeof booking.remainingAmountRequired === 'number'
+        ? booking.remainingAmountRequired
+        : null,
+    grandTotal: typeof booking.grandTotal === 'number' ? booking.grandTotal : null,
   };
   
   // Log for debugging

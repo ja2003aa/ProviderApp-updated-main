@@ -36,6 +36,9 @@ import { isBookingStillActive } from "../../lib/calendar/bookingDateTime";
 import { useTickingNowMs } from "../../hooks/useTickingNowMs";
 import { FinalPriceModal } from "../../components/calendar/FinalPriceModal";
 import { EventDetailsModal } from "../../components/calendar/EventDetailsModal";
+import { TravelBookingApprovalModal } from "../../components/calendar/TravelBookingApprovalModal";
+import { isTravelGhostBookingStatus } from "../../lib/booking/travelBookingPolicy";
+import { shouldShowBookingOnCalendar } from "../../lib/calendar/cancelledBooking";
 import { TodayAppointmentsCard } from "../../components/home/TodayAppointmentsCard";
 import { NextAppointmentCard } from "../../components/home/NextAppointmentCard";
 import type { ProviderProfile, ServiceWithDuration } from "../../lib/provider/types";
@@ -131,7 +134,10 @@ export default function HomePage() {
     loading: todayAppointmentsLoading,
   } = useBookings({ filterToday: false });
   const calendarTodayAppointments = useMemo(
-    () => todayAppointments.filter((e) => !isPersonalEvent(e)),
+    () =>
+      todayAppointments.filter(
+        (e) => !isPersonalEvent(e) && shouldShowBookingOnCalendar(e.bookingStatus)
+      ),
     [todayAppointments]
   );
   const clientReview = useProviderClientReviewPrompt(salonEvents);
@@ -150,7 +156,8 @@ export default function HomePage() {
   const [returnToDetailsAfterPrice, setReturnToDetailsAfterPrice] = useState(false);
   const [eventDetailsVisible, setEventDetailsVisible] = useState(false);
   const [selectedEventForDetails, setSelectedEventForDetails] = useState<CalendarEvent | null>(null);
-  
+  const [travelApprovalVisible, setTravelApprovalVisible] = useState(false);
+  const [selectedEventForTravel, setSelectedEventForTravel] = useState<CalendarEvent | null>(null);
   
 
   // Helper functions for formatting (similar to calendar)
@@ -323,7 +330,17 @@ export default function HomePage() {
     setSelectedEventForDetails(null);
   }, []);
 
+  const closeTravelApprovalModal = useCallback(() => {
+    setTravelApprovalVisible(false);
+    setSelectedEventForTravel(null);
+  }, []);
+
   const handleOpenEventDetails = useCallback((event: CalendarEvent) => {
+    if (isTravelGhostBookingStatus(event.bookingStatus)) {
+      setSelectedEventForTravel(event);
+      setTravelApprovalVisible(true);
+      return;
+    }
     setSelectedEventForDetails(event);
     setEventDetailsVisible(true);
   }, []);
@@ -335,6 +352,14 @@ export default function HomePage() {
     const targetId = selectedEventForDetails.bookingDocumentId || selectedEventForDetails.id;
     return salonEvents.find((item) => (item.bookingDocumentId || item.id) === targetId) ?? selectedEventForDetails;
   }, [selectedEventForDetails, salonEvents]);
+
+  const resolvedTravelEvent = useMemo(() => {
+    if (!selectedEventForTravel) {
+      return null;
+    }
+    const targetId = selectedEventForTravel.bookingDocumentId || selectedEventForTravel.id;
+    return salonEvents.find((item) => (item.bookingDocumentId || item.id) === targetId) ?? selectedEventForTravel;
+  }, [selectedEventForTravel, salonEvents]);
 
   const resolvedFinalPriceEvent = useMemo(() => {
     if (!selectedEventForFinalPrice) {
@@ -729,6 +754,18 @@ export default function HomePage() {
         formatTimeRange={formatTimeRange}
         onRequestFinalPrice={handleRequestFinalPriceFromDetails}
         onDeletePress={handleEventDetailsDeletePress}
+      />
+
+      <TravelBookingApprovalModal
+        visible={travelApprovalVisible}
+        event={resolvedTravelEvent}
+        employees={homeEmployees}
+        onClose={closeTravelApprovalModal}
+        onOpenChat={(ev) => {
+          void handleEventDetailsChatPress(ev);
+        }}
+        formatEventDate={formatEventDate}
+        formatTimeRange={formatTimeRange}
       />
 
       <FinalPriceModal

@@ -81,6 +81,8 @@ const getStatusText = (status?: string) => {
     case 'no_show': return 'لم تحضر';
     case 'cancelled_by_user': return 'ملغي (عميلة)';
     case 'cancelled_by_provider': return 'ملغي (الصالون)';
+    case 'pending_travel_approval': return 'طلب سفر — بانتظار موافقتك';
+    case 'pending_travel_deposit': return 'بانتظار دفع العربون';
     default: return 'مؤكد';
   }
 };

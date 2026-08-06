@@ -89,6 +89,13 @@ export type Sale = {
   settlement?: OrderSettlementRecord | null;
   /** Increase pending customer approval */
   settlementProposal?: OrderSettlementProposal | null;
+
+  /** True when the linked order/booking was cancelled — shown in sales log only, not calendar */
+  isCancelledOrder?: boolean;
+  /** e.g. ملغي (من العميلة) | ملغي (آليا) */
+  cancelledOrderLabel?: string | null;
+  orderStatus?: string | null;
+  linkedBookingStatus?: string | null;
 };
 
 export type SalesPeriod = "today" | "thisWeek" | "thisMonth" | "custom";

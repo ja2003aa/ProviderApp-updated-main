@@ -1,0 +1,31 @@
+---
+description: RTL text alignment defaults for Arabic UI
+globs:
+  - "**/*.{tsx,ts,jsx,js}"
+alwaysApply: true
+---
+
+# RTL text alignment
+
+This app is Arabic (RTL). **Do not** add `textAlign="right"` to every `Text` / `TextInput` unless you need an exception.
+
+## Global behavior (already configured)
+
+- First import in `app/_layout.tsx` is `./rtl-setup` (runs after Expo runtime is ready, before other app modules)
+- `applyRtlUiDefaults()` in `lib/patchRtlUi.ts`:
+  - patches `StyleSheet.create` to add right alignment to text-like styles
+  - sets `Text` / `TextInput` default props for RTL
+- `configureAppRtl()` sets `I18nManager` layout direction
+
+## When adding new UI
+
+- Use `Text` / `TextInput` from `react-native` as usual
+- Put text styles in `StyleSheet.create` with `fontSize` / `fontFamily` / `color` — RTL alignment is injected automatically
+- For **centered** text: set `textAlign: 'center'` in the style (or `textAlign="center"`)
+- For **left-aligned** text (rare): set `textAlign: 'left'` explicitly
+- Shared tokens: `Rtl.text`, `Rtl.textCenter`, `DesignSystem.typography.textDefault` from `lib/setupRTL.ts` / `utils/designSystem.ts`
+
+## Do not
+
+- Re-introduce a Metro alias that replaces `react-native` (breaks `Dimensions`, `I18nManager`, etc.)
+- Patch `react-native.Text` at runtime (read-only in RN 0.81+)
