@@ -102,6 +102,9 @@ export function travelBookingCallableErrorMessage(error: unknown): string {
     .replace(/\s*\(functions\/[a-z-]+\)\.?\s*$/i, '')
     .trim();
 
+  if (code.includes('not-found') || /not-found/i.test(message)) {
+    return 'خدمة الموافقة على السفر غير منشورة. أعد نشر دوال تطبيق العميلات.';
+  }
   if (code.includes('failed-precondition') || /failed-precondition/i.test(message)) {
     return cleanedMessage || 'هذا الطلب لم يعد بانتظار الموافقة.';
   }

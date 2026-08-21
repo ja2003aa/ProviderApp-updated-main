@@ -7,18 +7,20 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Image,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Text,
   View,
 } from 'react-native';
 import BookingChatComposer from '../../components/chat/BookingChatComposer';
 import BookingChatHeader from '../../components/chat/BookingChatHeader';
-import { ChatGlassBar } from '../../components/chat/ChatGlassBar';
+import ChatAudioMessageBubble from '../../components/chat/ChatAudioMessageBubble';
+import { ChatMessageImage } from '../../components/chat/ChatMessageImage';
 import { useAuth } from '../../context/AuthContext';
 import { useBookingChatRecorder } from '../../hooks/useBookingChatRecorder';
 import { usePermissions } from '../../hooks/usePermissions';
+import { useProviderBookingChat } from '../../hooks/useProviderBookingChat';
 import {
   clearTypingState,
   enrichSalonChatsForAdmin,
@@ -32,10 +34,9 @@ import {
   sendImageMessage,
   sendTextMessage,
   setTypingState,
-  subscribeBookingChat,
-  subscribeBookingMessages,
 } from '../../lib/chat/bookingChatService';
 import { isBookingChatExpired } from '../../lib/chat/bookingChatExpiry';
+import { formatAppTime } from '../../lib/utils';
 import { normalizeAvatarColorIndex } from '../../lib/avatar/personAvatar';
 import { bookingChatScreenStyles as styles, bubbleAlignStyle } from '../../lib/chat/bookingChatScreenStyles';
 import { useChatScreenLayout } from '../../lib/chat/useChatScreenLayout';
@@ -43,6 +44,8 @@ import { DesignSystem } from '../../utils/designSystem';
 
 const VIEWER_ROLE = 'admin' as const;
 const PURPLE = DesignSystem.colors.primary;
+const TYPING_WRITE_MS = 1500;
+const RECEIPT_DEBOUNCE_MS = 400;
 
 function formatMessageTime(createdAt: unknown) {
   if (!createdAt) return '';
@@ -50,10 +53,63 @@ function formatMessageTime(createdAt: unknown) {
     typeof (createdAt as { toDate?: () => Date })?.toDate === 'function'
       ? (createdAt as { toDate: () => Date }).toDate()
       : new Date(createdAt as string | number);
-  return new Intl.DateTimeFormat('ar-SA-u-nu-latn', {
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(d);
+  return formatAppTime(d);
+}
+
+function ProviderChatMessageBubble({ item }: { item: Record<string, unknown> }) {
+  const mine = item.senderRole === VIEWER_ROLE;
+  const receipt = mine ? getMessageReceiptStatus(item, VIEWER_ROLE) : null;
+
+  return (
+    <View style={styles.bubbleRow}>
+      <View
+        style={[
+          styles.bubble,
+          mine ? styles.bubbleMine : styles.bubbleTheirs,
+          item.type === 'audio' && styles.bubbleAudio,
+          bubbleAlignStyle(mine),
+        ]}
+      >
+        {item.type === 'image' && item.mediaUrl ? (
+          <ChatMessageImage uri={String(item.mediaUrl)} style={styles.image} />
+        ) : null}
+        {item.type === 'text' ? (
+          <Text style={[styles.msg, mine && styles.msgMine]}>{String(item.text)}</Text>
+        ) : null}
+        {item.type === 'audio' ? (
+          <ChatAudioMessageBubble
+            messageId={item.id ? String(item.id) : null}
+            mediaUrl={item.mediaUrl ? String(item.mediaUrl) : null}
+            mediaStoragePath={item.mediaStoragePath ? String(item.mediaStoragePath) : null}
+            durationMs={Number(item.audioDurationMs) || null}
+            mine={mine}
+            accentColor={PURPLE}
+          />
+        ) : null}
+        <View style={[styles.metaRow, !mine && styles.metaRowTheirs]}>
+          <Text style={[styles.metaTime, !mine && styles.metaTimeTheirs]}>
+            {formatMessageTime(item.createdAt)}
+          </Text>
+          {mine && receipt ? (
+            <Ionicons
+              name={receipt === 'read' ? 'checkmark-done' : 'checkmark'}
+              size={14}
+              color={PURPLE}
+            />
+          ) : null}
+        </View>
+      </View>
+    </View>
+  );
+}
+
+const MemoProviderChatMessageBubble = React.memo(ProviderChatMessageBubble);
+
+function guessCanonicalChatId(routeId: string) {
+  if (routeId.startsWith('client_')) return routeId;
+  const parts = routeId.split('_');
+  if (parts.length >= 3 && parts[0] === 'client') return routeId;
+  return null;
 }
 
 export default function ProviderBookingChatScreen() {
@@ -63,31 +119,70 @@ export default function ProviderBookingChatScreen() {
   const { user, firebaseUser } = useAuth();
   const { isAdmin } = usePermissions();
   const layout = useChatScreenLayout();
-  const [resolvedChatId, setResolvedChatId] = useState<string | null>(null);
-  const [chat, setChat] = useState<Record<string, unknown> | null>(null);
-  const [messages, setMessages] = useState<Record<string, unknown>[]>([]);
+  const [resolvedChatId, setResolvedChatId] = useState<string | null>(() =>
+    routeId ? guessCanonicalChatId(routeId) : null
+  );
+  const [displayChat, setDisplayChat] = useState<Record<string, unknown> | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
-  const [loading, setLoading] = useState(true);
   const [topOverlayHeight, setTopOverlayHeight] = useState(0);
   const [bottomOverlayHeight, setBottomOverlayHeight] = useState(0);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const listRef = useRef<FlatList>(null);
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingWriteAt = useRef(0);
+  const receiptTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const {
+    chat,
+    messages,
+    ready,
+    hasMoreOlder,
+    loadingOlder,
+    loadOlderMessages,
+  } = useProviderBookingChat(resolvedChatId);
 
   const listContentStyle = useMemo(
     () => ({
       paddingTop: topOverlayHeight + 6,
-      paddingBottom: bottomOverlayHeight + 8,
+      paddingBottom: bottomOverlayHeight + 8 + keyboardHeight,
       flexGrow: 1 as const,
     }),
-    [topOverlayHeight, bottomOverlayHeight]
+    [topOverlayHeight, bottomOverlayHeight, keyboardHeight]
   );
 
-  const expired = isBookingChatExpired(chat?.expiresAt as { toMillis?: () => number });
+  const activeChat = displayChat || chat;
+  const expired = isBookingChatExpired(activeChat?.expiresAt as { toMillis?: () => number });
 
   const visibleMessages = useMemo(
-    () => filterMessagesForAdminView(messages, chat),
-    [messages, chat]
+    () => filterMessagesForAdminView(messages, activeChat),
+    [activeChat, messages]
   );
+  const displayMessages = useMemo(
+    () => [...visibleMessages].reverse(),
+    [visibleMessages]
+  );
+
+  useEffect(() => {
+    const subShow = Keyboard.addListener('keyboardDidShow', (e) => {
+      const h = e?.endCoordinates?.height || 0;
+      setKeyboardHeight(h);
+
+      // Keep the latest message visible above the keyboard.
+      setTimeout(() => {
+        listRef.current?.scrollToOffset?.({ offset: 0, animated: true });
+      }, 50);
+    });
+
+    const subHide = Keyboard.addListener('keyboardDidHide', () => {
+      setKeyboardHeight(0);
+    });
+
+    return () => {
+      subShow.remove();
+      subHide.remove();
+    };
+  }, []);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -98,68 +193,63 @@ export default function ProviderBookingChatScreen() {
 
   useEffect(() => {
     if (!routeId) return undefined;
+    const immediate = guessCanonicalChatId(routeId);
+    if (immediate) {
+      setResolvedChatId(immediate);
+      reopenBookingChatForAdmin(immediate).catch(() => {});
+    }
+
     let cancelled = false;
-    setLoading(true);
     resolveChatDocumentId(routeId)
       .then((chatId) => {
-        if (!cancelled) {
-          setResolvedChatId(chatId);
-          reopenBookingChatForAdmin(chatId).catch(() => {});
-        }
+        if (cancelled) return;
+        setResolvedChatId(chatId);
+        reopenBookingChatForAdmin(chatId).catch(() => {});
       })
       .catch(() => {
-        if (!cancelled) setResolvedChatId(routeId);
+        if (!cancelled && routeId) setResolvedChatId(routeId);
       });
+
     return () => {
       cancelled = true;
     };
   }, [routeId]);
 
   useEffect(() => {
-    if (!resolvedChatId) return undefined;
-    const unsubChat = subscribeBookingChat(resolvedChatId, (data) => {
-      if (!data) {
-        setChat(null);
-        setLoading(false);
-        return;
-      }
-      const applyChat = (row: Record<string, unknown> | null) => {
-        setChat(row);
-        setLoading(false);
-      };
-      const name = typeof data.clientName === 'string' ? data.clientName.trim() : '';
-      const colorIndex = normalizeAvatarColorIndex(data.clientAvatarColorIndex);
-      if (name && colorIndex !== null) {
-        applyChat(data);
-        return;
-      }
-      enrichSalonChatsForAdmin([data])
-        .then((rows) => applyChat(rows[0] ?? data))
-        .catch(() => applyChat(data));
-    });
-    const unsubMsgs = subscribeBookingMessages(resolvedChatId, setMessages);
-    return () => {
-      unsubChat();
-      unsubMsgs();
-      clearTypingState(resolvedChatId).catch(() => {});
-    };
-  }, [resolvedChatId, router]);
+    if (!chat) return;
+    const name = typeof chat.clientName === 'string' ? chat.clientName.trim() : '';
+    const colorIndex = normalizeAvatarColorIndex(chat.clientAvatarColorIndex);
+    if (name && colorIndex !== null) {
+      setDisplayChat(chat);
+      return;
+    }
+    enrichSalonChatsForAdmin([chat])
+      .then((rows) => setDisplayChat(rows[0] ?? chat))
+      .catch(() => setDisplayChat(chat));
+  }, [chat]);
 
   useEffect(() => {
-    if (resolvedChatId && visibleMessages.length) {
-      markMessagesRead(resolvedChatId, visibleMessages, VIEWER_ROLE, chat).catch(() => {});
-    }
-  }, [resolvedChatId, visibleMessages, chat]);
+    if (!resolvedChatId || !visibleMessages.length) return undefined;
+
+    if (receiptTimer.current) clearTimeout(receiptTimer.current);
+    receiptTimer.current = setTimeout(() => {
+      markMessagesRead(resolvedChatId, visibleMessages, VIEWER_ROLE, activeChat).catch(() => {});
+    }, RECEIPT_DEBOUNCE_MS);
+
+    return () => {
+      if (receiptTimer.current) clearTimeout(receiptTimer.current);
+    };
+  }, [activeChat, resolvedChatId, visibleMessages]);
 
   const uid = firebaseUser?.uid || user?.id;
 
   const { isRecording, micPressableProps, micAvailable } = useBookingChatRecorder({
-    disabled: expired || sending || !chat || !uid,
+    disabled: expired || sending || !activeChat || !uid,
     onSendAudio: async ({ localUri, durationMs }) => {
-      if (!chat || !resolvedChatId || !uid) return;
+      if (!activeChat || !resolvedChatId || !uid) return;
       await sendAudioMessage({
         bookingId: resolvedChatId,
-        chat,
+        chat: activeChat,
         senderId: uid,
         senderRole: VIEWER_ROLE,
         localUri,
@@ -169,12 +259,12 @@ export default function ProviderBookingChatScreen() {
   });
 
   const handleSend = async () => {
-    if (!text.trim() || !chat || !resolvedChatId || !uid) return;
+    if (!text.trim() || !activeChat || !resolvedChatId || !uid) return;
     setSending(true);
     try {
       await sendTextMessage({
         bookingId: resolvedChatId,
-        chat,
+        chat: activeChat,
         senderId: uid,
         senderRole: VIEWER_ROLE,
         text,
@@ -189,7 +279,7 @@ export default function ProviderBookingChatScreen() {
   };
 
   const handlePickImage = useCallback(async () => {
-    if (!chat || !resolvedChatId || expired || !uid) return;
+    if (!activeChat || !resolvedChatId || expired || !uid) return;
     const r = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       quality: 0.85,
@@ -199,10 +289,11 @@ export default function ProviderBookingChatScreen() {
     try {
       await sendImageMessage({
         bookingId: resolvedChatId,
-        chat,
+        chat: activeChat,
         senderId: uid,
         senderRole: VIEWER_ROLE,
         localUri: r.assets[0].uri,
+        mimeType: r.assets[0].mimeType || 'image/jpeg',
         fileSize: r.assets[0].fileSize,
       });
     } catch (e: unknown) {
@@ -210,52 +301,52 @@ export default function ProviderBookingChatScreen() {
     } finally {
       setSending(false);
     }
-  }, [chat, expired, resolvedChatId, uid]);
+  }, [activeChat, expired, resolvedChatId, uid]);
 
-  const renderItem = ({ item }: { item: Record<string, unknown> }) => {
-    const mine = item.senderRole === VIEWER_ROLE;
-    const receipt = mine ? getMessageReceiptStatus(item, VIEWER_ROLE) : null;
+  const onChangeText = useCallback(
+    (value: string) => {
+      setText(value);
+      if (!resolvedChatId || expired) return;
+
+      const now = Date.now();
+      if (now - lastTypingWriteAt.current >= TYPING_WRITE_MS) {
+        lastTypingWriteAt.current = now;
+        setTypingState(resolvedChatId, VIEWER_ROLE).catch(() => {});
+      }
+
+      if (typingTimer.current) clearTimeout(typingTimer.current);
+      typingTimer.current = setTimeout(() => {
+        clearTypingState(resolvedChatId).catch(() => {});
+      }, 2000);
+    },
+    [expired, resolvedChatId]
+  );
+
+  const renderItem = useCallback(
+    ({ item }: { item: Record<string, unknown> }) => (
+      <MemoProviderChatMessageBubble item={item} />
+    ),
+    []
+  );
+
+  const handleLoadOlder = useCallback(() => {
+    if (hasMoreOlder && !loadingOlder) {
+      loadOlderMessages();
+    }
+  }, [hasMoreOlder, loadOlderMessages, loadingOlder]);
+
+  const listFooter = useMemo(() => {
+    if (!loadingOlder) return null;
     return (
       <View style={styles.bubbleRow}>
-        <View
-          style={[
-            styles.bubble,
-            mine ? styles.bubbleMine : styles.bubbleTheirs,
-            bubbleAlignStyle(mine),
-          ]}
-        >
-          {item.type === 'image' && item.mediaUrl ? (
-            <Image source={{ uri: String(item.mediaUrl) }} style={styles.image} resizeMode="cover" />
-          ) : null}
-          {item.type === 'text' ? (
-            <Text style={[styles.msg, mine && styles.msgMine]}>{String(item.text)}</Text>
-          ) : null}
-          {item.type === 'audio' ? (
-            <View style={styles.audioRow}>
-              <Ionicons name="mic" size={18} color="#54656F" />
-              <Text style={styles.msg}>رسالة صوتية</Text>
-            </View>
-          ) : null}
-          <View style={[styles.metaRow, !mine && styles.metaRowTheirs]}>
-            <Text style={[styles.metaTime, !mine && styles.metaTimeTheirs]}>
-              {formatMessageTime(item.createdAt)}
-            </Text>
-            {mine && receipt ? (
-              <Ionicons
-                name={receipt === 'read' ? 'checkmark-done' : 'checkmark'}
-                size={14}
-                color={PURPLE}
-              />
-            ) : null}
-          </View>
-        </View>
+        <ActivityIndicator color={PURPLE} size="small" />
       </View>
     );
-  };
+  }, [loadingOlder]);
 
   if (!uid) return null;
 
-  if (loading) {
+  if (!resolvedChatId || !ready) {
     return (
       <View style={styles.safe}>
         <ActivityIndicator style={{ flex: 1 }} color={PURPLE} />
@@ -270,8 +361,9 @@ export default function ProviderBookingChatScreen() {
       <View style={styles.chatRoot}>
         <FlatList
           ref={listRef}
+          inverted
           style={styles.chatList}
-          data={visibleMessages}
+          data={displayMessages}
           keyExtractor={(m) => String(m.id)}
           renderItem={renderItem}
           contentContainerStyle={[
@@ -279,8 +371,16 @@ export default function ProviderBookingChatScreen() {
             { paddingHorizontal: layout.paddingHorizontal },
           ]}
           showsVerticalScrollIndicator={false}
-          removeClippedSubviews={false}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+          initialNumToRender={15}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === 'android'}
+          onEndReached={handleLoadOlder}
+          onEndReachedThreshold={0.15}
+          ListFooterComponent={listFooter}
+          maintainVisibleContentPosition={
+            Platform.OS === 'ios' ? { minIndexForVisible: 0, autoscrollToTopThreshold: 80 } : undefined
+          }
         />
 
         <View
@@ -290,35 +390,33 @@ export default function ProviderBookingChatScreen() {
           onLayout={(e) => setTopOverlayHeight(e.nativeEvent.layout.height)}
         >
           <BookingChatHeader
-            title={String(chat?.clientName || 'عميلة')}
+            title={String(activeChat?.clientName || 'عميلة')}
             avatarUrl={
-              typeof chat?.clientAvatarUrl === 'string' ? chat.clientAvatarUrl : null
+              typeof activeChat?.clientAvatarUrl === 'string' ? activeChat.clientAvatarUrl : null
             }
-            avatarSeed={typeof chat?.userId === 'string' ? chat.userId : undefined}
+            avatarSeed={typeof activeChat?.userId === 'string' ? activeChat.userId : undefined}
             avatarColorIndex={
-              typeof chat?.clientAvatarColorIndex === 'number'
-                ? chat.clientAvatarColorIndex
+              typeof activeChat?.clientAvatarColorIndex === 'number'
+                ? activeChat.clientAvatarColorIndex
                 : null
             }
             headerStyle={layout.headerStyle}
           />
 
-          {isOtherPartyTyping(chat, VIEWER_ROLE) ? (
-            <ChatGlassBar style={layout.bannerStyle} edge="top">
-              <Text style={styles.typing}>يكتب الآن...</Text>
-            </ChatGlassBar>
+          {isOtherPartyTyping(activeChat, VIEWER_ROLE) ? (
+            <Text style={[styles.typing, layout.bannerStyle]}>يكتب الآن...</Text>
           ) : null}
 
           {isRecording ? (
-            <ChatGlassBar style={layout.bannerStyle} edge="top">
+            <View style={[styles.recordingBanner, layout.bannerStyle]}>
               <Text style={styles.recordingText}>جاري التسجيل... ارفعي إصبعك للإرسال</Text>
-            </ChatGlassBar>
+            </View>
           ) : null}
         </View>
 
         <KeyboardAvoidingView
           style={styles.chatOverlayBottom}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           keyboardVerticalOffset={0}
           pointerEvents="box-none"
           needsOffscreenAlphaCompositing={Platform.OS === 'ios'}
@@ -326,12 +424,7 @@ export default function ProviderBookingChatScreen() {
         >
           <BookingChatComposer
             text={text}
-            onChangeText={(v) => {
-              setText(v);
-              if (resolvedChatId && !expired) {
-                setTypingState(resolvedChatId, VIEWER_ROLE).catch(() => {});
-              }
-            }}
+            onChangeText={onChangeText}
             onSend={handleSend}
             onPickImage={handlePickImage}
             micPressableProps={micPressableProps}

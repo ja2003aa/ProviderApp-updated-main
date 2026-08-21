@@ -1,90 +1,165 @@
 import { StyleSheet } from 'react-native';
+import { Rtl } from '../../lib/setupRTL';
 import { DesignSystem } from '../../utils/designSystem';
+import {
+  SUPPORT_DIVIDER,
+  supportParagraphStyle,
+  supportRowStartStyle,
+  supportRowTextStyle,
+} from './supportLayout';
 
 const DS = DesignSystem.colors;
+const TYPO = DesignSystem.typography.fontFamily;
+const PURPLE = DS.primary;
 
 export const supportStyles = StyleSheet.create({
-  screen: {
-    flex: 1,
-    backgroundColor: '#f2f2f7',
-  },
   content: {
-    padding: 16,
-    gap: 16,
-    alignItems: 'stretch',
+    flex: 1,
   },
-  tabRow: {
-    flexDirection: 'row-reverse',
-    flexWrap: 'wrap',
-    gap: 8,
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 32,
+    alignSelf: 'stretch',
     width: '100%',
   },
-  tabChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
+  tabContainer: {
     backgroundColor: DS.white,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: DS.borderMedium,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: SUPPORT_DIVIDER,
   },
-  tabChipActive: {
-    backgroundColor: DS.primaryLighter,
-    borderColor: DS.primary,
+  tabScroll: {
+    flexDirection: 'row',
+    direction: 'rtl',
+    paddingHorizontal: 8,
   },
-  tabChipText: {
-    fontFamily: DesignSystem.typography.fontFamily.medium,
+  tab: {
+    paddingHorizontal: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  activeTab: {
+    borderBottomColor: PURPLE,
+  },
+  tabText: {
+    fontFamily: TYPO.medium,
     fontSize: 14,
     color: DS.textSecondary,
+    ...Rtl.text,
   },
-  tabChipTextActive: {
-    color: DS.primaryDark,
-    fontFamily: DesignSystem.typography.fontFamily.bold,
+  activeTabText: {
+    color: PURPLE,
+    fontFamily: TYPO.semiBold,
   },
-  faqCard: {
+  tabContent: {
+    gap: 8,
+    alignSelf: 'stretch',
     width: '100%',
-    alignItems: 'stretch',
+  },
+  supportItem: {
+    alignSelf: 'stretch',
+    width: '100%',
     backgroundColor: DS.white,
     borderRadius: 16,
-    overflow: 'hidden',
+    padding: 16,
+    ...DesignSystem.shadows.sm,
   },
-  faqItem: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: DS.borderMedium,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+  faqRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
     width: '100%',
-    alignItems: 'stretch',
   },
-  faqQuestion: {
-    fontFamily: DesignSystem.typography.fontFamily.semiBold,
+  faqChevron: {
+    flexShrink: 0,
+    marginTop: 2,
+    width: 18,
+  },
+  faqChevronSpacer: {
+    width: 18,
+    flexShrink: 0,
+  },
+  faqTitle: {
+    fontFamily: TYPO.semiBold,
     fontSize: 16,
     color: DS.textPrimary,
-    marginBottom: 8,
+    ...supportParagraphStyle,
   },
-  faqAnswer: {
-    fontFamily: DesignSystem.typography.fontFamily.regular,
+  faqDescription: {
+    fontFamily: TYPO.regular,
     fontSize: 14,
-    lineHeight: 22,
     color: DS.textSecondary,
+    lineHeight: 20,
+    marginTop: 4,
+    ...supportParagraphStyle,
   },
-  contactBtn: {
+  expandedContent: {
+    alignSelf: 'stretch',
     width: '100%',
-    backgroundColor: DS.primary,
-    borderRadius: 14,
-    paddingVertical: 16,
-    alignItems: 'center',
-    marginTop: 8,
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(60, 60, 67, 0.1)',
   },
-  contactBtnText: {
-    color: DS.white,
-    fontFamily: DesignSystem.typography.fontFamily.bold,
-    fontSize: 16,
+  expandedRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    width: '100%',
   },
-  introText: {
-    fontFamily: DesignSystem.typography.fontFamily.regular,
+  expandedText: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: TYPO.regular,
     fontSize: 14,
+    color: DS.textPrimary,
     lineHeight: 22,
+    ...supportRowTextStyle,
+  },
+  contactCard: {
+    marginTop: 16,
+    backgroundColor: DS.white,
+    borderRadius: 16,
+    padding: 16,
+    gap: 10,
+    ...DesignSystem.shadows.sm,
+  },
+  contactHint: {
+    fontFamily: TYPO.regular,
+    fontSize: 13,
     color: DS.textSecondary,
-    marginBottom: 4,
+    ...supportParagraphStyle,
+  },
+  contactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    width: '100%',
+    minHeight: 48,
+  },
+  rowStart: supportRowStartStyle,
+  contactLabel: {
+    fontFamily: TYPO.medium,
+    fontSize: 15,
+    color: DS.textPrimary,
+    ...supportParagraphStyle,
+  },
+  contactSubtitle: {
+    fontFamily: TYPO.regular,
+    fontSize: 12,
+    color: DS.textSecondary,
+    marginTop: 2,
+    ...supportParagraphStyle,
+  },
+  contactIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: PURPLE,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
 });

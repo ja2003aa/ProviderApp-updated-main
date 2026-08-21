@@ -27,7 +27,7 @@ import { BookingStatusChips } from './BookingStatusChips';
 import type { BookingStatusOption } from '../../lib/calendar/bookingStatusOptions';
 
 const DETAILS_SURFACE_BG = 'rgba(255,255,255,0.72)';
-const DETAILS_SURFACE_BORDER = 'rgba(152,132,180,0.12)';
+const DETAILS_SURFACE_BORDER = 'rgba(0, 0, 0, 0.06)';
 const DETAILS_MODAL_FROST_OPACITY = 0.34;
 
 export type StatusModalProps = {

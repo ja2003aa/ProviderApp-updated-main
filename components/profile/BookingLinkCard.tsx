@@ -5,6 +5,8 @@ import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { getStylistBookingUrl } from '../../lib/booking/bookingLink';
 import { DesignSystem } from '../../utils/designSystem';
+import { PublishSalonCard } from '../onboarding/PublishSalonCard';
+import { usePermissions } from '../../hooks/usePermissions';
 
 const ACCENT = DesignSystem.colors.primaryLight;
 
@@ -18,6 +20,7 @@ type GateState = {
 };
 
 export function BookingLinkCard({ stylistId }: Props) {
+  const { isAdmin, isEmployee } = usePermissions();
   const [gate, setGate] = useState<GateState | null>(null);
 
   useEffect(() => {
@@ -40,6 +43,7 @@ export function BookingLinkCard({ stylistId }: Props) {
   const isActive = useMemo(() => {
     if (!gate) return false;
     if (gate.accountStatus === 'waiting_documents') return false;
+    // Booking link is customer-facing: only after first publish. Not an app lock.
     if (gate.isLive === false) return false;
     return true;
   }, [gate]);
@@ -53,6 +57,10 @@ export function BookingLinkCard({ stylistId }: Props) {
       Alert.alert('رابط الحجز', bookingUrl);
     }
   };
+
+  const canShowPublish = isAdmin && !isEmployee && gate?.isLive === false
+    && gate.accountStatus !== 'waiting_documents';
+  const waitingUnlock = gate?.accountStatus === 'waiting_documents';
 
   if (!gate) return null;
 
@@ -76,11 +84,15 @@ export function BookingLinkCard({ stylistId }: Props) {
             </TouchableOpacity>
           </View>
         </>
+      ) : canShowPublish ? (
+        <PublishSalonCard stylistId={stylistId} variant="booking" />
       ) : (
         <View style={styles.lockedBox}>
           <Ionicons name="lock-closed-outline" size={22} color="#9b93a3" />
           <Text style={styles.lockedText}>
-            يظهر رابط الحجز بعد تفعيل حسابك من زينة.
+            {waitingUnlock
+              ? 'رابط الحجز يظهر بعد ما تفتح زينة حسابك للسيت أب، ثم تنشرين صفحتك.'
+              : 'رابط الحجز يظهر بعد نشر صفحتك للعميلات.'}
           </Text>
         </View>
       )}

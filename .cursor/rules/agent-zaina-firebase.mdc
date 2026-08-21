@@ -1,0 +1,34 @@
+---
+description: Zaina provider app — shared Firebase with my-app; agent checklist
+alwaysApply: true
+---
+
+# Zaina Provider — agent checklist
+
+## Same Firebase as customer app
+
+- **Canonical backend config:** `../my-app` (customer app).
+- This repo (`ProviderApp-updated-main`) must stay aligned with my-app for shared Firebase assets.
+
+## Firestore rules & indexes (critical)
+
+- **Do not edit** `firestore.rules` or `firestore.indexes.json` here alone.
+- Change them in **my-app**, then run from my-app:
+  - `npm run sync:firestore`
+- Deploy from my-app: `npm run deploy:firestore` (or `deploy:rules` / `deploy:indexes`).
+- Before any Firebase deploy from this repo, run `npm run check:firestore` — fail if out of sync.
+- Partial index deploy from this repo historically deleted customer app indexes.
+
+## Legacy fields
+
+- `stylistId` vs `stylistID` — both used in production data and indexes; do not rename without migration.
+
+## When finishing work
+
+- If Firebase rules/indexes changed in my-app, confirm sync ran.
+- Tell user to deploy from my-app if production Firebase must be updated.
+
+## Cloud Functions
+
+- Firestore `(default)` is `me-central2` — match `firebase.json`. No Gen2 Firestore triggers; use Gen1 in `us-central1` or callables.
+- `sendChatPushNotification` is deployed from `my-app/functions-chat` — do not re-export from Provider `functions`.

@@ -19,6 +19,7 @@ import {
   ActivityIndicator,
   I18nManager,
 } from 'react-native';
+import { toWesternDigits } from '../../lib/utils';
 
 // Enable layout animations on Android
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -67,8 +68,8 @@ const MiniCalendarDropdown: React.FC<MiniCalendarDropdownProps> = ({
         <View style={styles.calendarDropdownTitle}>
           <Text style={styles.calendarDropdownTitleText}>
             {calendarType === 'gregorian'
-              ? `${getWesternMonthName(viewDate)} ${viewDate.getFullYear()}`
-              : `${getHijriMonthName(viewDate)} ${viewHijri.year}`}
+              ? `${getWesternMonthName(viewDate)} ${toWesternDigits(viewDate.getFullYear())}`
+              : `${getHijriMonthName(viewDate)} ${toWesternDigits(viewHijri.year)}`}
           </Text>
         </View>
         <TouchableOpacity onPress={onNextMonth} style={styles.calendarDropdownNavBtn}>
@@ -129,7 +130,7 @@ const MiniCalendarDropdown: React.FC<MiniCalendarDropdownProps> = ({
                         !isCurrentMonth && styles.calendarDropdownDayNumberOther,
                       ]}
                     >
-                      {date.getDate().toString()}
+                      {toWesternDigits(date.getDate())}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -197,7 +198,7 @@ const MiniCalendarDropdown: React.FC<MiniCalendarDropdownProps> = ({
                         !isCurrentMonth && styles.calendarDropdownDayNumberOther,
                       ]}
                     >
-                      {dateHijri.day.toString()}
+                      {toWesternDigits(dateHijri.day)}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -214,7 +215,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Card, Button } from 'react-native-paper';
 import { Ionicons } from '@expo/vector-icons';
 import { addMinutes, isBefore, isAfter, isEqual, format, startOfDay, addHours, addMonths } from 'date-fns';
-import { ar } from 'date-fns/locale';
+import { getArabicWeekdayName, formatGregorianDateLong } from '../../lib/utils';
 import { Picker } from '@react-native-picker/picker';
 import moment from 'moment-hijri';
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from '@expo-google-fonts/noto-naskh-arabic';
@@ -237,6 +238,8 @@ import {
   BOOKING_CANCEL_FORBIDDEN_MESSAGE,
 } from '../../lib/calendar/bookingStatusGuards';
 import { useBookings } from '../../lib/calendar/useBookings';
+import { useSubscriptionAccess } from '../../context/SubscriptionAccessContext';
+import { NEW_BOOKING_BLOCKED_MESSAGE } from '../../lib/billing/subscriptionAccess';
 import { providerFirebaseApi as providerApi } from '../../lib/provider/firebase-provider-api';
 import { getAllServices } from '../../lib/services/firebase-service';
 import type { ServiceWithDuration, ProviderProfile } from '../../lib/provider/types';
@@ -252,6 +255,7 @@ import {
   resolveTeamMemberForEmployee,
 } from '../../lib/calendar/scheduleTemplateAvailability';
 import { AppHeader, GlassModal, BackButton } from '../../components/ui';
+import { TapTouchCapture } from '../../components/DemoTapOverlay';
 import { ClientNameWithAvatar, ClientPersonAvatar, getClientAvatarProps } from '../../components/clients/ClientNameWithAvatar';
 import { DesignSystem } from '../../utils/designSystem';
 import { useAuth } from '../../context/AuthContext';
@@ -652,11 +656,10 @@ const CustomDayView: React.FC<{
             <TouchableOpacity style={styles.dateDisplay} onPress={onToggleDatePicker} activeOpacity={0.7}>
               <Text style={styles.dateText}>
                 {calendarType === 'gregorian' 
-                  ? `${selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${selectedDate.getDate()} ${getWesternMonthName(selectedDate)}`
+                  ? formatGregorianDateLong(selectedDate)
                   : (() => {
                       const hijriDate = gregorianToHijri(selectedDate);
-                      const dayName = selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
-                      return `${dayName} ${hijriDate.day} ${getHijriMonthName(selectedDate)}`;
+                      return `${getArabicWeekdayName(selectedDate)} ${toWesternDigits(hijriDate.day)} ${getHijriMonthName(selectedDate)} ${toWesternDigits(hijriDate.year)}`;
                     })()
                 }
               </Text>
@@ -1405,11 +1408,10 @@ const CustomWeekView: React.FC<{
             <TouchableOpacity style={styles.dateDisplay} onPress={onToggleDatePicker} activeOpacity={0.7}>
               <Text style={styles.dateText}>
                 {calendarType === 'gregorian' 
-                  ? `${selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${selectedDate.getDate()} ${getWesternMonthName(selectedDate)}`
+                  ? formatGregorianDateLong(selectedDate)
                   : (() => {
                       const hijriDate = gregorianToHijri(selectedDate);
-                      const dayName = selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
-                      return `${dayName} ${hijriDate.day} ${getHijriMonthName(selectedDate)}`;
+                      return `${getArabicWeekdayName(selectedDate)} ${toWesternDigits(hijriDate.day)} ${getHijriMonthName(selectedDate)} ${toWesternDigits(hijriDate.year)}`;
                     })()
                 }
               </Text>
@@ -1787,6 +1789,13 @@ const CalendarScreen: React.FC = () => {
     salonStylistId: providerProfile?.id || user?.stylistId || null,
     providerId: !isAdmin && currentEmployeeId ? currentEmployeeId : null,
   });
+  const { canCreateNewBookings } = useSubscriptionAccess();
+
+  const assertNewClientBookingAllowed = () => {
+    if (canCreateNewBookings) return true;
+    Alert.alert('الاشتراك منتهي', NEW_BOOKING_BLOCKED_MESSAGE);
+    return false;
+  };
 
   // Manual bookings + all client-app bookings: hide cancelled from calendar grid.
   const visibleEvents = useMemo(() => {
@@ -1797,6 +1806,10 @@ const CalendarScreen: React.FC = () => {
   useEffect(() => {
     if (bookingsError) {
       console.error('❌ useBookings error:', bookingsError);
+      const code = (bookingsError as { code?: string }).code;
+      if (code === 'permission-denied') {
+        return;
+      }
       Alert.alert('خطأ', `فشل تحميل البيانات: ${bookingsError.message || 'خطأ غير معروف'}`);
     }
   }, [bookingsError]);
@@ -1818,11 +1831,6 @@ const CalendarScreen: React.FC = () => {
         buildWorkingHoursMapFromTeam(loadedProfile.team || [], loadedProfile.id)
       );
       
-      console.log('✅ Loaded provider profile:', {
-        bufferTimeMinutes: loadedProfile.bufferTimeMinutes,
-        hasBufferTime: loadedProfile.bufferTimeMinutes !== undefined && loadedProfile.bufferTimeMinutes !== null,
-        bufferTimeValue: loadedProfile.bufferTimeMinutes,
-      });
       
       // Load provider services
       // Services are managed in services.tsx which saves to the 'services' subcollection.
@@ -1865,7 +1873,6 @@ const CalendarScreen: React.FC = () => {
   // Clear باقي حالة التقويم (عدا events التي تأتي من useBookings) عند تغيير المستخدم أو تسجيل الخروج
   useEffect(() => {
     if (!user) {
-      console.log('⚠️ No user logged in - skipping data load');
       setEmployees([]);
       setProviderProfile(null);
       setProviderServices([]);
@@ -1895,19 +1902,6 @@ const CalendarScreen: React.FC = () => {
           loadedProfile.team = teamMembers as any;
         }
         
-        console.log('═══════════════════════════════════════════════════════');
-        console.log('👥 LOADING EMPLOYEES FROM FIRESTORE (stylist.team array)');
-        console.log('═══════════════════════════════════════════════════════');
-        console.log('📋 Raw team array from Firestore:', {
-          teamSize: teamMembers.length,
-          teamArray: teamMembers,
-          teamMembers: teamMembers.map(m => ({ 
-            id: m.id, 
-            name: m.name, 
-            role: m.role,
-            employeeRole: m.employeeRole,
-          })),
-        });
         
         if (teamMembers.length === 0) {
           console.warn('⚠️ WARNING: No team members found in Firestore!');
@@ -1944,7 +1938,6 @@ const CalendarScreen: React.FC = () => {
               undefined,
             ...(member.employeeRole ? { employeeRole: member.employeeRole as 'admin' | 'employee' } : {}),
           };
-          console.log(`  ✅ Converted team member: ${employee.name} (ID: ${employee.id})`);
           return employee;
         });
         
@@ -1968,12 +1961,6 @@ const CalendarScreen: React.FC = () => {
           name: loadedProfile.name,
         });
 
-        console.log('✅ Calendar grid columns (account owner only):', {
-          teamMembersCount: teamMembers.length,
-          gridColumnCount: gridEmployees.length,
-          columns: gridEmployees.map((e) => ({ id: e.id, name: e.name })),
-        });
-        console.log('═══════════════════════════════════════════════════════');
 
         setEmployees(gridEmployees);
 
@@ -1981,254 +1968,8 @@ const CalendarScreen: React.FC = () => {
         setWorkingHours(
           buildWorkingHoursMapFromTeam(teamMembers, loadedProfile.id)
         );
-        
-        // CRITICAL: Verify this profile belongs to the current logged-in user
-        // The profile.id should match the user's ID or be linked to the user
-        console.log('🏢 Loading bookings for provider/stylist:', {
-          profileId: userId,
-          profileName: loadedProfile.name,
-          currentUserId: user.id,
-          userStylistId: user.stylistId,
-        });
-        
-        // CRITICAL: For admin users, show ALL bookings where stylistID matches
-        // For non-admin, filter by providerId for security
-        // IMPORTANT: Don't filter by providerId if user is admin - they should see all their bookings
-        const providerId = isAdmin ? undefined : (user.stylistId || userId);
-        
-        // CRITICAL: Get ALL bookings where user's ID appears in either:
-        // 1. stylistID field (user is the stylist/employee performing the service)
-        // 2. userId field (user is the client who booked the appointment)
-        // This ensures user sees all their appointments whether they're the provider or client
-        // For admin: show all bookings where stylistID matches (regardless of providerId)
-        // For non-admin: filter by providerId for security
-        
-        console.log('🔍 Fetching ALL bookings for user:', {
-          userId: userId,
-          providerId: providerId || '(none - admin mode, will fetch all bookings for this stylist)',
-          isAdmin: isAdmin,
-          currentUser: {
-            id: user.id,
-            name: user.name,
-            role: user.role,
-            stylistId: user.stylistId,
-            employeeId: user.employeeId,
-          },
-          loadedProfile: {
-            id: loadedProfile.id,
-            name: loadedProfile.name,
-          },
-          note: isAdmin ? 'Admin mode: fetching all bookings for stylistID' : 'Will fetch bookings where user is stylist OR client',
-        });
-        
-        // Use real-time subscription instead of one-time fetch
-        console.log('═══════════════════════════════════════════════════════');
-        console.log('🔴 SETTING UP REAL-TIME SUBSCRIPTION');
-        console.log('═══════════════════════════════════════════════════════');
-        
-        // Store unsubscribe function in a ref so we can clean it up
-        // IMPORTANT: stylistId is the provider/stylist where bookings are made
-        // userId in bookings is the client who booked
-        // We pass the stylistId (provider) to see bookings made at this location
-        const stylistIdForQuery = user.stylistId || userId; // Use user.stylistId (team ID) or profile.id
-        
-        console.log('🔍 Subscription Parameters:');
-        console.log('   user.id:', user.id);
-        console.log('   user.stylistId:', user.stylistId);
-        console.log('   loadedProfile.id:', userId);
-        console.log('   stylistIdForQuery (used in query):', stylistIdForQuery);
-        console.log('   providerId:', providerId || 'none (admin mode)');
-        console.log('   isAdmin:', isAdmin);
-        console.log('═══════════════════════════════════════════════════════');
-        console.log('⚠️ IMPORTANT: Checking if bookings exist with different stylistId values...');
-        console.log('   If appointments are added from user app, they should have stylistId =', stylistIdForQuery);
-        console.log('   If appointments don\'t appear, check console logs for stylistId mismatch');
-        console.log('═══════════════════════════════════════════════════════');
-        
-        // الأحداث الآن تأتي من useBookings، فلم نعد بحاجة للاشتراك اليدوي هنا
-        console.log('ℹ️ Bookings are now provided by useBookings hook; skipping direct subscribeToBookings in calendar.');
-        return;
 
-        /*
-        const unsubscribe = subscribeToBookings(
-          stylistIdForQuery,
-          async (bookings) => {
-            console.log('═══════════════════════════════════════════════════════');
-            console.log('📅 CALLBACK RECEIVED FROM REAL-TIME SUBSCRIPTION');
-            console.log('═══════════════════════════════════════════════════════');
-            console.log('📊 Bookings received:', bookings.length);
-            
-            // Log details of each booking to verify they match
-            bookings.forEach((booking, index) => {
-              console.log(`  Booking ${index + 1}:`, {
-                orderId: booking.id,
-                date: booking.start.toISOString().split('T')[0],
-                time: booking.start.toLocaleTimeString(),
-                employeeId: booking.employeeId,
-                providerId: (booking as any).providerId,
-                employeeName: (booking as any).employeeName,
-                providerName: (booking as any).providerName,
-                title: booking.title,
-                serviceType: booking.serviceType,
-                clientName: (booking as any).clientName,
-              });
-            });
-            
-            // CRITICAL DEBUG: Log employee matching info
-            console.log('🔍 DEBUG: Employee matching check:');
-            console.log('   Available employees:', employees.map(e => ({ id: e.id, name: e.name })));
-            bookings.forEach((booking, index) => {
-              const bookingProviderId = (booking as any).providerId;
-              const bookingEmployeeId = booking.employeeId;
-              const matchingEmployee = employees.find(e => 
-                e.id === bookingProviderId || e.id === bookingEmployeeId
-              );
-              console.log(`   Booking ${index + 1} (${(booking as any).clientName || booking.title}):`, {
-                bookingProviderId,
-                bookingEmployeeId,
-                matchesEmployee: matchingEmployee ? matchingEmployee.name : 'NO MATCH',
-                matchingEmployeeId: matchingEmployee?.id,
-              });
-            });
-        
-            // Extract unique employee IDs from bookings and add them to employees list if not present
-            const bookingEmployeeIds = new Set(bookings.map(b => b.employeeId).filter(Boolean));
-            
-            // Get employee names from bookings
-            const anyEvent = bookings.find(b => (b as any).__employeeNameMap) as any;
-            const bookingEmployeeNameMap = anyEvent?.__employeeNameMap as Map<string, string> | undefined;
-            
-            // Build employee name map from events directly
-            const eventEmployeeNameMap = new Map<string, string>();
-            bookings.forEach((event: any) => {
-              if (event.employeeId && event.employeeName) {
-                if (!eventEmployeeNameMap.has(event.employeeId)) {
-                  eventEmployeeNameMap.set(event.employeeId, event.employeeName);
-                }
-              }
-            });
-            
-            // CRITICAL: DO NOT add employees from bookings!
-            // Employees should ONLY come from stylist.team array (already loaded above)
-            // If an employee is in bookings but not in team, they should NOT appear in calendar
-            console.log('📋 Bookings contain employee IDs:', {
-              bookingEmployeeIds: Array.from(bookingEmployeeIds),
-              note: 'Employees are ONLY loaded from stylist.team array - NO employees will be added from bookings',
-            });
-            
-            // Keep employees as-is (only from team array) - DO NOT modify employees list
-            // Employees are already set from team array above, so we don't need to update them here
-            console.log('✅ Employees list remains unchanged (only from stylist.team array)');
-            
-            // Set events - THIS IS THE KEY LINE THAT UPDATES THE UI
-            console.log('🔄 About to update events state:', {
-              bookingsCount: bookings.length,
-              bookings: bookings.map(b => ({
-                id: b.id,
-                title: b.title,
-                serviceType: b.serviceType,
-                clientName: b.clientName,
-                start: b.start.toISOString(),
-              })),
-            });
-            // لم نعد نحدّث events هنا؛ useBookings يتولى جلب المواعيد من الاشتراك
-            
-            // Comprehensive debug: Show ALL appointments with their details
-            console.log('📋 ALL APPOINTMENTS LOADED:');
-            bookings.forEach((booking, idx) => {
-              const startDate = new Date(booking.start);
-              const localDateString = `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, '0')}-${String(startDate.getDate()).padStart(2, '0')}`;
-              console.log(`  Appointment ${idx + 1}:`, {
-                id: booking.id,
-                bookingDocumentId: (booking as any).bookingDocumentId,
-                title: booking.title,
-                clientName: (booking as any).clientName,
-                employeeId: booking.employeeId,
-                employeeName: (booking as any).employeeName || (booking as any).providerName,
-                startUTC: startDate.toISOString(),
-                startLocal: startDate.toLocaleString(),
-                localDateString: localDateString,
-                dateInSaudi: `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, '0')}-${String(startDate.getDate()).padStart(2, '0')}`,
-                time: `${startDate.getHours()}:${String(startDate.getMinutes()).padStart(2, '0')}`,
-                bookingStatus: (booking as any).bookingStatus,
-              });
-            });
-            
-            console.log('📅 EVENT DATES SUMMARY:');
-            const datesMap = bookings.reduce((acc, b) => {
-              const startDate = new Date(b.start);
-              const localDateString = `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, '0')}-${String(startDate.getDate()).padStart(2, '0')}`;
-              if (!acc[localDateString]) {
-                acc[localDateString] = [];
-              }
-              acc[localDateString].push({
-                id: b.id,
-                clientName: (b as any).clientName,
-                employeeId: b.employeeId,
-                time: `${startDate.getHours()}:${String(startDate.getMinutes()).padStart(2, '0')}`,
-              });
-              return acc;
-            }, {} as Record<string, any[]>);
-            
-            Object.keys(datesMap).sort().forEach(date => {
-              console.log(`  ${date}: ${datesMap[date].length} appointment(s)`);
-              datesMap[date].forEach(apt => {
-                console.log(`    - ${apt.clientName} at ${apt.time} (Employee: ${apt.employeeId})`);
-              });
-            });
-            
-            console.log('═══════════════════════════════════════════════════════');
-            
-            // Log client names to verify they're being fetched
-            console.log('👤 Checking client names in bookings:');
-            bookings.forEach((booking, index) => {
-              console.log(`  Booking ${index + 1}:`, {
-                clientId: booking.clientId,
-                clientName: booking.clientName || '(not set)',
-                title: booking.title,
-                serviceType: booking.serviceType,
-              });
-            });
-            
-            // Load provider services
-            const services = loadedProfile.servicesWithDuration || [];
-            setProviderServices(services);
-            setProviderProfile(loadedProfile);
-            
-            // Update newEvent end time based on default service duration
-            const defaultServiceDuration = services.find(s => s.id === 'makeup')?.durationMinutes || 60;
-            setNewEvent(prev => ({
-              ...prev,
-              end: addMinutes(prev.start, defaultServiceDuration),
-            }));
-            
-            // Load working hours templates for all employees (async, but don't block)
-            // We'll get employees from state, but since state update is async, we'll use the IDs we know
-            const allEmployeeIds = Array.from(bookingEmployeeIds);
-            if (allEmployeeIds.length > 0) {
-              Promise.all(
-                allEmployeeIds.map(empId => availabilityApi.getWorkingTemplate(empId))
-              ).then((employeeTemplates) => {
-                const hoursMap = new Map<string, WorkingTemplate>();
-                allEmployeeIds.forEach((empId, idx) => {
-                  hoursMap.set(empId, employeeTemplates[idx]);
-                });
-                setWorkingHours(hoursMap);
-              }).catch((error) => {
-                console.warn('⚠️ Failed to load some working hours templates:', error);
-              });
-            }
-          },
-          (error) => {
-            console.error('❌ Real-time subscription error:', error);
-            Alert.alert('خطأ', `فشل في الاتصال بالبيانات: ${error.message}`);
-          },
-          providerId, // providerId filter (undefined in admin mode)
-          isAdmin // Pass isAdmin flag so admin can see ALL bookings regardless of providerId
-        );
-        */
-        
-        // لم نعد نستخدم اشتراكاً مباشراً هنا، لذا نعيد دالة تنظيف فارغة
+        // Bookings come from useBookings — no direct subscribeToBookings here.
         return () => {};
       } catch (error) {
         console.error('❌ Failed to load data:', error);
@@ -2249,7 +1990,6 @@ const CalendarScreen: React.FC = () => {
     // Cleanup function to unsubscribe when component unmounts
     return () => {
       if (unsubscribeFn) {
-        console.log('🔴 Cleaning up real-time subscription...');
         unsubscribeFn();
       }
     };
@@ -2297,7 +2037,6 @@ const CalendarScreen: React.FC = () => {
   // Function to reload working hours from Firestore team schedule
   const refreshWorkingHours = useCallback(async () => {
     try {
-      console.log('🔄 Reloading working hours from team scheduleTemplate...');
       const loadedProfile = await providerApi.getProfile();
       setProviderProfile(loadedProfile);
       const hoursMap = buildWorkingHoursMapFromTeam(
@@ -2309,10 +2048,6 @@ const CalendarScreen: React.FC = () => {
       setCacheLoading(new Set());
       setSelectedDate(new Date(selectedDate));
       setDisplayDate(new Date(selectedDate));
-      console.log('✅ Working hours reloaded from team:', Array.from(hoursMap.entries()).map(([id, tpl]) => ({
-        employeeId: id,
-        hours: tpl.weekly
-      })));
     } catch (error) {
       console.error('❌ Failed to reload working hours:', error);
     }
@@ -2325,7 +2060,6 @@ const CalendarScreen: React.FC = () => {
   // Set up callback for when working hours are saved
   useEffect(() => {
     const callback = async () => {
-      console.log('📞 onWorkingHoursSaved callback called');
       await refreshWorkingHours();
     };
     (global as any).onWorkingHoursSaved = callback;
@@ -2718,13 +2452,11 @@ const CalendarScreen: React.FC = () => {
         const result = await NotificationService.getInstance().initialize();
         if (cancelled || !result) {
           if (!cancelled) {
-            console.log('Failed to initialize notifications');
           }
           notificationHealDoneRef.current = false;
           return;
         }
 
-        console.log('Notifications initialized successfully');
         if (user?.id) {
           const salonId = user.stylistId || user.id;
           await NotificationService.getInstance().persistPushTokenForUser(user.id, salonId);
@@ -2902,20 +2634,9 @@ const CalendarScreen: React.FC = () => {
   // Helper function to get max booking date
   const getMaxBookingDate = (): Date | null => {
     if (!providerProfile) {
-      console.log('⚠️ providerProfile is null - cannot check max booking date');
       return null;
     }
     
-    console.log('📋 Provider profile max booking settings:', {
-      type: providerProfile.maxBookingPeriodType,
-      months: providerProfile.maxBookingMonths,
-      customDate: providerProfile.maxBookingDate,
-      fullProfile: JSON.stringify({
-        maxBookingPeriodType: providerProfile.maxBookingPeriodType,
-        maxBookingMonths: providerProfile.maxBookingMonths,
-        maxBookingDate: providerProfile.maxBookingDate
-      }, null, 2)
-    });
     
     if (providerProfile.maxBookingPeriodType === 'months' && providerProfile.maxBookingMonths) {
       const today = new Date();
@@ -2923,29 +2644,13 @@ const CalendarScreen: React.FC = () => {
       // Set to end of day to allow booking on the last day
       maxDate.setHours(23, 59, 59, 999);
       
-      console.log('📅 Max booking date (months):', {
-        today: today.toISOString(),
-        todayString: `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`,
-        months: providerProfile.maxBookingMonths,
-        maxDate: maxDate.toISOString(),
-        maxDateString: `${maxDate.getFullYear()}-${String(maxDate.getMonth() + 1).padStart(2, '0')}-${String(maxDate.getDate()).padStart(2, '0')}`
-      });
       return maxDate;
     } else if (providerProfile.maxBookingPeriodType === 'custom' && providerProfile.maxBookingDate) {
       const customDate = new Date(providerProfile.maxBookingDate);
       customDate.setHours(23, 59, 59, 999);
-      console.log('📅 Max booking date (custom):', {
-        customDate: customDate.toISOString(),
-        customDateString: `${customDate.getFullYear()}-${String(customDate.getMonth() + 1).padStart(2, '0')}-${String(customDate.getDate()).padStart(2, '0')}`
-      });
       return customDate;
     }
     
-    console.log('⚠️ No max booking period set - returning null', {
-      hasType: !!providerProfile.maxBookingPeriodType,
-      hasMonths: !!providerProfile.maxBookingMonths,
-      hasCustomDate: !!providerProfile.maxBookingDate
-    });
     return null;
   };
 
@@ -2962,7 +2667,6 @@ const CalendarScreen: React.FC = () => {
 
     // First check if providerProfile is loaded
     if (!providerProfile) {
-      console.log('⚠️ providerProfile is null - BLOCKING booking until profile is loaded');
       return { allowed: false, reason: 'جاري تحميل بيانات الحساب...' };
     }
     
@@ -2970,29 +2674,15 @@ const CalendarScreen: React.FC = () => {
     const dateOnly = new Date(date.getFullYear(), date.getMonth(), date.getDate());
     dateOnly.setHours(0, 0, 0, 0); // Reset to midnight for accurate comparison
     
-    console.log('🔍 STRICT Checking if date is bookable:', {
-      date: dateOnly.toISOString(),
-      dateString: `${dateOnly.getFullYear()}-${String(dateOnly.getMonth() + 1).padStart(2, '0')}-${String(dateOnly.getDate()).padStart(2, '0')}`,
-      maxBookingDate: maxBookingDate?.toISOString(),
-      maxDateString: maxBookingDate ? `${maxBookingDate.getFullYear()}-${String(maxBookingDate.getMonth() + 1).padStart(2, '0')}-${String(maxBookingDate.getDate()).padStart(2, '0')}` : null,
-      hasMaxDate: !!maxBookingDate,
-      providerProfile: {
-        type: providerProfile.maxBookingPeriodType,
-        months: providerProfile.maxBookingMonths,
-        customDate: providerProfile.maxBookingDate
-      }
-    });
     
     // STRICT: If max booking period is configured, it MUST be enforced
     // Only allow booking if maxBookingDate is null AND no period type is set
     if (providerProfile.maxBookingPeriodType && !maxBookingDate) {
-      console.log('❌ STRICT: Max booking period type is set but maxBookingDate is null - BLOCKING');
       return { allowed: false, reason: 'خطأ في إعدادات فترة الحجز. يرجى التحقق من الإعدادات.' };
     }
     
     // If no max booking period is set (both type and date are null/undefined), allow all dates
     if (!maxBookingDate && !providerProfile.maxBookingPeriodType) {
-      console.log('✅ No max booking period configured - allowing all dates (but checking working hours)');
       // Still check if working hours are defined
       const dateKey = toLocalISODate(date);
       const employeeCache = availabilityCache.get(employeeId);
@@ -3031,24 +2721,11 @@ const CalendarScreen: React.FC = () => {
     const dateTime = dateOnly.getTime();
     const maxDateTime = maxDateOnly.getTime();
     
-    console.log('📊 Date comparison:', {
-      dateOnly: dateOnly.toISOString(),
-      dateString: `${dateOnly.getFullYear()}-${String(dateOnly.getMonth() + 1).padStart(2, '0')}-${String(dateOnly.getDate()).padStart(2, '0')}`,
-      dateTime: dateTime,
-      maxDateOnly: maxDateOnly.toISOString(),
-      maxDateString: `${maxDateOnly.getFullYear()}-${String(maxDateOnly.getMonth() + 1).padStart(2, '0')}-${String(maxDateOnly.getDate()).padStart(2, '0')}`,
-      maxDateTime: maxDateTime,
-      isAfter: dateTime > maxDateTime,
-      isEqual: dateTime === maxDateTime,
-      difference: dateTime - maxDateTime,
-      differenceDays: Math.floor((dateTime - maxDateTime) / (1000 * 60 * 60 * 24))
-    });
     
     if (dateTime > maxDateTime) {
-      console.log('❌ Date is after max booking date - BLOCKED');
       return { 
         allowed: false, 
-        reason: `لا يمكن الحجز بعد ${format(maxBookingDate, 'EEEE، d MMMM yyyy', { locale: ar })}. يرجى تحديد ساعات العمل للتواريخ البعيدة أولاً.` 
+        reason: `لا يمكن الحجز بعد ${formatGregorianDateLong(maxBookingDate)}. يرجى تحديد ساعات العمل للتواريخ البعيدة أولاً.` 
       };
     }
     
@@ -3056,14 +2733,12 @@ const CalendarScreen: React.FC = () => {
     const today = new Date();
     const todayOnly = new Date(today.getFullYear(), today.getMonth(), today.getDate());
     if (dateOnly < todayOnly) {
-      console.log('❌ Date is in the past - BLOCKED');
       return {
         allowed: false,
         reason: 'لا يمكن الحجز في تواريخ سابقة'
       };
     }
     
-    console.log('✅ Date is within allowed range');
     
     // Check if working hours are defined for this date
     const dateKey = toLocalISODate(date);
@@ -3078,19 +2753,14 @@ const CalendarScreen: React.FC = () => {
         const dayKey = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][dayIndex] as keyof typeof template.weekly;
         const templateRanges = template.weekly[dayKey] || [];
         if (templateRanges.length === 0) {
-          console.log('❌ isDateBookable: No working hours in template for this day');
           return { allowed: false, reason: 'لم يتم تحديد ساعات العمل لهذا التاريخ' };
         }
-        console.log('✅ isDateBookable: Found working hours in template');
       } else {
-        console.log('❌ isDateBookable: No template found for employee');
         return { allowed: false, reason: 'لم يتم تحديد ساعات العمل لهذا التاريخ' };
       }
     } else {
-      console.log('✅ isDateBookable: Found working hours in cache');
     }
     
-    console.log('✅ isDateBookable: Date is bookable and has working hours');
     return { allowed: true };
   };
 
@@ -3100,7 +2770,6 @@ const CalendarScreen: React.FC = () => {
     // First check if date is within max booking period and has working hours
     const dateCheck = isDateBookable(start, employeeId);
     if (!dateCheck.allowed) {
-      console.log('❌ isTimeAvailable: Date is not bookable:', dateCheck.reason);
       // Check if reason is about max booking period
       if (dateCheck.reason?.includes('لا يمكن الحجز بعد') || dateCheck.reason?.includes('خارج فترة')) {
         return { available: false, reason: 'هذا الحجز خارج فترة الإتاحة للحجوزات' };
@@ -3134,37 +2803,12 @@ const CalendarScreen: React.FC = () => {
       const dayKey = template ? (['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][dayIndex] as keyof typeof template.weekly) : 'sun';
       const templateRanges = template?.weekly?.[dayKey] || [];
       
-      console.log('❌ isTimeAvailable: Time is not within working hours:', {
-        start: start.toISOString(),
-        startString,
-        startMins,
-        end: end.toISOString(),
-        endString,
-        endMins,
-        startInHours,
-        endInHours,
-        employeeId,
-        dateKey,
-        cachedRanges: ranges,
-        templateRanges: templateRanges,
-        hasTemplate: !!template
-      });
       return { available: false, reason: 'هذا الوقت خارج ساعات العمل' };
     }
     
     // Then check for overlapping events (with buffer time)
     const bufferTimeMinutes = providerProfile?.bufferTimeMinutes || 0;
     
-    console.log('🔍 isTimeAvailable: Checking buffer time:', {
-      bufferTimeMinutes,
-      hasProviderProfile: !!providerProfile,
-      providerProfileBufferTime: providerProfile?.bufferTimeMinutes,
-      start: start.toISOString(),
-      end: end.toISOString(),
-      employeeId,
-      clientId,
-      eventsCount: events.length,
-    });
     
     const hasOverlap = events.some((event) => {
       if (event.employeeId !== employeeId) return false; // Only check same employee
@@ -3182,15 +2826,6 @@ const CalendarScreen: React.FC = () => {
         isSameClient = clientName === event.clientName;
       }
       
-      console.log('🔍 Checking if same client:', {
-        newClientId: clientId,
-        newClientName: clientName,
-        eventClientId: event.clientId,
-        eventClientName: event.clientName,
-        isSameClient,
-        eventId: event.id,
-        eventTitle: event.title,
-      });
       
       // Add buffer time to event end time to create a "blocked period"
       // BUT: If it's the same client, don't add buffer time (allow immediate consecutive appointments)
@@ -3225,45 +2860,14 @@ const CalendarScreen: React.FC = () => {
       const newEndsBeforeBuffer = endTime <= eventStartWithBufferTime;
       
       if (newStartsAfterBuffer || newEndsBeforeBuffer) {
-        console.log('✅ No overlap - enough gap exists:', {
-          newStartsAfterBuffer,
-          newEndsBeforeBuffer,
-          startTime,
-          endTime,
-          eventStartWithBufferTime,
-          eventStartTime: event.start.getTime(),
-          eventEndWithBufferTime,
-          eventEndTime: event.end.getTime(),
-          bufferTimeMinutes,
-          isSameClient,
-          eventClientId: event.clientId,
-          newClientId: clientId,
-        });
         return false; // No overlap - enough gap exists
       }
       
       // Overlap found (new appointment conflicts with event or its buffer period)
-      console.log('⚠️ Overlap detected:', {
-        eventStart: event.start.toISOString(),
-        eventEnd: event.end.toISOString(),
-        eventEndWithBuffer: eventEndWithBuffer.toISOString(),
-        newStart: start.toISOString(),
-        newEnd: end.toISOString(),
-        bufferTimeMinutes,
-        isSameClient,
-        eventClientId: event.clientId,
-        newClientId: clientId,
-      });
       return true; // Overlap found (including buffer time)
     });
     
     if (hasOverlap) {
-      console.log('❌ isTimeAvailable: Time overlaps with existing event (including buffer time):', {
-        bufferTimeMinutes,
-        start: start.toISOString(),
-        end: end.toISOString(),
-        clientId,
-      });
       return { 
         available: false, 
         reason: bufferTimeMinutes > 0 
@@ -3272,7 +2876,6 @@ const CalendarScreen: React.FC = () => {
       };
     }
     
-    console.log('✅ isTimeAvailable: Time is available');
     return { available: true };
   };
 
@@ -3429,6 +3032,7 @@ const CalendarScreen: React.FC = () => {
       openPersonalEventModal(date, employeeId);
       return;
     }
+    if (!assertNewClientBookingAllowed()) return;
     // Check if date is within max booking period and has working hours
     if (employeeId) {
       const dateCheck = isDateBookable(date, employeeId);
@@ -3482,6 +3086,7 @@ const CalendarScreen: React.FC = () => {
       openPersonalEventModal(baseDay, resolvePersonalEventEmployeeId());
       return;
     }
+    if (!assertNewClientBookingAllowed()) return;
     // Create appointment on the CURRENT visible day/page (not tomorrow).
     const baseDay = new Date(selectedDate);
     baseDay.setHours(10, 0, 0, 0);
@@ -3520,6 +3125,10 @@ const CalendarScreen: React.FC = () => {
 
     if (personalEventCalendarActive) {
       openPersonalEventModal(selectedEmptyCell.date, selectedEmptyCell.employeeId);
+      return;
+    }
+    if (!assertNewClientBookingAllowed()) {
+      setPopVisible(false);
       return;
     }
     
@@ -3578,6 +3187,7 @@ const CalendarScreen: React.FC = () => {
 
   // Handle event creation
   const handleAddEvent = async () => {
+    if (!assertNewClientBookingAllowed()) return;
     if (!newEvent.type) {
       Alert.alert('خطأ', 'يرجى اختيار الخدمة أولاً.');
       return;
@@ -3644,7 +3254,7 @@ const CalendarScreen: React.FC = () => {
       title: serviceName, // Service name only
       start: newEvent.start,
       end: newEvent.end,
-      color: 'rgba(152, 132, 180, 0.3)',
+      color: 'rgba(142, 142, 147, 0.28)',
       notes: newEvent.notes,
       type: newEvent.type,
       serviceName: serviceName, // Store service name for display
@@ -3657,13 +3267,10 @@ const CalendarScreen: React.FC = () => {
 
     // Schedule notification for the appointment
     try {
-      console.log('🔔 Scheduling notification for new appointment...');
       const notificationId = await NotificationService.getInstance().scheduleOneHourBefore(newEventWithId, 'bell');
       if (notificationId) {
         newEventWithId.notificationId = notificationId;
-        console.log(`✅ Notification scheduled successfully for appointment: ${notificationId}`);
       } else {
-        console.log('⚠️ Failed to schedule notification');
       }
     } catch (error) {
       console.error('❌ Failed to schedule notification:', error);
@@ -3683,13 +3290,6 @@ const CalendarScreen: React.FC = () => {
     const teamMemberId = String(newEvent.employeeId || '').trim();
 
     try {
-      console.log('💾 Saving booking to Firestore:', {
-        stylistAccountId,
-        teamMemberId,
-        serviceName,
-        date: newEvent.start.toISOString().split('T')[0],
-        time: newEvent.start.toLocaleTimeString(),
-      });
 
       await createBookingInFirestore(
         newEventWithId,
@@ -3698,21 +3298,12 @@ const CalendarScreen: React.FC = () => {
         providerProfile.name
       );
 
-      console.log('✅ Booking saved to Firestore successfully');
     } catch (error) {
       console.error('❌ Failed to save booking to Firestore:', error);
       Alert.alert('خطأ', `فشل حفظ الحجز: ${error instanceof Error ? error.message : 'خطأ غير معروف'}`);
       return;
     }
 
-    console.log('Event added successfully:', {
-      eventId: newEventWithId.id,
-      title: newEventWithId.title,
-      start: newEventWithId.start.toLocaleString(),
-      end: newEventWithId.end.toLocaleString(),
-      employeeId: newEventWithId.employeeId,
-      totalEvents: events.length + 1,
-    });
 
     setModalVisible(false);
     Alert.alert('نجح', 'تم إضافة الموعد!');
@@ -3728,12 +3319,10 @@ const CalendarScreen: React.FC = () => {
   // Helper function to format date
   const formatEventDate = (date: Date) => {
     if (calendarType === 'gregorian') {
-      return `${date.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${date.getDate()} ${getWesternMonthName(date)}`;
-    } else {
-      const hijriDate = gregorianToHijri(date);
-      const dayName = date.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
-      return `${dayName} ${hijriDate.day} ${getHijriMonthName(date)}`;
+      return formatGregorianDateLong(date);
     }
+    const hijriDate = gregorianToHijri(date);
+    return `${getArabicWeekdayName(date)} ${toWesternDigits(hijriDate.day)} ${getHijriMonthName(date)} ${toWesternDigits(hijriDate.year)}`;
   };
 
   const handlePressEvent = (event: CalendarEvent) => {
@@ -3863,59 +3452,6 @@ const CalendarScreen: React.FC = () => {
     // Show event details
     handlePressEvent(event);
   };
-
-  // Test notification function
-  const handleTestNotification = async () => {
-    try {
-      // Send an immediate test notification with sound
-      const notificationId = await NotificationService.getInstance().sendImmediateNotification(
-        'اختبار الإشعار 🔊',
-        'هذا إشعار تجريبي مع صوت للتأكد من عمل النظام',
-        { type: 'test_notification' },
-        'chime' // Use a distinctive sound for test notifications
-      );
-      
-      if (notificationId) {
-        Alert.alert('نجح', 'تم إرسال الإشعار التجريبي مع صوت بنجاح!');
-      } else {
-        Alert.alert('خطأ', 'فشل في إرسال الإشعار التجريبي.');
-      }
-    } catch (error) {
-      console.error('Test notification error:', error);
-      Alert.alert('خطأ', 'حدث خطأ أثناء إرسال إشعار الاختبار');
-    }
-  };
-
-  // Debug function to list scheduled notifications
-  const handleListNotifications = async () => {
-    try {
-      const notifications = await NotificationService.getInstance().getScheduledNotifications();
-      if (notifications.length === 0) {
-        Alert.alert('الإشعارات المجدولة', 'لا توجد إشعارات مجدولة حالياً');
-      } else {
-        const notificationList = notifications.map((notif, index) => 
-          `${index + 1}. ${notif.content.title}\n   ${notif.content.body}`
-        ).join('\n\n');
-        Alert.alert('الإشعارات المجدولة', `${notifications.length} إشعارات:\n\n${notificationList}`);
-      }
-    } catch (error) {
-      console.error('Error listing notifications:', error);
-      Alert.alert('خطأ', 'فشل في الحصول على قائمة الإشعارات');
-    }
-  };
-
-  // Debug function to clear all notifications and reschedule
-  const handleClearAndRescheduleNotifications = async () => {
-    try {
-      await NotificationService.getInstance().clearAllAndReschedule(events);
-      Alert.alert('نجح', 'تم مسح جميع الإشعارات وإعادة جدولتها');
-    } catch (error) {
-      console.error('Error clearing and rescheduling notifications:', error);
-      Alert.alert('خطأ', 'فشل في مسح وإعادة جدولة الإشعارات');
-    }
-  };
-
-
 
   // Helper to generate 1-hour interval time options
   const getTimeOptions = () => {
@@ -4113,38 +3649,30 @@ const CalendarScreen: React.FC = () => {
 
   // Day navigation functions
   const goToPreviousDay = () => {
-    console.log('goToPreviousDay called');
     const newDate = new Date(selectedDate);
     newDate.setDate(newDate.getDate() - 1);
-    console.log('Setting selectedDate to:', newDate.toDateString());
     setSelectedDate(newDate);
     setDisplayDate(newDate);
   };
 
   const goToNextDay = () => {
-    console.log('goToNextDay called');
     const newDate = new Date(selectedDate);
     newDate.setDate(newDate.getDate() + 1);
-    console.log('Setting selectedDate to:', newDate.toDateString());
     setSelectedDate(newDate);
     setDisplayDate(newDate);
   };
 
   // Week navigation functions
   const goToPreviousWeek = () => {
-    console.log('goToPreviousWeek called');
     const newDate = new Date(selectedDate);
     newDate.setDate(newDate.getDate() - 7);
-    console.log('Setting selectedDate to:', newDate.toDateString());
     setSelectedDate(newDate);
     setDisplayDate(newDate);
   };
 
   const goToNextWeek = () => {
-    console.log('goToNextWeek called');
     const newDate = new Date(selectedDate);
     newDate.setDate(newDate.getDate() + 7);
-    console.log('Setting selectedDate to:', newDate.toDateString());
     setSelectedDate(newDate);
     setDisplayDate(newDate);
   };
@@ -4211,14 +3739,6 @@ const CalendarScreen: React.FC = () => {
     const newDate = new Date(date.getTime());
     newDate.setHours(hour, minutes, 0, 0);
     
-    console.log('setTimeOnDate debug:', {
-      originalDate: date.toLocaleString(),
-      timeString: time,
-      parsedHour: hour,
-      parsedMinutes: minutes,
-      period: period,
-      newDate: newDate.toLocaleString()
-    });
     
     return newDate;
   };
@@ -4411,15 +3931,18 @@ const CalendarScreen: React.FC = () => {
   // Show loading screen while fonts are loading
   if (!fontsLoaded) {
     return (
+      <TapTouchCapture>
       <SafeAreaView style={styles.container}>
         <View style={styles.loadingContainer}>
           <Text style={styles.loadingText}>جاري التحميل...</Text>
         </View>
       </SafeAreaView>
+      </TapTouchCapture>
     );
   }
 
   return (
+    <TapTouchCapture>
     <SafeAreaView
       style={styles.container}
       edges={hoursMode === 'hours' ? ['left', 'right', 'top'] : ['left', 'right']}
@@ -4433,7 +3956,7 @@ const CalendarScreen: React.FC = () => {
           <>
           <AppHeader />
           {selectedClient && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, backgroundColor: 'rgba(152, 132, 180, 0.1)', borderBottomWidth: 1, borderBottomColor: 'rgba(152, 132, 180, 0.2)' }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, backgroundColor: 'rgba(0, 0, 0, 0.05)', borderBottomWidth: 1, borderBottomColor: 'rgba(0, 0, 0, 0.08)' }}>
               <Ionicons name="person-outline" size={18} color="#9884b4" />
               <Text style={{ marginLeft: 8, color: '#9884b4', fontFamily: 'NotoNaskhArabic_600SemiBold' }}>العميلة: {selectedClient.name}</Text>
               <View style={{ flex: 1 }} />
@@ -4660,13 +4183,10 @@ const CalendarScreen: React.FC = () => {
                 >
                   <Text style={styles.dateText}>
                     {calendarType === 'gregorian'
-                      ? `${selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${selectedDate.getDate()} ${getWesternMonthName(selectedDate)}`
+                      ? formatGregorianDateLong(selectedDate)
                       : (() => {
                           const hijriDate = gregorianToHijri(selectedDate);
-                          const dayName = selectedDate.toLocaleDateString('ar-SA-u-nu-latn', {
-                            weekday: 'long',
-                          });
-                          return `${dayName} ${hijriDate.day} ${getHijriMonthName(selectedDate)}`;
+                          return `${getArabicWeekdayName(selectedDate)} ${toWesternDigits(hijriDate.day)} ${getHijriMonthName(selectedDate)} ${toWesternDigits(hijriDate.year)}`;
                         })()}
                   </Text>
                 </TouchableOpacity>
@@ -4744,16 +4264,6 @@ const CalendarScreen: React.FC = () => {
                 return eventDateString === selectedDateString;
               });
               
-              console.log('📋 Appointments List View:', {
-                selectedDate: selectedDateString,
-                totalEvents: events.length,
-                filteredEvents: filteredEvents.length,
-                events: filteredEvents.map(e => ({
-                  id: e.id,
-                  clientName: (e as any).clientName,
-                  start: new Date(e.start).toLocaleString(),
-                })),
-              });
               
               // Sort by start time (earliest first)
               return filteredEvents.sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
@@ -4767,44 +4277,28 @@ const CalendarScreen: React.FC = () => {
               // This matches the IDs in employees array (from stylist.team)
               const providerId = (item as any).providerId;
               
-              console.log('🔍 Finding employee name for appointment:', {
-                appointmentId: item.id,
-                employeeId: item.employeeId, // This is stylistId (salon ID)
-                providerId: providerId, // This is the team member ID - USE THIS!
-                eventEmployeeName: (item as any).employeeName,
-                availableEmployees: employees.map(e => ({ id: e.id, name: e.name })),
-              });
               
               // Method 1: Use providerId to find employee in team array (employees)
               // CRITICAL: providerId matches team member IDs, so search using providerId first!
               if (!employeeName && providerId) {
-                console.log('🔍 Method 1: Searching in employees array using providerId:', providerId);
                 const employee = employees.find(emp => emp.id === providerId);
                 if (employee?.name) {
                   employeeName = employee.name;
-                  console.log('✅ Method 1: Found employee name using providerId:', employeeName);
                 } else {
-                  console.log('❌ Method 1: providerId not found in employees array');
-                  console.log('   Searching for:', providerId);
-                  console.log('   Available IDs:', employees.map(e => e.id));
                 }
               }
               
               // Method 2: Use employeeName directly from event (from providerName in booking)
               if (!employeeName && (item as any).employeeName) {
                 employeeName = (item as any).employeeName;
-                console.log('✅ Method 2: Found employeeName from event (providerName):', employeeName);
               }
               
               // Method 3: Find employee in employees array by employeeId (stylistId - less reliable)
               if (!employeeName && item.employeeId) {
-                console.log('🔍 Method 3: Searching in employees array for employeeId (stylistId):', item.employeeId);
                 const employee = employees.find(emp => emp.id === item.employeeId);
                 if (employee?.name) {
                   employeeName = employee.name;
-                  console.log('✅ Method 3: Found employee name using employeeId:', employeeName);
                 } else {
-                  console.log('❌ Method 3: employeeId (stylistId) not found in employees array');
                 }
               }
               
@@ -4812,45 +4306,25 @@ const CalendarScreen: React.FC = () => {
               // CRITICAL: employeeNameMap uses stylistId (from booking) as key, not team ID
               // So we should search using item.employeeId (which is stylistId from booking)
               if (!employeeName && item.employeeId) {
-                console.log('🔍 Method 3: Searching in employeeNameMap for employeeId (stylistId):', item.employeeId);
                 const eventsArray = events;
                 const anyEvent = eventsArray.find((e: any) => e.__employeeNameMap) as any;
                 const employeeNameMap = anyEvent?.__employeeNameMap as Map<string, string> | undefined;
                 if (employeeNameMap) {
-                  console.log('📋 employeeNameMap contents:', Array.from(employeeNameMap.entries()));
-                  console.log('🔍 Searching for key:', item.employeeId);
-                  console.log('🔍 Map has key?', employeeNameMap.has(item.employeeId));
                   
                   if (employeeNameMap.has(item.employeeId)) {
                     employeeName = employeeNameMap.get(item.employeeId);
-                    console.log('✅ Method 3: Found employee name from map:', employeeName);
                   } else {
-                    console.log('❌ Method 3: employeeId not found in map.');
-                    console.log('   Searching for:', item.employeeId);
-                    console.log('   Map keys:', Array.from(employeeNameMap.keys()));
-                    console.log('   Key comparison:', Array.from(employeeNameMap.keys()).map(k => ({
-                      key: k,
-                      matches: k === item.employeeId,
-                      keyType: typeof k,
-                      keyLength: k?.length,
-                      searchType: typeof item.employeeId,
-                      searchLength: item.employeeId?.length,
-                    })));
                   }
                 } else {
-                  console.log('❌ Method 3: employeeNameMap not found in events');
                 }
               }
               
               // Method 4: Try to find by providerId if it exists
               if (!employeeName && (item as any).providerId) {
-                console.log('🔍 Method 4: Searching by providerId:', (item as any).providerId);
                 const employee = employees.find(emp => emp.id === (item as any).providerId);
                 if (employee?.name) {
                   employeeName = employee.name;
-                  console.log('✅ Method 4: Found employee name by providerId:', employeeName);
                 } else {
-                  console.log('❌ Method 4: No match found for providerId');
                 }
               }
               
@@ -4873,15 +4347,11 @@ const CalendarScreen: React.FC = () => {
                 // For now, use first employee name as temporary fallback (better than showing ID)
                 if (employees.length > 0) {
                   employeeName = employees[0].name;
-                  console.log('⚠️ Using first available employee name as temporary fallback:', employeeName);
-                  console.log('⚠️ NOTE: This booking is missing providerName in Firestore!');
-                  console.log('⚠️ Please update the booking document to include providerName field.');
                 } else {
                   employeeName = 'خبيرة غير معروفة';
                 }
               }
               
-              console.log('✅ Final employeeName:', employeeName);
               
               // Check if user can delete (for status update permission)
               const eventEmpId = String(item.employeeId || '');
@@ -5615,6 +5085,7 @@ const CalendarScreen: React.FC = () => {
       
       {/* Color Picker Modal */}
     </SafeAreaView>
+    </TapTouchCapture>
   );
 };
 
@@ -5924,7 +5395,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   modeToggleSegmentActive: {
-    backgroundColor: 'rgba(152, 132, 180, 0.15)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
     borderRadius: 16,
   },
   modeToggleSegmentPressed: {
@@ -6292,7 +5763,7 @@ const styles = StyleSheet.create({
   },
   input: {
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.3)',
+    borderColor: 'rgba(142, 142, 147, 0.28)',
     borderRadius: 12,
     padding: 14,
     marginBottom: 12,
@@ -6351,7 +5822,7 @@ const styles = StyleSheet.create({
   },
   timeInput: {
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.5)',
+    borderColor: '#e5e5ea',
     borderRadius: 10,
     padding: 14,
     fontSize: 16,
@@ -6387,14 +5858,14 @@ const styles = StyleSheet.create({
   serviceTypeOptionBtn: {
     flex: 1,
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.3)',
+    borderColor: 'rgba(142, 142, 147, 0.28)',
     borderRadius: 10,
     paddingVertical: 10,
     alignItems: 'center',
     backgroundColor: '#fff',
   },
   serviceTypeOptionBtnActive: {
-    backgroundColor: 'rgba(152, 132, 180, 0.14)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
     borderColor: '#9884b4',
   },
   serviceTypeOptionText: {
@@ -6433,7 +5904,7 @@ const styles = StyleSheet.create({
     shadowRadius: 12,
     elevation: 8,
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.2)',
+    borderColor: 'rgba(0, 0, 0, 0.08)',
   },
   dropdownMenuConnected: {
     marginTop: 0,
@@ -6441,7 +5912,7 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 0,
     borderTopWidth: 0,
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.2)',
+    borderColor: 'rgba(0, 0, 0, 0.08)',
   },
   dropdownItem: {
     paddingVertical: 12,
@@ -6453,7 +5924,7 @@ const styles = StyleSheet.create({
     marginVertical: 2,
   },
   dropdownItemSelected: {
-    backgroundColor: 'rgba(152, 132, 180, 0.15)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
   },
   dropdownItemText: {
     fontSize: 15,
@@ -7136,9 +6607,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,
-    backgroundColor: 'rgba(152, 132, 180, 0.1)',
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.3)',
+    borderColor: 'rgba(142, 142, 147, 0.28)',
     minWidth: 60,
   },
   appointmentActionButtonText: {
@@ -7250,7 +6721,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   statusModalItemActive: {
-    backgroundColor: 'rgba(152, 132, 180, 0.1)',
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
     borderWidth: 2,
     borderColor: '#9884b4',
   },

@@ -282,7 +282,7 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
   },
   statusBadgePaid: {
     backgroundColor: "#e8f4ff",
@@ -333,7 +333,7 @@ export const styles = StyleSheet.create({
     borderColor: "#ffcc80",
   },
   pricingRollupBadgeNeutral: {
-    backgroundColor: "rgba(152, 132, 180, 0.12)",
+    backgroundColor: "rgba(0, 0, 0, 0.06)",
     borderWidth: 1,
     borderColor: "#f5f5f5",
   },
@@ -424,7 +424,7 @@ export const styles = StyleSheet.create({
     marginBottom: 12,
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#e5e5ea",
   },
   saleItem: {
     flexDirection: "row",
@@ -458,7 +458,7 @@ export const styles = StyleSheet.create({
   legacyOrderBanner: {
     marginBottom: 10,
     padding: 10,
-    backgroundColor: "rgba(152, 132, 180, 0.12)",
+    backgroundColor: "rgba(0, 0, 0, 0.06)",
     borderRadius: 10,
     borderWidth: 1,
     borderColor: "#f5f5f5",
@@ -658,7 +658,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#e5e5ea",
   },
   saleFooterLeft: {
     flexDirection: "row",
@@ -714,7 +714,7 @@ export const styles = StyleSheet.create({
     padding: 16,
     marginBottom: 12,
     borderWidth: 1,
-    borderColor: "#f0eff7",
+    borderColor: "#e5e5ea",
     shadowColor: "#000",
     shadowOpacity: 0.05,
     shadowOffset: { width: 0, height: 2 },
@@ -758,7 +758,7 @@ export const styles = StyleSheet.create({
     marginBottom: 12,
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#e5e5ea",
   },
   logCardItem: {
     marginBottom: 8,
@@ -798,7 +798,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#e5e5ea",
   },
   modalOverlay: {
     flex: 1,
@@ -818,7 +818,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     padding: 16,
     borderBottomWidth: 1,
-    borderBottomColor: "#f0eff7",
+    borderBottomColor: "#e5e5ea",
   },
   modalTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
@@ -837,7 +837,7 @@ export const styles = StyleSheet.create({
     gap: 12,
     padding: 16,
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#e5e5ea",
   },
   formSection: {
     marginBottom: 20,
@@ -854,7 +854,7 @@ export const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     padding: 14,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#f5f5f5",
@@ -866,7 +866,7 @@ export const styles = StyleSheet.create({
     textAlign: "right",
   },
   pickerContainer: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#f5f5f5",
@@ -904,7 +904,7 @@ export const styles = StyleSheet.create({
     fontFamily: "NotoNaskhArabic_600SemiBold",
   },
   servicePickerContainer: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#f5f5f5",
@@ -930,7 +930,7 @@ export const styles = StyleSheet.create({
     textAlign: "right",
   },
   input: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     padding: 12,
     borderWidth: 1,
@@ -961,7 +961,7 @@ export const styles = StyleSheet.create({
   itemsList: {
     marginTop: 12,
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#f5f5f5",
@@ -972,7 +972,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: "rgba(152, 132, 180, 0.5)",
+    borderBottomColor: "#e5e5ea",
   },
   itemRowLeft: {
     flex: 1,
@@ -1042,7 +1042,7 @@ export const styles = StyleSheet.create({
     marginBottom: 12,
   },
   searchInput: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     padding: 12,
     borderWidth: 1,
@@ -1054,7 +1054,7 @@ export const styles = StyleSheet.create({
   dateRangeContainer: {
     marginBottom: 16,
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#f5f5f5",
@@ -1117,8 +1117,8 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     padding: 16,
     borderBottomWidth: 1,
-    borderBottomColor: "#f0eff7",
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    borderBottomColor: "#e5e5ea",
+    backgroundColor: "#e5e5ea",
   },
   datePickerHeaderLeft: {
     flexDirection: "row",
@@ -1160,7 +1160,7 @@ export const styles = StyleSheet.create({
     backgroundColor: ACCENT,
     alignItems: "center",
     borderTopWidth: 1,
-    borderTopColor: "#f0eff7",
+    borderTopColor: "#e5e5ea",
   },
   datePickerConfirmText: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
@@ -1181,7 +1181,7 @@ export const styles = StyleSheet.create({
   },
   hijriDateDisplay: {
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     marginBottom: 12,
     minWidth: 200,
@@ -1197,7 +1197,7 @@ export const styles = StyleSheet.create({
     paddingVertical: 14,
     paddingHorizontal: 12,
     borderBottomWidth: 1,
-    borderBottomColor: "#f0eff7",
+    borderBottomColor: "#e5e5ea",
     backgroundColor: "#fff",
   },
   clientOptionName: {
@@ -1214,7 +1214,7 @@ export const styles = StyleSheet.create({
     textAlign: "right",
   },
   selectedOption: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderWidth: 1,
     borderColor: "#f5f5f5",
   },
@@ -1224,7 +1224,7 @@ export const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 8,
     padding: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     borderWidth: 1,
     borderColor: "#f5f5f5",

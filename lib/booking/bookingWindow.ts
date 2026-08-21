@@ -3,8 +3,8 @@
  * Customer app should enforce these; provider manual bookings may bypass min notice.
  */
 
-import { addMonths, addDays, startOfDay, format } from 'date-fns';
-import { ar } from 'date-fns/locale';
+import { addMonths, addDays, startOfDay } from 'date-fns';
+import { formatGregorianDateLong } from '../utils';
 import type { ProviderProfile } from '../provider/types';
 
 export type BookingWindowProfile = Pick<
@@ -144,7 +144,7 @@ export function getMinNoticeBlockReason(
 
   const earliest = getEarliestBookableTime(profile);
   if (earliest) {
-    return `لا يمكن الحجز قبل ${format(earliest, 'EEEE، d MMMM yyyy', { locale: ar })}`;
+    return `لا يمكن الحجز قبل ${formatGregorianDateLong(earliest)}`;
   }
 
   if (v === 1) return 'يجب الحجز قبل الموعد بيوم واحد على الأقل';

@@ -5,9 +5,8 @@ import { styles, CALENDAR_LTR_ROW } from '../calendar-styles';
 import { getStatusBackgroundColor, getTravelGhostBarExtras } from '../../../lib/calendar/bookingStatusColors';
 import { formatScheduleGridEventLabel } from '../../../lib/calendar/personalEvent';
 import { CalendarCurrentTimeLine } from '../CalendarCurrentTimeLine';
-import { addMinutes, isBefore, isAfter, isEqual, format, startOfDay, addHours } from 'date-fns';
-import { ar } from 'date-fns/locale';
 import { DesignSystem } from '../../../utils/designSystem';
+import { toWesternDigits } from '../../../lib/utils';
 import type { CalendarEvent, Employee } from '../../../types/calendar';
 import Popover from '../../Popover';
 import WorkingHoursView from '../../WorkingHoursView';
@@ -185,8 +184,8 @@ export const CustomMonthView: React.FC<{
         </TouchableOpacity>
         <Text style={styles.monthTitle}>
           {calendarType === 'gregorian' 
-            ? `${getGregorianMonthName(currentMonth)} ${currentMonth.getFullYear()}`
-            : `${hijriMonthNames[hijriCurrentMonth.month - 1]} ${hijriCurrentMonth.year}`
+            ? `${getGregorianMonthName(currentMonth)} ${toWesternDigits(currentMonth.getFullYear())}`
+            : `${hijriMonthNames[hijriCurrentMonth.month - 1]} ${toWesternDigits(hijriCurrentMonth.year)}`
           }
         </Text>
         <TouchableOpacity onPress={onNextMonth} style={styles.dateNavButton}>
@@ -259,7 +258,7 @@ export const CustomMonthView: React.FC<{
                        isTodayDate && styles.monthDayNumberToday,
                        isSelectedDate && !isTodayDate && styles.monthDayNumberSelected,
                      ]}>
-                       {displayDay}
+                       {toWesternDigits(displayDay)}
                      </Text>
                      
                      {/* Events for this day */}

@@ -6,7 +6,6 @@ import { AccountActivationModal } from './AccountActivationModal';
 
 type StylistGateData = {
   accountStatus?: string;
-  isLive?: boolean;
   ownerName?: string;
   name?: string;
   businessType?: string;
@@ -14,10 +13,9 @@ type StylistGateData = {
 };
 
 /**
- * Watches the current provider's stylist document and overlays the
- * account-activation modal whenever:
- *   - `accountStatus === "waiting_documents"`, OR
- *   - `isLive === false` (explicit; legacy docs without `isLive` are ignored).
+ * Documents-waiting overlay only (`accountStatus === "waiting_documents"`).
+ * Not live (`isLive === false`) must not lock the app — she needs to set up
+ * before first publish. Subscription lock stays in SubscriptionAccessGate.
  *
  * Renders nothing for employees, customers, or providers without a stylistId.
  */
@@ -44,7 +42,6 @@ export function ActivationGate() {
         const d = snap.data() as Partial<StylistGateData>;
         setStylist({
           accountStatus: d.accountStatus,
-          isLive: d.isLive,
           ownerName: d.ownerName,
           name: d.name,
           businessType: d.businessType,
@@ -66,9 +63,7 @@ export function ActivationGate() {
 
   const shouldShow = useMemo(() => {
     if (!isProvider || !stylist) return false;
-    if (stylist.accountStatus === 'waiting_documents') return true;
-    if (stylist.isLive === false) return true;
-    return false;
+    return stylist.accountStatus === 'waiting_documents';
   }, [isProvider, stylist]);
 
   if (!shouldShow || !stylistId) {

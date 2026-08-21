@@ -4,16 +4,20 @@ import { Ionicons } from '@expo/vector-icons';
 import LocationPicker from '../../../components/LocationPicker';
 import { AccountPageShell } from '../../../components/profile/AccountPageShell';
 import { accountPageStyles as styles, ACCENT } from '../../../components/profile/account-page-styles';
-import { NumberStepper } from '../../../components/ui';
+import { NumberStepper, SarSymbol } from '../../../components/ui';
 import { ARTIST_STUDIO_LOCATION_PROFILE_LABEL } from '../../../lib/calendar/serviceLocation';
 import {
   DEFAULT_HOME_SERVICE_MIN_CLIENTS,
   MAX_HOME_SERVICE_MIN_CLIENTS,
   normalizeHomeServiceMinClients,
 } from '../../../lib/booking/homeServiceMinClients';
+import {
+  DEFAULT_TRAVEL_MIN_CLIENTS,
+  MAX_TRAVEL_MIN_CLIENTS,
+  normalizeTravelMinClients,
+} from '../../../lib/booking/travelMinClients';
 import { normalizeArabicDigits as normArDigits } from '../../../lib/arabicDigits';
 import { useProviderProfileSection } from '../../../hooks/useProviderProfileSection';
-import { SAR_SYMBOL } from '../../../lib/currency/sar';
 
 const normalizeArabicDigits = normArDigits;
 
@@ -24,6 +28,7 @@ export default function ProfileLocationPage() {
   const [serviceTypeOpen, setServiceTypeOpen] = useState(false);
   const [deliveryFee, setDeliveryFee] = useState('');
   const [homeServiceMinClients, setHomeServiceMinClients] = useState(DEFAULT_HOME_SERVICE_MIN_CLIENTS);
+  const [travelMinClients, setTravelMinClients] = useState(DEFAULT_TRAVEL_MIN_CLIENTS);
   const [address, setAddress] = useState('');
   const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
   const [locationPickerVisible, setLocationPickerVisible] = useState(false);
@@ -34,6 +39,9 @@ export default function ProfileLocationPage() {
     setDeliveryFee(profile.deliveryFee?.toString() || '');
     setHomeServiceMinClients(
       normalizeHomeServiceMinClients(profile.homeServiceMinClients, DEFAULT_HOME_SERVICE_MIN_CLIENTS)
+    );
+    setTravelMinClients(
+      normalizeTravelMinClients(profile.travelMinClients, DEFAULT_TRAVEL_MIN_CLIENTS)
     );
     setAddress(profile.address || '');
     setCoords(profile.coords || null);
@@ -52,6 +60,10 @@ export default function ProfileLocationPage() {
       homeServiceMinClients:
         serviceType === 'home' || serviceType === 'both'
           ? normalizeHomeServiceMinClients(homeServiceMinClients)
+          : null,
+      travelMinClients:
+        serviceType === 'home' || serviceType === 'both'
+          ? normalizeTravelMinClients(travelMinClients)
           : null,
       address: address.trim() || null,
       coords: coords || null,
@@ -135,7 +147,10 @@ export default function ProfileLocationPage() {
                   style={styles.input}
                   textAlign="right"
                 />
-                <Text style={styles.hint}>{SAR_SYMBOL} لكل كيلومتر</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, justifyContent: 'flex-end' }}>
+                  <SarSymbol textStyle={styles.hint} />
+                  <Text style={styles.hint}>لكل كيلومتر</Text>
+                </View>
               </View>
 
               <View style={styles.field}>
@@ -148,6 +163,19 @@ export default function ProfileLocationPage() {
                   onChange={setHomeServiceMinClients}
                   min={DEFAULT_HOME_SERVICE_MIN_CLIENTS}
                   max={MAX_HOME_SERVICE_MIN_CLIENTS}
+                />
+              </View>
+
+              <View style={styles.field}>
+                <Text style={styles.label}>الحد الأدنى لعدد العميلات (حجز سفر)</Text>
+                <Text style={styles.hint}>
+                  لا يُقبل طلب السفر إلا إذا بلغ عدد العميلات في نفس الطلب هذا العدد أو أكثر.
+                </Text>
+                <NumberStepper
+                  value={travelMinClients}
+                  onChange={setTravelMinClients}
+                  min={DEFAULT_TRAVEL_MIN_CLIENTS}
+                  max={MAX_TRAVEL_MIN_CLIENTS}
                 />
               </View>
             </>

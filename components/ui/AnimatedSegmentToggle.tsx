@@ -14,7 +14,7 @@ import * as Haptics from 'expo-haptics';
 
 const TOGGLE_PADDING = 3;
 const TOGGLE_GAP = 2;
-const ACTIVE_BG = 'rgba(152, 132, 180, 0.15)';
+const ACTIVE_BG = 'rgba(0, 0, 0, 0.06)';
 
 export type SegmentOption<T extends string> = {
   value: T;

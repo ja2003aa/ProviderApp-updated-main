@@ -31,7 +31,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 const DS = DesignSystem.colors;
 const ACCENT = DS.primary;
 const CARD_BORDER = '#eceaf3';
-const SUBTLE_FILL = 'rgba(152, 132, 180, 0.08)';
+const SUBTLE_FILL = 'rgba(0, 0, 0, 0.04)';
 
 type DayKey = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
 const DAYS: DayKey[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];

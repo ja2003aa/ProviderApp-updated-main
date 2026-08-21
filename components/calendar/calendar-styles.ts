@@ -604,7 +604,7 @@ export const styles = StyleSheet.create({
   },
   input: {
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.3)',
+    borderColor: 'rgba(142, 142, 147, 0.28)',
     borderRadius: 12,
     padding: 14,
     marginBottom: 12,
@@ -663,7 +663,7 @@ export const styles = StyleSheet.create({
   },
   timeInput: {
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.5)',
+    borderColor: '#e5e5ea',
     borderRadius: 10,
     padding: 14,
     fontSize: 16,
@@ -699,14 +699,14 @@ export const styles = StyleSheet.create({
   serviceTypeOptionBtn: {
     flex: 1,
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.3)',
+    borderColor: 'rgba(142, 142, 147, 0.28)',
     borderRadius: 10,
     paddingVertical: 10,
     alignItems: 'center',
     backgroundColor: '#fff',
   },
   serviceTypeOptionBtnActive: {
-    backgroundColor: 'rgba(152, 132, 180, 0.14)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
     borderColor: '#9884b4',
   },
   serviceTypeOptionText: {
@@ -745,7 +745,7 @@ export const styles = StyleSheet.create({
     shadowRadius: 12,
     elevation: 8,
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.2)',
+    borderColor: 'rgba(0, 0, 0, 0.08)',
   },
   dropdownMenuConnected: {
     marginTop: 0,
@@ -753,7 +753,7 @@ export const styles = StyleSheet.create({
     borderTopRightRadius: 0,
     borderTopWidth: 0,
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.2)',
+    borderColor: 'rgba(0, 0, 0, 0.08)',
   },
   dropdownItem: {
     paddingVertical: 12,
@@ -765,7 +765,7 @@ export const styles = StyleSheet.create({
     marginVertical: 2,
   },
   dropdownItemSelected: {
-    backgroundColor: 'rgba(152, 132, 180, 0.15)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
   },
   dropdownItemText: {
     fontSize: 15,
@@ -1395,9 +1395,9 @@ export const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,
-    backgroundColor: 'rgba(152, 132, 180, 0.1)',
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
     borderWidth: 1,
-    borderColor: 'rgba(152, 132, 180, 0.3)',
+    borderColor: 'rgba(142, 142, 147, 0.28)',
     minWidth: 60,
   },
   appointmentActionButtonText: {
@@ -1509,7 +1509,7 @@ export const styles = StyleSheet.create({
     gap: 12,
   },
   statusModalItemActive: {
-    backgroundColor: 'rgba(152, 132, 180, 0.1)',
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
     borderWidth: 2,
     borderColor: '#9884b4',
   },

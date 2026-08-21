@@ -12,9 +12,8 @@ import {
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Ionicons } from '@expo/vector-icons';
-import { format } from 'date-fns';
-import { ar } from 'date-fns/locale';
 import { toLocalISODate } from '../../lib/time';
+import { formatGregorianDate, formatGregorianDateLong } from '../../lib/utils';
 import { providerFirebaseApi as providerApi } from '../../lib/provider/firebase-provider-api';
 import type { ProviderProfile } from '../../lib/provider/types';
 import { DesignSystem } from '../../utils/designSystem';
@@ -70,7 +69,7 @@ export function MaxBookingPeriodSettings({ onBack, onSaved }: Props) {
       return `${maxBookingMonths} ${maxBookingMonths === 1 ? 'شهر' : 'أشهر'} من اليوم`;
     }
     if (maxBookingDate) {
-      return `حتى ${format(maxBookingDate, 'd MMMM yyyy', { locale: ar })}`;
+      return `حتى ${formatGregorianDate(maxBookingDate)}`;
     }
     return 'تاريخ مخصص — اختاري التاريخ';
   };
@@ -176,7 +175,7 @@ export function MaxBookingPeriodSettings({ onBack, onSaved }: Props) {
             <Ionicons name="calendar-outline" size={20} color={DS.textSecondary} />
             <Text style={styles.fieldBtnText}>
               {maxBookingDate
-                ? format(maxBookingDate, 'EEEE، d MMMM yyyy', { locale: ar })
+                ? formatGregorianDateLong(maxBookingDate)
                 : 'اختاري التاريخ'}
             </Text>
           </TouchableOpacity>

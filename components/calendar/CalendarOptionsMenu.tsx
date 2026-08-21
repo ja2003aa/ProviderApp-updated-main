@@ -275,7 +275,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   menuRowActive: {
-    backgroundColor: 'rgba(152, 132, 180, 0.1)',
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
   },
   menuRowLabel: {
     flex: 1,
@@ -297,7 +297,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   submenuRowSelected: {
-    backgroundColor: 'rgba(152, 132, 180, 0.1)',
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
   },
   submenuCheckSlot: {
     width: 20,

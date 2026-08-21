@@ -98,7 +98,6 @@ export function usePermissions() {
     canEditOthersAppointments: isAdmin,
     canManageServices: isAdmin,
     canManageTeam: isAdmin,
-    canViewAnalytics: isAdmin,
     canAccessAccountManagement: isAdmin,
     canUsePersonalEventCalendar,
   };

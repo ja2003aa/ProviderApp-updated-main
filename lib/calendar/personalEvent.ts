@@ -1,10 +1,13 @@
-import { format } from 'date-fns';
-import { ar } from 'date-fns/locale';
+import { formatGregorianDateLong } from '../utils';
 import type { CalendarEvent } from '../../types/calendar';
 import { scheduleEventBarShell } from './scheduleEventBar';
 
-export const PERSONAL_EVENT_SOURCE = 'personal_event';
-export const PERSONAL_EVENT_SERVICE_ID = 'personal_event';
+import {
+  PERSONAL_EVENT_SERVICE_ID,
+  PERSONAL_EVENT_SOURCE,
+} from './personalEventConstants';
+
+export { PERSONAL_EVENT_SERVICE_ID, PERSONAL_EVENT_SOURCE };
 
 export type PersonalEventColorOption = {
   id: string;
@@ -120,10 +123,12 @@ export function formatScheduleGridEventLabel(event: CalendarEvent): string {
       : event.bookingStatus === 'pending_travel_deposit'
         ? 'عربون · '
         : '';
-  if (event.clientName && event.title) {
-    return `${travelPrefix}${event.clientName} - ${event.title}${peopleSuffix}`;
+  const serviceLabel = (event.serviceName || event.title || '').trim();
+  const clientName = (event.clientName || '').trim();
+  if (clientName && serviceLabel && serviceLabel !== clientName) {
+    return `${travelPrefix}${clientName} - ${serviceLabel}${peopleSuffix}`;
   }
-  return `${travelPrefix}${event.clientName || event.title || 'موعد'}${peopleSuffix}`;
+  return `${travelPrefix}${clientName || serviceLabel || 'موعد'}${peopleSuffix}`;
 }
 
 export function isCalendarBlockingStatus(status?: string | null): boolean {
@@ -202,7 +207,7 @@ function formatArabicTime(d: Date): string {
 }
 
 export function formatPersonalEventDate(d: Date): string {
-  return format(d, 'EEEE، d MMMM yyyy', { locale: ar });
+  return formatGregorianDateLong(d);
 }
 
 export function formatPersonalEventTimeRange(start: Date, end: Date): string {

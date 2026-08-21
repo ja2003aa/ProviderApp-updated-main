@@ -1,6 +1,14 @@
 import React from 'react';
-import { View, Text, Pressable, StyleSheet, SafeAreaView, ActivityIndicator } from 'react-native';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  SafeAreaView,
+  ActivityIndicator,
+} from 'react-native';
 import { useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import {
   useFonts,
@@ -10,6 +18,7 @@ import {
 } from '@expo-google-fonts/noto-naskh-arabic';
 import { DesignSystem } from '../utils/designSystem';
 import { useAuth } from '../context/AuthContext';
+import { Logo } from '../components/ui/Logo';
 
 const ACCENT = DesignSystem.colors.primary;
 
@@ -26,6 +35,7 @@ export default function WelcomeScreen() {
   if (!fontsLoaded) {
     return (
       <SafeAreaView style={styles.container}>
+        <StatusBar style="dark" />
         <View style={styles.centered}>
           <ActivityIndicator size="large" color={ACCENT} />
         </View>
@@ -35,91 +45,75 @@ export default function WelcomeScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
+      <StatusBar style="dark" />
       <View style={styles.inner}>
         <View style={styles.header}>
-          <Ionicons name="storefront-outline" size={72} color={ACCENT} />
+          <Logo size={96} finish="flat" />
           <Text style={styles.title}>مرحباً بكِ</Text>
-          <Text style={styles.subtitle}>تطبيق مزوّدي الخدمة والإدارة</Text>
+          <Text style={styles.subtitle}>زينة لخبيرات التجميل</Text>
         </View>
 
         {isSignedIn ? (
           <>
             <Text style={styles.signedInHint}>
-              أنتِ مسجّلة الدخول بالفعل. يمكنكِ المتابعة إلى لوحة التحكم، أو تسجيل الخروج لتجربة شاشة الترحيب
-              وتسجيل الدخول برقم الجوال.
+              أنتِ مسجّلة الدخول بالفعل. يمكنكِ المتابعة إلى لوحة التحكم، أو تسجيل الخروج لتجربة
+              شاشة الترحيب وتسجيل الدخول برقم الجوال.
             </Text>
-            <Pressable
-              style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
+            <TouchableOpacity
+              style={styles.primaryBtn}
               onPress={() => router.replace('/home')}
+              activeOpacity={0.85}
             >
               <Ionicons name="home-outline" size={22} color="#fff" />
               <Text style={styles.primaryBtnText}>متابعة إلى التطبيق</Text>
-            </Pressable>
-            <Pressable
-              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.btnPressed]}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.secondaryBtn}
               onPress={() => signOut()}
+              activeOpacity={0.85}
             >
               <Ionicons name="log-out-outline" size={22} color={ACCENT} />
               <Text style={styles.secondaryBtnText}>تسجيل الخروج</Text>
-            </Pressable>
+            </TouchableOpacity>
           </>
         ) : (
-          <>
-            <Pressable
-              style={({ pressed }) => [styles.primaryBtn, pressed && styles.btnPressed]}
-              onPress={() => router.push('/provider-sign-in')}
-            >
-              <Ionicons name="log-in-outline" size={22} color="#fff" />
-              <Text style={styles.primaryBtnText}>تسجيل الدخول</Text>
-            </Pressable>
-
-            <Pressable
-              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.btnPressed]}
-              onPress={() => router.push('/provider-register')}
-            >
-              <Ionicons name="add-circle-outline" size={22} color={ACCENT} />
-              <Text style={styles.secondaryBtnText}>تسجيل نشاط تجاري جديد</Text>
-            </Pressable>
-          </>
+          <TouchableOpacity
+            style={styles.primaryBtn}
+            onPress={() => router.push('/provider-sign-in')}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="log-in-outline" size={22} color="#fff" />
+            <Text style={styles.primaryBtnText}>تسجيل الدخول</Text>
+          </TouchableOpacity>
         )}
-
-        <Pressable
-          style={({ pressed }) => [styles.devLink, pressed && styles.btnPressed]}
-          onPress={() => router.push('/login')}
-          hitSlop={16}
-          accessibilityRole="button"
-          accessibilityLabel="دخول المطوّر"
-        >
-          <Text style={styles.devLinkText}>دخول المطوّر (بريد وكلمة مرور)</Text>
-        </Pressable>
       </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#ffffff' },
-  inner: { flex: 1, paddingHorizontal: 28, justifyContent: 'center', zIndex: 1 },
+  container: { flex: 1, backgroundColor: '#fff' },
+  inner: { flex: 1, paddingHorizontal: 28, justifyContent: 'center' },
   centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: { alignItems: 'center', marginBottom: 40 },
   title: {
     fontFamily: 'NotoNaskhArabic_700Bold',
     fontSize: 26,
-    color: '#333333',
-    marginTop: 16,
+    color: '#241b49',
+    marginTop: 20,
     textAlign: 'center',
   },
   subtitle: {
-    fontFamily: 'NotoNaskhArabic_400Regular',
-    fontSize: 15,
+    fontFamily: 'NotoNaskhArabic_600SemiBold',
+    fontSize: 18,
     color: '#666',
-    marginTop: 8,
+    marginTop: 10,
     textAlign: 'center',
   },
   signedInHint: {
     fontFamily: 'NotoNaskhArabic_400Regular',
     fontSize: 14,
-    color: '#555',
+    color: '#666',
     textAlign: 'center',
     lineHeight: 22,
     marginBottom: 20,
@@ -129,7 +123,7 @@ const styles = StyleSheet.create({
     backgroundColor: ACCENT,
     borderRadius: 14,
     paddingVertical: 16,
-    flexDirection: 'row',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
@@ -145,7 +139,7 @@ const styles = StyleSheet.create({
     borderColor: ACCENT,
     borderRadius: 14,
     paddingVertical: 16,
-    flexDirection: 'row',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
@@ -155,20 +149,5 @@ const styles = StyleSheet.create({
     color: ACCENT,
     fontFamily: 'NotoNaskhArabic_600SemiBold',
     fontSize: 17,
-  },
-  btnPressed: { opacity: 0.75 },
-  devLink: {
-    alignSelf: 'center',
-    paddingVertical: 14,
-    paddingHorizontal: 20,
-    minHeight: 44,
-    justifyContent: 'center',
-  },
-  devLinkText: {
-    fontFamily: 'NotoNaskhArabic_400Regular',
-    fontSize: 13,
-    color: '#9884b4',
-    textDecorationLine: 'underline',
-    textAlign: 'center',
   },
 });

@@ -267,7 +267,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.72)',
     borderRadius: DS.borderRadius.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(152,132,180,0.12)',
+    borderColor: 'rgba(0, 0, 0, 0.06)',
     padding: 12,
     gap: 8,
     width: '100%',

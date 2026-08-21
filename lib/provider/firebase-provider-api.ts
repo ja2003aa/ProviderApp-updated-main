@@ -4,33 +4,11 @@
  */
 
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import { auth } from '../firebase';
 import { stylistFirebaseService } from '../stylist/firebase-service';
 import type { ProviderProfile } from './types';
 import { calculateCompletion } from './completion';
-
-// Admin auth UID - will be replaced with actual auth when login is implemented
-const ADMIN_AUTH_UID = 'bhpMweuj3KQlVIyX8J97TLzZvkn1';
-
-  /**
-   * Get current user UID (from Firebase Auth)
-   */
-/** Salon Firestore doc id (employees use users.stylistId; owners often use auth uid). */
-async function getStylistDocumentIdForAuthUser(authUid: string): Promise<string> {
-  try {
-    const userSnap = await getDoc(doc(db, 'users', authUid));
-    if (userSnap.exists()) {
-      const stylistId = userSnap.data()?.stylistId;
-      if (typeof stylistId === 'string' && stylistId.trim().length > 0) {
-        return stylistId.trim();
-      }
-    }
-  } catch (e) {
-    console.warn('Could not resolve stylistId from users doc:', e);
-  }
-  return authUid;
-}
+import { resolveSalonProviderIdForAuthUser } from './resolveSalonProviderId';
 
 async function getCurrentUserId(): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -71,8 +49,7 @@ export const providerFirebaseApi = {
   async getProfile(): Promise<ProviderProfile> {
     try {
       const authUid = await getCurrentUserId();
-      const stylistDocId = await getStylistDocumentIdForAuthUser(authUid);
-      console.log('Loading stylist profile:', { authUid, stylistDocId });
+      const stylistDocId = await resolveSalonProviderIdForAuthUser(authUid);
 
       let profile = await stylistFirebaseService.getStylist(stylistDocId);
       if (!profile && stylistDocId !== authUid) {
@@ -85,7 +62,6 @@ export const providerFirebaseApi = {
 
       // Recalculate completion
       profile.completionPercentage = calculateCompletion(profile);
-      console.log('Profile loaded successfully:', profile.name);
       return profile;
     } catch (error) {
       console.error('Error loading profile from Firestore:', error);
@@ -99,8 +75,7 @@ export const providerFirebaseApi = {
   async updateProfile(updates: Partial<ProviderProfile>): Promise<ProviderProfile> {
     try {
       const authUid = await getCurrentUserId();
-      const stylistDocId = await getStylistDocumentIdForAuthUser(authUid);
-      console.log('Updating stylist profile:', { authUid, stylistDocId, updateKeys: Object.keys(updates) });
+      const stylistDocId = await resolveSalonProviderIdForAuthUser(authUid);
 
       const updatedProfile = await stylistFirebaseService.updateStylist(
         stylistDocId,
@@ -108,7 +83,6 @@ export const providerFirebaseApi = {
         authUid
       );
       
-      console.log('Profile updated successfully');
       return updatedProfile;
     } catch (error) {
       console.error('Error updating profile in Firestore:', error);

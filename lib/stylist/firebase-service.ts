@@ -246,6 +246,19 @@ export const stylistFirebaseService = {
       } else if (updates.serviceType !== undefined && updates.serviceType === "location") {
         stylistUpdates.homeServiceMinClients = null;
       }
+
+      if (updates.travelMinClients !== undefined) {
+        if (finalServiceType === "home" || finalServiceType === "both") {
+          stylistUpdates.travelMinClients =
+            updates.travelMinClients !== null && updates.travelMinClients !== undefined
+              ? updates.travelMinClients
+              : null;
+        } else {
+          stylistUpdates.travelMinClients = null;
+        }
+      } else if (updates.serviceType !== undefined && updates.serviceType === "location") {
+        stylistUpdates.travelMinClients = null;
+      }
       
       if (updates.bio !== undefined) {
         stylistUpdates.bio = updates.bio || null;
@@ -386,8 +399,12 @@ export const stylistFirebaseService = {
         stylistUpdates.image = updates.image || null;
       }
       if (updates.portfolioImages !== undefined) {
-        stylistUpdates.portfolioImages = updates.portfolioImages;
-        stylistUpdates.image = updates.portfolioImages[0] || null;
+        const { normalizePortfolioImages, getPortfolioImageUrl, portfolioImagesToUrlList } =
+          require('../portfolio/portfolioImage') as typeof import('../portfolio/portfolioImage');
+        const normalized = normalizePortfolioImages(updates.portfolioImages as any[]);
+        stylistUpdates.portfolioImages = normalized;
+        stylistUpdates.workPhotos = portfolioImagesToUrlList(normalized);
+        stylistUpdates.image = getPortfolioImageUrl(normalized[0]) || null;
       }
       // Legacy profileImage support - map to both logo and image
       if (updates.profileImage !== undefined) {
@@ -494,8 +511,6 @@ export const stylistFirebaseService = {
       
       const cleanedUpdates = removeUndefined(stylistUpdates);
       
-      console.log('Updating Firestore with:', JSON.stringify(cleanedUpdates, null, 2));
-      console.log('Original updates object keys:', Object.keys(stylistUpdates));
       
       // Update the document
       await updateDoc(stylistRef, cleanedUpdates);
@@ -536,7 +551,6 @@ export const stylistFirebaseService = {
     firebaseUid?: string
   ): Promise<StylistTeamMember | null> {
     try {
-      console.log('🔍 getEmployeeTeamMemberData called with:', { stylistId, teamMemberId, firebaseUid });
       const stylistRef = doc(db, STYLISTS_COLLECTION, stylistId);
       const stylistSnap = await getDoc(stylistRef);
       
@@ -546,19 +560,12 @@ export const stylistFirebaseService = {
       }
       
       const stylistData = stylistSnap.data() as StylistDocument;
-      console.log('📄 Stylist data loaded:', {
-        hasTeam: !!stylistData.team,
-        teamLength: stylistData.team?.length || 0,
-        teamIds: stylistData.team?.map(m => m.id) || [],
-        lookingFor: teamMemberId,
-      });
       
       // First, try to find by firebaseUid (most reliable)
       // firebaseUid might be in inviteCredentials.firebaseUid or directly in the member object
       let teamMember: StylistTeamMember | undefined;
       
       if (firebaseUid) {
-        console.log('🔍 Trying to find by firebaseUid first:', firebaseUid);
         teamMember = stylistData.team?.find(m => {
           // Check both locations: direct firebaseUid and inviteCredentials.firebaseUid
           const directUid = (m as any).firebaseUid;
@@ -566,16 +573,13 @@ export const stylistFirebaseService = {
           return directUid === firebaseUid || credentialsUid === firebaseUid;
         });
         if (teamMember) {
-          console.log('✅ Found team member by firebaseUid:', teamMember);
         }
       }
       
       // If not found by firebaseUid, try to find by teamMemberId
       if (!teamMember) {
-        console.log('🔍 Trying to find by teamMemberId:', teamMemberId);
         teamMember = stylistData.team?.find(m => m.id === teamMemberId);
         if (teamMember) {
-          console.log('✅ Found team member by teamMemberId:', teamMember);
         }
       }
       
@@ -595,11 +599,6 @@ export const stylistFirebaseService = {
         console.warn('⚠️ This might indicate that teamMemberId in user document is outdated.');
         console.warn('⚠️ The app will continue to work, but employee data will be null.');
       } else {
-        console.log('✅ Team member found:', {
-          id: teamMember.id,
-          name: teamMember.name,
-          foundBy: firebaseUid && teamMember.firebaseUid === firebaseUid ? 'firebaseUid' : 'teamMemberId'
-        });
       }
       
       return teamMember || null;

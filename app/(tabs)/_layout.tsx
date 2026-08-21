@@ -5,6 +5,7 @@ import { Icon, Label, NativeTabs, Badge } from 'expo-router/unstable-native-tabs
 import { usePermissions } from '../../hooks/usePermissions';
 import { ActivationGate } from '../../components/onboarding/ActivationGate';
 import { useChatNotifications } from '../../context/ChatNotificationContext';
+import { TapTouchCapture } from '../../components/DemoTapOverlay';
 
 const ACTIVE_TINT =
   Platform.OS === 'ios'
@@ -22,6 +23,7 @@ export default function TabsLayout() {
   const { unreadChatsCount } = useChatNotifications();
 
   return (
+    <TapTouchCapture>
     <View style={{ flex: 1 }}>
       <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
         <NativeTabs 
@@ -65,5 +67,6 @@ export default function TabsLayout() {
       </ThemeProvider>
       <ActivationGate />
     </View>
+    </TapTouchCapture>
   );
 }

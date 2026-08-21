@@ -9,7 +9,6 @@ import {
   type PressableProps,
 } from 'react-native';
 import { bookingChatScreenStyles as styles } from '../../lib/chat/bookingChatScreenStyles';
-import { ChatGlassBar } from './ChatGlassBar';
 
 type ComposerStyle = {
   paddingHorizontal: number;
@@ -46,36 +45,25 @@ export default function BookingChatComposer({
 }: Props) {
   if (expired) {
     return (
-      <ChatGlassBar style={composerStyle} edge="bottom">
+      <View style={[styles.expiredBanner, composerStyle]}>
         <Text style={styles.closed}>{expiredText}</Text>
-      </ChatGlassBar>
+      </View>
     );
   }
 
   return (
-    <ChatGlassBar style={composerStyle} edge="bottom">
+    <View style={[styles.composer, composerStyle]}>
       <View style={styles.composerRow}>
-        <TextInput
-          style={styles.input}
-          textAlign="right"
-          value={text}
-          onChangeText={onChangeText}
-          placeholder=""
-          multiline
-          editable={!sending && !isRecording}
-          accessibilityLabel="نص الرسالة"
-        />
-
         <Pressable
           style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
           onPress={onPickImage}
-          disabled={sending || isRecording}
+          disabled={sending}
           accessibilityLabel="إرفاق صورة"
         >
-          <Ionicons name="image-outline" size={24} color="#54656F" />
+          <Ionicons name="image-outline" size={22} color="#666" />
         </Pressable>
 
-        {showMic && !text.trim() ? (
+        {showMic ? (
           <Pressable
             style={({ pressed }) => [
               styles.iconBtn,
@@ -86,28 +74,40 @@ export default function BookingChatComposer({
             accessibilityLabel="تسجيل صوتي"
             {...micPressableProps}
           >
-            <Ionicons name="mic-outline" size={24} color={isRecording ? '#c62828' : '#54656F'} />
+            <Ionicons name="mic-outline" size={22} color={isRecording ? '#c62828' : '#666'} />
           </Pressable>
-        ) : (
-          <Pressable
-            style={({ pressed }) => [
-              styles.iconBtn,
-              styles.sendBtn,
-              pressed && styles.sendBtnPressed,
-              (!text.trim() || sending) && styles.sendBtnDisabled,
-            ]}
-            onPress={onSend}
-            disabled={sending || !text.trim()}
-            accessibilityLabel="إرسال"
-          >
-            {sending ? (
-              <ActivityIndicator color="#fff" size="small" />
-            ) : (
-              <Ionicons name="send" size={18} color="#fff" style={{ transform: [{ scaleX: -1 }] }} />
-            )}
-          </Pressable>
-        )}
+        ) : null}
+
+        <TextInput
+          style={styles.input}
+          textAlign="right"
+          value={text}
+          onChangeText={onChangeText}
+          placeholder="اكتبي رسالتك..."
+          placeholderTextColor="#aaa"
+          multiline
+          editable={!sending && !isRecording}
+          accessibilityLabel="نص الرسالة"
+        />
+
+        <Pressable
+          style={({ pressed }) => [
+            styles.iconBtn,
+            styles.sendBtn,
+            pressed && styles.sendBtnPressed,
+            (!text.trim() || sending) && styles.sendBtnDisabled,
+          ]}
+          onPress={onSend}
+          disabled={sending || !text.trim()}
+          accessibilityLabel="إرسال"
+        >
+          {sending ? (
+            <ActivityIndicator color="#fff" size="small" />
+          ) : (
+            <Ionicons name="send" size={18} color="#fff" style={{ transform: [{ scaleX: -1 }] }} />
+          )}
+        </Pressable>
       </View>
-    </ChatGlassBar>
+    </View>
   );
 }

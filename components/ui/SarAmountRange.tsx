@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { formatNumber } from '../../lib/utils';
-import { SAR_SYMBOL } from '../../lib/currency/sar';
+import { SarSymbol } from './SarSymbol';
 
 type SarAmountRangeProps = {
   min: number;
@@ -22,7 +22,7 @@ export function SarAmountRange({
 }: SarAmountRangeProps) {
   return (
     <View style={[styles.row, inline && styles.rowInline, rowStyle]}>
-      <Text style={[styles.symbol, symbolStyle]}>{SAR_SYMBOL}</Text>
+      <SarSymbol textStyle={[styles.symbol, symbolStyle, style]} />
       <Text style={[styles.amount, style]}>
         {formatNumber(min)} - {formatNumber(max)}
       </Text>

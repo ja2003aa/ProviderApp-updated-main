@@ -26,7 +26,7 @@ function routeFromNotificationData(data: Record<string, unknown> | undefined) {
     return;
   }
 
-  if (type === 'chat_message') {
+  if (type === 'chat_message' || type === 'booking_chat') {
     const chatId =
       (typeof data.chatId === 'string' && data.chatId) ||
       (typeof data.bookingId === 'string' && data.bookingId) ||

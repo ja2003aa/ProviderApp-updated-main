@@ -18,7 +18,7 @@ let events: CalendarEvent[] = [
       date.setHours(12, 0, 0, 0);
       return date;
     })(),
-    color: "rgba(152, 132, 180, 0.3)",
+    color: "rgba(142, 142, 147, 0.28)",
     notes: "حفلة عروس من 5 أشخاص",
     type: "makeup",
     employeeId: "1",
@@ -37,7 +37,7 @@ let events: CalendarEvent[] = [
       date.setHours(15, 0, 0, 0);
       return date;
     })(),
-    color: "rgba(152, 132, 180, 0.3)",
+    color: "rgba(142, 142, 147, 0.28)",
     type: "hair",
     employeeId: "2",
     clientName: "فاطمة محمد",
@@ -55,7 +55,7 @@ let events: CalendarEvent[] = [
       date.setHours(19, 15, 0, 0);
       return date;
     })(),
-    color: "rgba(152, 132, 180, 0.3)",
+    color: "rgba(142, 142, 147, 0.28)",
     type: "makeup",
     employeeId: "1",
     clientName: "نورا العتيبي",
@@ -63,7 +63,7 @@ let events: CalendarEvent[] = [
 ];
 
 // Normalize all existing events to use unified color
-events = events.map(e => ({ ...e, color: "rgba(152, 132, 180, 0.3)" }));
+events = events.map(e => ({ ...e, color: "rgba(142, 142, 147, 0.28)" }));
 
 export const calendarApi = {
   async listEvents(): Promise<CalendarEvent[]> {
@@ -72,7 +72,7 @@ export const calendarApi = {
       ...e,
       start: new Date(e.start),
       end: new Date(e.end),
-      color: 'rgba(152, 132, 180, 0.3)', // Ensure all events use the unified color
+      color: 'rgba(142, 142, 147, 0.28)', // Ensure all events use the unified color
     }));
   },
 
@@ -93,7 +93,7 @@ export const calendarApi = {
         ...e,
         start: new Date(e.start),
         end: new Date(e.end),
-        color: 'rgba(152, 132, 180, 0.3)', // Ensure all events use the unified color
+        color: 'rgba(142, 142, 147, 0.28)', // Ensure all events use the unified color
       }));
   },
 
@@ -102,7 +102,7 @@ export const calendarApi = {
     const newEvent: CalendarEvent = {
       ...event,
       id: `event_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      color: 'rgba(152, 132, 180, 0.3)', // Ensure all events use the unified color
+      color: 'rgba(142, 142, 147, 0.28)', // Ensure all events use the unified color
     };
     events.push(newEvent);
     return { ...newEvent };
@@ -118,9 +118,9 @@ export const calendarApi = {
         title: updates.title || 'موعد',
         start: updates.start || new Date(),
         end: updates.end || new Date(),
-        color: 'rgba(152, 132, 180, 0.3)',
+        color: 'rgba(142, 142, 147, 0.28)',
         ...updates,
-        color: 'rgba(152, 132, 180, 0.3)', // Ensure unified color
+        color: 'rgba(142, 142, 147, 0.28)', // Ensure unified color
       } as CalendarEvent;
       events.push(newEvent);
       return { ...newEvent };
@@ -128,7 +128,7 @@ export const calendarApi = {
     events[index] = { 
       ...events[index], 
       ...updates,
-      color: 'rgba(152, 132, 180, 0.3)', // Ensure all events use the unified color
+      color: 'rgba(142, 142, 147, 0.28)', // Ensure all events use the unified color
     };
     return { ...events[index] };
   },

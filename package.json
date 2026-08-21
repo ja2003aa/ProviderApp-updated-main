@@ -6,11 +6,16 @@
     "node": ">=20.19.4"
   },
   "scripts": {
-    "start": "node --require ./scripts/node-polyfills.cjs ./node_modules/expo/bin/cli start --dev-client",
+    "prestart": "node ./scripts/free-metro-port.js 8084 && node ./scripts/sync-packager-hostname.js --localhost",
+    "start": "node --require ./scripts/node-polyfills.cjs ./node_modules/expo/bin/cli start --dev-client --lan --port 8084",
     "android": "node --require ./scripts/node-polyfills.cjs ./node_modules/expo/bin/cli run:android",
-    "ios": "node --require ./scripts/node-polyfills.cjs ./node_modules/expo/bin/cli run:ios",
+    "ios": "node ./scripts/sync-packager-hostname.js --localhost && RCT_METRO_PORT=8084 node --require ./scripts/node-polyfills.cjs ./node_modules/expo/bin/cli run:ios",
     "ios:pods": "cd ios && pod install",
-    "web": "node --require ./scripts/node-polyfills.cjs ./node_modules/expo/bin/cli start --web"
+    "web": "node --require ./scripts/node-polyfills.cjs ./node_modules/expo/bin/cli start --web",
+    "check:firestore-indexes": "node scripts/check-firestore-indexes-sync.js",
+    "check:firestore-rules": "node scripts/check-firestore-rules-sync.js",
+    "check:firestore": "npm run check:firestore-rules && npm run check:firestore-indexes",
+    "fetch:firebase-config": "node scripts/fetch-firebase-native-config.js"
   },
   "overrides": {
     "react-native-safe-area-context": "5.6.2"
@@ -43,6 +48,7 @@
     "expo-firebase-recaptcha": "^2.3.1",
     "expo-font": "~14.0.10",
     "expo-haptics": "~15.0.8",
+    "expo-image": "~3.0.11",
     "expo-image-picker": "~17.0.10",
     "expo-linear-gradient": "^15.0.8",
     "expo-linking": "~8.0.11",

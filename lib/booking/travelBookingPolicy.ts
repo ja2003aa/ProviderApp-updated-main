@@ -4,6 +4,8 @@
  * Do not write pricing / grandTotal / confirmed status from the client.
  */
 
+import { formatAppTime, formatGregorianDate } from '../utils';
+
 export const TRAVEL_SERVICE_TIER = 'travel' as const;
 
 export type TravelApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired';
@@ -90,15 +92,7 @@ export function coerceTravelDeadline(value: unknown): Date | null {
 export function formatTravelDeadlineArabic(date: Date | null | undefined): string {
   if (!date || Number.isNaN(date.getTime())) return '—';
   try {
-    const dayName = date.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
-    const dayNumber = date.getDate();
-    const monthName = date.toLocaleDateString('ar-SA-u-nu-latn', { month: 'long' });
-    let h = date.getHours();
-    const m = date.getMinutes();
-    const period = h >= 12 ? 'م' : 'ص';
-    h = h % 12 || 12;
-    const time = m === 0 ? `${h} ${period}` : `${h}:${String(m).padStart(2, '0')} ${period}`;
-    return `${dayName} ${dayNumber} ${monthName} — ${time}`;
+    return `${formatGregorianDate(date)} — ${formatAppTime(date)}`;
   } catch {
     return date.toISOString();
   }

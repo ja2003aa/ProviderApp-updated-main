@@ -19,3 +19,4 @@ export { NumberStepper } from './NumberStepper';
 export { SnapchatIcon } from './SnapchatIcon';
 export { SarAmount } from './SarAmount';
 export { SarAmountRange } from './SarAmountRange';
+export { SarSymbol } from './SarSymbol';

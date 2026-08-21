@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, Dimensions } from 'react-native';
 import { BarChart } from 'react-native-chart-kit';
-import { formatSar } from '../../lib/currency/sar';
+import { SarAmount } from './ui/SarAmount';
 
 const screenWidth = Dimensions.get('window').width;
 
@@ -31,7 +31,7 @@ const WeeklyEarningsBlock = ({
   return (
     <View style={styles.card}>
       <Text style={styles.cardTitle}>💰 Earnings this Week</Text>
-      <Text style={styles.bigNumber}>{formatSar(totalThisWeek)}</Text>
+      <SarAmount amount={totalThisWeek} style={styles.bigNumber} />
       <Text style={styles.subText}>{formattedChange}</Text>
 
       <BarChart

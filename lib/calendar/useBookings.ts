@@ -3,6 +3,8 @@ import type { CalendarEvent, BookingStatus } from "../../types/calendar";
 import { subscribeToBookings } from "./firebase";
 import { useAuth } from "../../context/AuthContext";
 import { usePermissions } from "../../hooks/usePermissions";
+import { mergeShowcaseBookings } from "../demo/showcaseSalon";
+import { collapseGroupBookings } from "./collapseGroupBookings";
 
 export type UseBookingsOptions = {
   /**
@@ -89,8 +91,10 @@ export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult
             });
           }
 
-          setSalonEvents(allEvents);
-          setEvents(result);
+          setSalonEvents(
+            collapseGroupBookings(mergeShowcaseBookings(allEvents, stylistIdForQuery))
+          );
+          setEvents(collapseGroupBookings(mergeShowcaseBookings(result, stylistIdForQuery)));
           setLoading(false);
         } catch (e: any) {
           console.error("❌ useBookings subscription handler error:", e);
@@ -100,7 +104,10 @@ export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult
       },
       (err) => {
         console.error("❌ useBookings subscription error:", err);
-        setError(err);
+        const demo = collapseGroupBookings(mergeShowcaseBookings([], stylistIdForQuery));
+        setSalonEvents(demo);
+        setEvents(demo);
+        setError(demo.length > 0 ? null : err);
         setLoading(false);
       },
       // providerId explicit لو حابين نفلتر أكثر
@@ -114,17 +121,19 @@ export function useBookings(options: UseBookingsOptions = {}): UseBookingsResult
   }, [firebaseUser, user, isEmployee, providerId, isAdmin, salonStylistId]);
 
   const todayEvents = useMemo(() => {
-    if (events.length === 0) return [];
-
+    const source =
+      events.length > 0
+        ? events
+        : collapseGroupBookings(mergeShowcaseBookings([], user?.stylistId || user?.id));
     const now = new Date();
     const todayDateOnly = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
-    return events.filter((e) => {
+    return source.filter((e) => {
       const d = new Date(e.start);
       const only = new Date(d.getFullYear(), d.getMonth(), d.getDate());
       return only.getTime() === todayDateOnly.getTime();
     }).sort((a, b) => a.start.getTime() - b.start.getTime());
-  }, [events]);
+  }, [events, user?.stylistId, user?.id]);
 
   return {
     events: filterToday ? todayEvents : events,

@@ -10,9 +10,10 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { GlassModal } from '../../components/ui';
 import { DesignSystem } from '../../utils/designSystem';
+import { formatAppTime, formatGregorianDateLong } from '../../lib/utils';
 
 const DETAILS_SURFACE_BG = 'rgba(255,255,255,0.72)';
-const DETAILS_SURFACE_BORDER = 'rgba(152,132,180,0.12)';
+const DETAILS_SURFACE_BORDER = 'rgba(0, 0, 0, 0.06)';
 import type { CalendarEvent, Employee } from '../../types/calendar';
 import { getTypeName } from '../../lib/calendar/manualBookingHelpers';
 import {
@@ -49,18 +50,11 @@ import {
 } from '../../lib/calendar/serviceLocation';
 
 function defaultFormatTime(d: Date) {
-  let h = d.getHours();
-  const m = d.getMinutes();
-  const p = h >= 12 ? 'م' : 'ص';
-  h = h % 12 || 12;
-  return `${h}:${m.toString().padStart(2, '0')} ${p}`;
+  return formatAppTime(d);
 }
 
 function defaultFormatEventDate(date: Date) {
-  const dayName = date.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
-  const dayNumber = date.getDate();
-  const monthName = date.toLocaleDateString('ar-SA-u-nu-latn', { month: 'long' });
-  return `${dayName} ${dayNumber} ${monthName}`;
+  return formatGregorianDateLong(date);
 }
 
 function defaultFormatTimeRange(start: Date, end: Date) {

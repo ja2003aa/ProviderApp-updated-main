@@ -12,6 +12,12 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { providerAppRegistrationPatch } from './provider-app-profile';
+import { buildProviderProfileWrite } from '../user/userProfileSchema';
+import {
+  getActiveProviderAuthAttemptId,
+  traceProviderAuthEvent,
+} from '../auth/provider-auth-trace';
 
 const STYLISTS = 'stylists';
 const USERS = 'users';
@@ -33,16 +39,23 @@ export function normalizeToE164(raw: string): string {
 }
 
 /**
- * After phone OTP: stylists/{uid} first, then linkedPhoneUid, then authPhoneNumber (dev fallback).
+ * After phone OTP: stylists/{uid} first, then linkedPhoneUid, then authPhoneNumber / phone.
  */
 export async function findStylistForProviderAuth(
   authUid: string,
   phoneE164?: string | null
 ): Promise<ResolvedStylist | null> {
+  const attemptId = getActiveProviderAuthAttemptId();
+  traceProviderAuthEvent('PROVIDER_MAPPING_DIRECT_LOOKUP_STARTED', { uid: authUid }, attemptId);
   const directRef = doc(db, STYLISTS, authUid);
   const directSnap = await getDoc(directRef);
   if (directSnap.exists()) {
     const d = directSnap.data();
+    traceProviderAuthEvent(
+      'PROVIDER_MAPPING_DIRECT_LOOKUP_MATCHED',
+      { uid: authUid, stylistId: authUid },
+      attemptId
+    );
     return {
       stylistId: authUid,
       accountStatus: d.accountStatus,
@@ -62,6 +75,16 @@ export async function findStylistForProviderAuth(
   if (!linkedSnap.empty) {
     const docSnap = linkedSnap.docs[0];
     const d = docSnap.data();
+    traceProviderAuthEvent(
+      'PROVIDER_MAPPING_LINKED_UID_MATCHED',
+      {
+        uid: authUid,
+        stylistId: docSnap.id,
+        matchCount: linkedSnap.size,
+        duplicateMatch: linkedSnap.size > 1,
+      },
+      attemptId
+    );
     return {
       stylistId: docSnap.id,
       accountStatus: d.accountStatus,
@@ -73,15 +96,57 @@ export async function findStylistForProviderAuth(
   }
 
   if (phoneE164) {
-    const phoneQ = query(
+    const byAuthPhone = query(
       collection(db, STYLISTS),
       where('authPhoneNumber', '==', phoneE164),
       limit(5)
     );
-    const phoneSnap = await getDocs(phoneQ);
+    const authPhoneSnap = await getDocs(byAuthPhone);
+    if (!authPhoneSnap.empty) {
+      const docSnap = authPhoneSnap.docs[0];
+      const d = docSnap.data();
+      traceProviderAuthEvent(
+        'PROVIDER_MAPPING_AUTH_PHONE_MATCHED',
+        {
+          uid: authUid,
+          phone: phoneE164,
+          stylistId: docSnap.id,
+          matchCount: authPhoneSnap.size,
+          duplicateMatch: authPhoneSnap.size > 1,
+        },
+        attemptId
+      );
+      return {
+        stylistId: docSnap.id,
+        accountStatus: d.accountStatus,
+        ownerName: d.ownerName,
+        name: d.name,
+        email: d.email,
+        phone: d.phone,
+      };
+    }
+
+    // Match pre-OTP lookup: some stylists only store `phone`.
+    const byPhone = query(
+      collection(db, STYLISTS),
+      where('phone', '==', phoneE164),
+      limit(5)
+    );
+    const phoneSnap = await getDocs(byPhone);
     if (!phoneSnap.empty) {
       const docSnap = phoneSnap.docs[0];
       const d = docSnap.data();
+      traceProviderAuthEvent(
+        'PROVIDER_MAPPING_PHONE_MATCHED',
+        {
+          uid: authUid,
+          phone: phoneE164,
+          stylistId: docSnap.id,
+          matchCount: phoneSnap.size,
+          duplicateMatch: phoneSnap.size > 1,
+        },
+        attemptId
+      );
       return {
         stylistId: docSnap.id,
         accountStatus: d.accountStatus,
@@ -93,32 +158,62 @@ export async function findStylistForProviderAuth(
     }
   }
 
+  traceProviderAuthEvent(
+    'PROVIDER_MAPPING_NO_MATCH',
+    { uid: authUid, phone: phoneE164 || null },
+    attemptId
+  );
   return null;
 }
 
 /**
- * Merge a minimal users/{authUid} doc so the rest of the provider app and rules see stylistId.
+ * Write provider identity under users/{authUid}.providerProfile only.
+ * Client identity lives in clientProfile and is never touched here.
  */
 export async function ensureProviderUserBridge(
   authUid: string,
   resolved: ResolvedStylist,
   authPhone?: string | null
 ): Promise<void> {
+  const attemptId = getActiveProviderAuthAttemptId();
   const name = resolved.ownerName || resolved.name || '';
-  const bridge: Record<string, unknown> = {
-    role: 'admin',
+  const providerPatch = {
+    role: 'admin' as const,
     stylistId: resolved.stylistId,
     phone: authPhone || resolved.phone || '',
     name,
     email: resolved.email || '',
     isActive: true,
     mustChangePassword: false,
-    updatedAt: serverTimestamp(),
+    ...providerAppRegistrationPatch(resolved.stylistId),
   };
   if (typeof resolved.accountStatus === 'string') {
-    bridge.accountStatus = resolved.accountStatus;
+    (providerPatch as Record<string, unknown>).accountStatus = resolved.accountStatus;
   }
-  await setDoc(doc(db, USERS, authUid), bridge as DocumentData, { merge: true });
+  await setDoc(
+    doc(db, USERS, authUid),
+    {
+      // Nested identity (new split)
+      ...buildProviderProfileWrite(providerPatch),
+      // Top-level mirrors — keep salon rules / legacy readers working during rollout
+      stylistId: resolved.stylistId,
+      role: 'admin',
+      phone: authPhone || resolved.phone || '',
+      name,
+      email: resolved.email || '',
+      isActive: true,
+      mustChangePassword: false,
+      ...(typeof resolved.accountStatus === 'string'
+        ? { accountStatus: resolved.accountStatus }
+        : {}),
+    } as DocumentData,
+    { merge: true }
+  );
+  traceProviderAuthEvent(
+    'PROVIDER_BRIDGE_PERSISTED',
+    { uid: authUid, stylistId: resolved.stylistId, phone: authPhone || resolved.phone || null },
+    attemptId
+  );
 }
 
 export type NewStylistRegistrationInput = {
@@ -161,8 +256,11 @@ export async function createStylistForNewRegistration(
     },
 
     billing: {
+      // Lightweight summary only — lifecycle lives in stylistSubscriptions (server).
+      // Legacy stylists without this field are treated as not_started by readers.
       status: 'not_started',
       planId: null,
+      subscriptionId: null,
       paymentMethodStatus: 'not_added',
       defaultPaymentMethodId: null,
       paidAt: null,
@@ -170,7 +268,13 @@ export async function createStylistForNewRegistration(
       currentPeriodStartAt: null,
       currentPeriodEndAt: null,
       nextBillingAt: null,
+      gracePeriodEndsAt: null,
       lastPaymentId: null,
+      billingMode: 'standard',
+      autoRenew: true,
+      cancelAtPeriodEnd: false,
+      cancelledAt: null,
+      retryCount: 0,
     },
 
     team: [
@@ -188,7 +292,7 @@ export async function createStylistForNewRegistration(
 
   await setDoc(
     doc(db, USERS, authUid),
-    {
+    buildProviderProfileWrite({
       role: 'admin',
       stylistId: authUid,
       phone: phoneE164,
@@ -197,9 +301,8 @@ export async function createStylistForNewRegistration(
       isActive: true,
       mustChangePassword: false,
       accountStatus: 'waiting_documents',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    },
+      ...providerAppRegistrationPatch(authUid),
+    }) as DocumentData,
     { merge: true }
   );
 }

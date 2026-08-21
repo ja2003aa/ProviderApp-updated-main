@@ -1,13 +1,12 @@
 import React, { useMemo, useRef } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, Platform, Dimensions } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, Platform, Dimensions, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { styles, CALENDAR_LTR_ROW, getScheduleEventBarShell, scheduleEventBarHeight, getWeekScheduleEventLayout, scheduleEventTitleText } from '../calendar-styles';
 import { formatScheduleGridEventLabel } from '../../../lib/calendar/personalEvent';
 import { getStatusBackgroundColor } from '../../../lib/calendar/bookingStatusColors';
 import { CalendarCurrentTimeLine } from '../CalendarCurrentTimeLine';
-import { addMinutes, isBefore, isAfter, isEqual, format, startOfDay, addHours } from 'date-fns';
-import { ar } from 'date-fns/locale';
 import { DesignSystem } from '../../../utils/designSystem';
+import { formatAppTime, formatGregorianDateLong, getArabicWeekdayName, toWesternDigits } from '../../../lib/utils';
 import { eventMatchesEmployeeColumn } from '../../../lib/calendar/manualBookingHelpers';
 import type { CalendarEvent, Employee } from '../../../types/calendar';
 import Popover from '../../Popover';
@@ -132,12 +131,11 @@ export const CustomDayView: React.FC<{
         </TouchableOpacity>
         <TouchableOpacity style={styles.dateDisplay} onPress={onShowDatePicker}>
           <Text style={styles.dateText}>
-            {calendarType === 'gregorian' 
-              ? `${displayDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' })} ${displayDate.getDate()} ${getWesternMonthName(displayDate)}`
+            {calendarType === 'gregorian'
+              ? formatGregorianDateLong(displayDate)
               : (() => {
                   const hijriDate = gregorianToHijri(displayDate);
-                  const dayName = displayDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
-                  return `${dayName} ${hijriDate.day} ${getHijriMonthName(displayDate)}`;
+                  return `${getArabicWeekdayName(displayDate)} ${toWesternDigits(hijriDate.day)} ${getHijriMonthName(displayDate)} ${toWesternDigits(hijriDate.year)}`;
                 })()
             }
           </Text>
@@ -312,7 +310,7 @@ export const CustomDayView: React.FC<{
               <View style={styles.timeHeaderSpacer} />
               {timeSlots.map((time, index) => (
                 <View key={index} style={styles.timeSlot}>
-                  <Text style={styles.timeText}>{formatTimeSlot(time)}</Text>
+                  <Text style={styles.timeText}>{formatAppTime(time)}</Text>
                   <View style={{ position: 'absolute', left: 0, bottom: 0, width: 12, height: StyleSheet.hairlineWidth, backgroundColor: DesignSystem.colors.calendarHairline }} />
                   <View style={{ position: 'absolute', left: 12, right: 0, bottom: 0, height: StyleSheet.hairlineWidth, backgroundColor: 'red' }} />
                 </View>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { formatNumber } from '../../lib/utils';
-import { SAR_SYMBOL } from '../../lib/currency/sar';
+import { SarSymbol } from './SarSymbol';
 
 type SarAmountProps = {
   amount: number;
@@ -45,11 +45,13 @@ export function SarAmount({
       ? formatNumber(amount, nfOptions)
       : formatNumber(amount);
 
+  const symbolTextStyle = [styles.symbol, symbolStyle, style];
+
   if (variant === 'cluster') {
     return (
       <View style={[styles.clusterRow, rowStyle]}>
         <Text style={[styles.amount, style]}>{formatted}</Text>
-        <Text style={[styles.symbol, symbolStyle]}>{SAR_SYMBOL}</Text>
+        <SarSymbol textStyle={symbolTextStyle} />
         {suffix ? <Text style={[styles.amount, style]}>{suffix}</Text> : null}
       </View>
     );
@@ -58,7 +60,7 @@ export function SarAmount({
   return (
     <View style={[styles.row, inline && styles.rowInline, rowStyle]}>
       {prefix ? <Text style={[styles.amount, style]}>{prefix}</Text> : null}
-      <Text style={[styles.symbol, symbolStyle]}>{SAR_SYMBOL}</Text>
+      <SarSymbol textStyle={symbolTextStyle} />
       <Text style={[styles.amount, style]}>{formatted}</Text>
       {suffix ? <Text style={[styles.amount, style]}>{suffix}</Text> : null}
     </View>

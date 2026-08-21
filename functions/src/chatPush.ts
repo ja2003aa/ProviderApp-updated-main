@@ -219,7 +219,7 @@ export async function sendChatPushForMessage(
 
   let tokens: string[] = [];
   let title = '';
-  let body = preview;
+  const body = preview;
 
   if (input.senderRole === 'client') {
     title = `رسالة من ${clientName}`;
@@ -239,11 +239,13 @@ export async function sendChatPushForMessage(
     return { sent: false, recipientCount: 0 };
   }
 
+  const pushType = input.senderRole === 'client' ? 'chat_message' : 'booking_chat';
+
   await sendExpoPushMessages(tokens, {
     title,
     body,
     data: {
-      type: 'chat_message',
+      type: pushType,
       chatId: chatRouteId,
       bookingId: chatRouteId,
       messageId: input.messageId,

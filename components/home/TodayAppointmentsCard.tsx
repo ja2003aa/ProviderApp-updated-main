@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import {
   View,
   Text,
+  Image,
   StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
@@ -31,6 +32,7 @@ import {
 
 const AVATAR_SIZE = 32;
 const AVATAR_GAP = 10;
+const NO_APPOINTMENT_ICON = require('../../assets/icons/noAppointment.png');
 
 const MENU_DIVIDER = '#C6C6C8';
 
@@ -319,7 +321,15 @@ export function TodayAppointmentsCard({
           </View>
         </View>
       ) : totalCount === 0 ? (
-        <Text style={styles.emptyText}>لا توجد مواعيد اليوم</Text>
+        <View style={styles.emptyWrap}>
+          <Image
+            source={NO_APPOINTMENT_ICON}
+            style={styles.emptyImage}
+            resizeMode="contain"
+            accessibilityIgnoresInvertColors
+          />
+          <Text style={styles.emptyText}>لا توجد مواعيد اليوم</Text>
+        </View>
       ) : (
         <View style={styles.list}>
           {sortedAppointments.map((apt, index) => (
@@ -357,8 +367,8 @@ const styles = StyleSheet.create({
     fontFamily: DesignSystem.typography.fontFamily.bold,
     fontSize: 17,
     color: DesignSystem.colors.textPrimary,
-    textAlign: 'left',
     flex: 1,
+    alignSelf: 'flex-start',
   },
   cardHeader: {
     flexDirection: 'row',
@@ -415,12 +425,21 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: NEUTRAL.actionText,
   },
+  emptyWrap: {
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 20,
+  },
+  emptyImage: {
+    width: 120,
+    height: 120,
+    marginBottom: 8,
+  },
   emptyText: {
     fontFamily: DesignSystem.typography.fontFamily.regular,
     fontSize: 14,
     color: NEUTRAL.textTertiary,
     textAlign: 'center',
-    paddingVertical: 24,
   },
   list: {
     marginHorizontal: -16,
@@ -461,7 +480,6 @@ const styles = StyleSheet.create({
     fontFamily: DesignSystem.typography.fontFamily.bold,
     fontSize: 15,
     color: DesignSystem.colors.textPrimary,
-    textAlign: 'left',
     marginBottom: 4,
   },
   timeRow: {
@@ -475,7 +493,6 @@ const styles = StyleSheet.create({
     fontFamily: DesignSystem.typography.fontFamily.semiBold,
     fontSize: 14,
     color: DesignSystem.colors.textPrimary,
-    textAlign: 'left',
     flexShrink: 1,
   },
   metaLine: {
@@ -488,7 +505,6 @@ const styles = StyleSheet.create({
     fontFamily: DesignSystem.typography.fontFamily.regular,
     fontSize: 12,
     color: NEUTRAL.textTertiary,
-    textAlign: 'left',
     flex: 1,
   },
   notesText: {
@@ -496,7 +512,6 @@ const styles = StyleSheet.create({
     fontFamily: DesignSystem.typography.fontFamily.regular,
     fontSize: 12,
     color: NEUTRAL.textSecondary,
-    textAlign: 'left',
     lineHeight: 18,
     fontStyle: 'italic',
   },

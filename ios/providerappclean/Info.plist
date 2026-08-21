@@ -7,7 +7,7 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>ar</string>
     <key>CFBundleDisplayName</key>
-    <string>provider-app-clean</string>
+    <string>Zaina Business</string>
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
@@ -32,7 +32,7 @@
         <key>CFBundleURLSchemes</key>
         <array>
           <string>provider-app</string>
-          <string>com.lamaibrahim.providerappclean</string>
+          <string>com.corebit.provider</string>
         </array>
       </dict>
     </array>

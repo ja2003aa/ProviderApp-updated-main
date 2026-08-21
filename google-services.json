@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "176206536841",
+    "project_id": "jana-algurashi",
+    "storage_bucket": "jana-algurashi.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:176206536841:android:700fffd2c667a1a500e658",
+        "android_client_info": {
+          "package_name": "com.anonymous.myapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAR1WkZRhbSxl6FBoYIderVa6z5M0IOX0g"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:176206536841:android:5500111584e7a46100e658",
+        "android_client_info": {
+          "package_name": "com.corebit.provider"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAR1WkZRhbSxl6FBoYIderVa6z5M0IOX0g"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

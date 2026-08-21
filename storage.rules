@@ -1,12 +1,119 @@
 rules_version = '2';
 
+// Canonical unified rules for jana-algurashi (customer app + provider app).
+// Review before deploy. Copy to both repos, then deploy once:
+//   npm run deploy:storage
+
 service firebase.storage {
   match /b/{bucket}/o {
-    // Helper function to check if user is authenticated
     function isAuthenticated() {
       return request.auth != null;
     }
-    
+
+    function bookingChatPath(chatId) {
+      return /databases/(default)/documents/bookingChats/$(chatId);
+    }
+
+    function userPath() {
+      return /databases/(default)/documents/users/$(request.auth.uid);
+    }
+
+    function bookingChatExists(chatId) {
+      return firestore.exists(bookingChatPath(chatId));
+    }
+
+    function userExists() {
+      return firestore.exists(userPath());
+    }
+
+    function bookingChatData(chatId) {
+      return firestore.get(bookingChatPath(chatId)).data;
+    }
+
+    function userData() {
+      return firestore.get(userPath()).data;
+    }
+
+    function isPlatformAdmin() {
+      return userExists() && userData().role == 'admin';
+    }
+
+    function isSalonStaffForStylist(stylistId) {
+      return stylistId is string
+        && userExists()
+        && userData().stylistId == stylistId
+        && (
+          userData().employeeRole == 'admin'
+          || userData().employeeRole == 'employee'
+          || userData().role == 'admin'
+        );
+    }
+
+    function isStylistAccountOwner(stylistId) {
+      return stylistId is string && request.auth.uid == stylistId;
+    }
+
+    // client_{stylistId}_{userId} — match uid suffix without a Firestore read (Storage ↔ Firestore limit).
+    function isClientChatOwner(chatId) {
+      return isAuthenticated()
+        && chatId.matches('client_.*_' + request.auth.uid + '$');
+    }
+
+    // Storage rules allow at most 2 unique Firestore reads per evaluation.
+    function canWriteBookingChatMedia(chatId) {
+      return isClientChatOwner(chatId)
+        || (
+          isAuthenticated()
+          && bookingChatExists(chatId)
+          && (
+            isPlatformAdmin()
+            || isSalonStaffForStylist(bookingChatData(chatId).stylistId)
+            || isStylistAccountOwner(bookingChatData(chatId).stylistId)
+          )
+        );
+    }
+
+    function canReadBookingChatMedia(chatId) {
+      return (
+        isClientChatOwner(chatId)
+        && (
+          !bookingChatExists(chatId)
+          || bookingChatData(chatId).hiddenForUser != true
+        )
+      )
+        || (
+          isAuthenticated()
+          && bookingChatExists(chatId)
+          && (
+            isPlatformAdmin()
+            || isSalonStaffForStylist(bookingChatData(chatId).stylistId)
+            || isStylistAccountOwner(bookingChatData(chatId).stylistId)
+          )
+        );
+    }
+
+    function isAllowedChatMedia(fileName) {
+      return request.resource.size != null
+        && request.resource.size < 12 * 1024 * 1024
+        && (
+          (
+            request.resource.contentType != null
+            && (
+              request.resource.contentType.matches('image/.*')
+              || request.resource.contentType.matches('audio/.*')
+            )
+          )
+          || fileName.matches('.*[.](jpg|jpeg|png|webp|m4a)$')
+        );
+    }
+
+    // Booking chat attachments: bookingChats/{chatId}/{messageId}.{ext}
+    match /bookingChats/{chatId}/{fileName} {
+      allow read: if canReadBookingChatMedia(chatId);
+      allow write: if canWriteBookingChatMedia(chatId) && isAllowedChatMedia(fileName);
+      allow delete: if false;
+    }
+
     // NEW ORGANIZED UPLOADS: Stylist logo uploads
     // Path structure: stylists/logo/{userId}/{fileName}
     // Security: userId path segment MUST match the authenticated user's UID
@@ -14,21 +121,21 @@ service firebase.storage {
     match /stylists/logo/{userId}/{fileName} {
       // Allow read to anyone (for displaying logos)
       allow read: if true;
-      
+
       // STRICT: Only allow write if:
       // 1. User is authenticated
       // 2. The userId path segment matches their auth.uid (CRITICAL SECURITY CHECK)
       // 3. File size is under 5MB
       // 4. File is an image
-      allow write: if isAuthenticated() && 
-                      request.auth.uid == userId && // ENFORCE: Path must match user's UID
-                      request.resource.size < 5 * 1024 * 1024 && // Max 5MB
+      allow write: if isAuthenticated() &&
+                      request.auth.uid == userId &&
+                      request.resource.size < 5 * 1024 * 1024 &&
                       request.resource.contentType.matches('image/.*');
-      
+
       // Allow delete only by the owner
       allow delete: if isAuthenticated() && request.auth.uid == userId;
     }
-    
+
     // NEW ORGANIZED UPLOADS: Stylist image uploads
     // Path structure: stylists/image/{userId}/{fileName}
     // Security: userId path segment MUST match the authenticated user's UID
@@ -36,21 +143,21 @@ service firebase.storage {
     match /stylists/image/{userId}/{fileName} {
       // Allow read to anyone (for displaying images)
       allow read: if true;
-      
+
       // STRICT: Only allow write if:
       // 1. User is authenticated
       // 2. The userId path segment matches their auth.uid (CRITICAL SECURITY CHECK)
       // 3. File size is under 5MB
       // 4. File is an image
-      allow write: if isAuthenticated() && 
-                      request.auth.uid == userId && // ENFORCE: Path must match user's UID
-                      request.resource.size < 5 * 1024 * 1024 && // Max 5MB
+      allow write: if isAuthenticated() &&
+                      request.auth.uid == userId &&
+                      request.resource.size < 5 * 1024 * 1024 &&
                       request.resource.contentType.matches('image/.*');
-      
+
       // Allow delete only by the owner
       allow delete: if isAuthenticated() && request.auth.uid == userId;
     }
-    
+
     // EMPLOYEE PHOTOS: Employee profile photo uploads
     // Path structure: employees/{teamMemberId}/photo/{userId}/{fileName}
     // The uploadImage function adds user.uid automatically, so the full path becomes:
@@ -60,54 +167,54 @@ service firebase.storage {
     match /employees/{teamMemberId}/photo/{userId}/{fileName} {
       // Allow read to anyone (for displaying photos)
       allow read: if true;
-      
+
       // STRICT: Only allow write if:
       // 1. User is authenticated
       // 2. The userId path segment matches their auth.uid (CRITICAL SECURITY CHECK)
       // 3. File size is under 5MB
       // 4. File is an image
-      allow write: if isAuthenticated() && 
-                      request.auth.uid == userId && // ENFORCE: Path must match user's UID
-                      request.resource.size < 5 * 1024 * 1024 && // Max 5MB
+      allow write: if isAuthenticated() &&
+                      request.auth.uid == userId &&
+                      request.resource.size < 5 * 1024 * 1024 &&
                       request.resource.contentType.matches('image/.*');
-      
+
       // Allow delete only by the owner
       allow delete: if isAuthenticated() && request.auth.uid == userId;
     }
-    
+
     // TEAM MEMBER PHOTOS: Team member photo uploads (used by admin)
     // Path structure: stylists/team/{userId}/{fileName}
     // Security: userId path segment MUST match the authenticated user's UID
     match /stylists/team/{userId}/{fileName} {
       // Allow read to anyone (for displaying photos)
       allow read: if true;
-      
+
       // STRICT: Only allow write if:
       // 1. User is authenticated
       // 2. The userId path segment matches their auth.uid (CRITICAL SECURITY CHECK)
       // 3. File size is under 5MB
       // 4. File is an image
-      allow write: if isAuthenticated() && 
-                      request.auth.uid == userId && // ENFORCE: Path must match user's UID
-                      request.resource.size < 5 * 1024 * 1024 && // Max 5MB
+      allow write: if isAuthenticated() &&
+                      request.auth.uid == userId &&
+                      request.resource.size < 5 * 1024 * 1024 &&
                       request.resource.contentType.matches('image/.*');
-      
+
       // Allow delete only by the owner
       allow delete: if isAuthenticated() && request.auth.uid == userId;
     }
-    
+
     // EXISTING FILES: Allow read access to old files at root level
     // This keeps your manually uploaded files (blue.jpeg, lama.png, etc.) accessible
     // But no new writes to root level - all new uploads must go to organized folders
     match /{fileName} {
       // Allow read to anyone (so existing files can still be accessed)
       allow read: if true;
-      
+
       // Deny writes to root level (force new uploads to use organized folders)
       allow write: if false;
       allow delete: if false;
     }
-    
+
     // Default rule - deny all other access
     match /{allPaths=**} {
       allow read: if true; // Allow read to any path (for existing files)
@@ -115,5 +222,3 @@ service firebase.storage {
     }
   }
 }
-
-

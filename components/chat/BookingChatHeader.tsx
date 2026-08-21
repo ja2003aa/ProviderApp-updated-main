@@ -3,7 +3,6 @@ import React from 'react';
 import { Text, View, type ViewStyle } from 'react-native';
 import { BackButton } from '../ui';
 import { ClientPersonAvatar } from '../clients/ClientNameWithAvatar';
-import { ChatGlassBar } from './ChatGlassBar';
 import { bookingChatScreenStyles as styles } from '../../lib/chat/bookingChatScreenStyles';
 
 /** صف ثابت: اسم يمين | صورة | زر رجوع يمين الشاشة */
@@ -31,31 +30,34 @@ export default function BookingChatHeader({
   const router = useRouter();
 
   return (
-    <ChatGlassBar style={headerStyle} edge="top">
+    <View style={[styles.header, headerStyle]}>
       <View style={[styles.headerRow, HEADER_ROW_LTR]}>
-        <View style={styles.headerTextCol}>
-          <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
-            {title}
-          </Text>
-          {subtitle ? (
-            <Text style={styles.headerSub} numberOfLines={1} ellipsizeMode="tail">
-              {subtitle}
-            </Text>
-          ) : null}
-        </View>
-        <ClientPersonAvatar
-          name={title}
-          userId={avatarSeed}
-          imageUri={avatarUrl}
-          colorIndex={avatarColorIndex}
-          size={34}
-          style={styles.headerAvatar}
-        />
         <BackButton
           onPress={onBack ?? (() => router.back())}
           style={styles.headerBackBtn}
         />
+        <View style={styles.headerIdentity}>
+          <ClientPersonAvatar
+            name={title}
+            userId={avatarSeed}
+            imageUri={avatarUrl}
+            colorIndex={avatarColorIndex}
+            size={40}
+            style={styles.headerAvatar}
+          />
+          <View style={styles.headerTextCol}>
+            <Text style={styles.headerTitle} numberOfLines={1} ellipsizeMode="tail">
+              {title}
+            </Text>
+            {subtitle ? (
+              <Text style={styles.headerSub} numberOfLines={1} ellipsizeMode="tail">
+                {subtitle}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+        <View style={styles.headerSpacer} />
       </View>
-    </ChatGlassBar>
+    </View>
   );
 }

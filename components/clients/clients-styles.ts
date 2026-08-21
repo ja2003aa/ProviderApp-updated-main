@@ -35,7 +35,7 @@ export const styles = StyleSheet.create({
     borderColor: ACCENT,
   },
   filterChipIdle: {
-    backgroundColor: "#f3f3f8",
+    backgroundColor: "#f2f2f7",
     borderColor: "#e5e5ef",
   },
   filterChipText: {
@@ -180,7 +180,7 @@ export const styles = StyleSheet.create({
     flexWrap: "wrap",
   },
   tagPill: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 12,
@@ -247,7 +247,7 @@ export const styles = StyleSheet.create({
     backgroundColor: "#fff",
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: "#f0eff7",
+    borderColor: "#e5e5ea",
     padding: 16,
     gap: 12,
   },
@@ -282,7 +282,7 @@ export const styles = StyleSheet.create({
   noteItem: {
     padding: 12,
     borderRadius: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     gap: 6,
   },
   noteAuthor: {
@@ -480,10 +480,10 @@ export const styles = StyleSheet.create({
     marginTop: 12,
     paddingVertical: 10,
     paddingHorizontal: 15,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#e5e5ea",
   },
   viewAllText: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
@@ -545,12 +545,12 @@ export const styles = StyleSheet.create({
   },
   currentTagPill: {
     alignSelf: "flex-end",
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#e5e5ea",
   },
   currentTagText: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -559,7 +559,7 @@ export const styles = StyleSheet.create({
   },
   addInput: {
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#e5e5ea",
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,

@@ -32,6 +32,7 @@ import {
 } from '../../../lib/services/firebase-service';
 import type { ServiceDocument } from '../../../lib/services/types';
 import { formatSar, formatSarRange, SAR_IN_PARENS } from '../../../lib/currency/sar';
+import { formatGregorianDate } from '../../../lib/utils';
 
 const ACCENT = DesignSystem.colors.primary;
 const CARD_ROW_LTR = { direction: 'ltr' as const };
@@ -778,7 +779,7 @@ function ServiceModal({
                       <Ionicons name="calendar-outline" size={20} color={ACCENT} />
                       <Text style={modalStyles.dateButtonText} numberOfLines={1}>
                         {discountEndDate
-                          ? discountEndDate.toLocaleDateString('ar-SA-u-nu-latn')
+                          ? formatGregorianDate(discountEndDate)
                           : 'اختاري التاريخ'}
                       </Text>
                     </TouchableOpacity>
@@ -803,7 +804,7 @@ function ServiceModal({
                       <Ionicons name="calendar-outline" size={20} color={ACCENT} />
                       <Text style={modalStyles.dateButtonText} numberOfLines={1}>
                         {discountStartDate
-                          ? discountStartDate.toLocaleDateString('ar-SA-u-nu-latn')
+                          ? formatGregorianDate(discountStartDate)
                           : 'اختاري التاريخ'}
                       </Text>
                     </TouchableOpacity>

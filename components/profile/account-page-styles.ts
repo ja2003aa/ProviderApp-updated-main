@@ -4,7 +4,7 @@ import { DesignSystem } from "../../utils/designSystem";
 export const ACCENT = DesignSystem.colors.primaryLight;
 export const LABEL_COLOR = '#666666';
 export const SOFT_BG = '#F2F2F7';
-export const CHIP_SELECTED_BG = 'rgba(152, 132, 180, 0.12)';
+export const CHIP_SELECTED_BG = 'rgba(0, 0, 0, 0.06)';
 
 export const accountPageStyles = StyleSheet.create({
   container: {

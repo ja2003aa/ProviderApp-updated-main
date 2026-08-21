@@ -87,6 +87,9 @@ function shouldNotifySalonForNewBooking(booking) {
     if (source === 'provider_manual' || source === 'provider') {
         return false;
     }
+    if (source === 'personal_event') {
+        return false;
+    }
     const orderId = typeof booking.orderId === 'string' ? booking.orderId.trim() : '';
     if (orderId)
         return true;
@@ -136,6 +139,24 @@ async function resolveClientName(db, booking) {
     const name = String(data.displayName || data.name || data.fullName || '').trim();
     return name || 'عميلة';
 }
+const GREGORIAN_MONTHS_AR = [
+    'يناير',
+    'فبراير',
+    'مارس',
+    'أبريل',
+    'مايو',
+    'يونيو',
+    'يوليو',
+    'أغسطس',
+    'سبتمبر',
+    'أكتوبر',
+    'نوفمبر',
+    'ديسمبر',
+];
+function formatGregorianDateLabel(dt) {
+    const month = GREGORIAN_MONTHS_AR[dt.month - 1] || '';
+    return `${dt.day} ${month} ${dt.year}`;
+}
 function formatAppointmentWhen(booking) {
     const dateYmd = String(booking.date || '').slice(0, 10);
     const time = String(booking.time || booking.startTime || '').trim();
@@ -143,7 +164,7 @@ function formatAppointmentWhen(booking) {
         return time || 'موعد جديد';
     }
     const dt = luxon_1.DateTime.fromISO(dateYmd, { zone: SAUDI_TZ });
-    const dateLabel = dt.isValid ? dt.setLocale('ar').toFormat('EEEE d MMMM') : dateYmd;
+    const dateLabel = dt.isValid ? formatGregorianDateLabel(dt) : dateYmd;
     return time ? `${dateLabel} • ${time}` : dateLabel;
 }
 async function sendNewBookingPush(db, bookingId, booking) {

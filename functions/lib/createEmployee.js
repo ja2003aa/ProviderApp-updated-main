@@ -93,14 +93,13 @@ exports.createEmployee = functions.https.onCall(async (data, context) => {
     let callerData = null;
     let isAdmin = false;
     if (callerUserDoc.exists) {
-        // User document exists - check role and stylist
         callerData = callerUserDoc.data();
-        // Verify caller is admin
-        if (callerData?.employeeRole !== 'admin') {
+        const providerProfile = callerData?.providerProfile || callerData;
+        if (providerProfile?.employeeRole !== 'admin') {
             throw new functions.https.HttpsError('permission-denied', 'Only admins can create employees');
         }
-        // Verify caller belongs to the same stylist
-        if (callerData?.stylistId && callerData.stylistId !== stylistId) {
+        const callerStylistId = providerProfile?.stylistId || callerData?.stylistId;
+        if (callerStylistId && callerStylistId !== stylistId) {
             throw new functions.https.HttpsError('permission-denied', 'You can only create employees for your own stylist');
         }
         isAdmin = true;
@@ -204,19 +203,28 @@ exports.createEmployee = functions.https.onCall(async (data, context) => {
         else {
             console.error(`Stylist document ${stylistId} does not exist`);
         }
-        // Step 7: Create user document in Firestore users collection
+        // Step 7: Create user document — provider identity only (nested providerProfile)
         await admin.firestore().doc(`users/${firebaseUid}`).set({
-            email: email,
-            name: teamMemberName || '',
-            phone: '', // Can be updated later
-            role: employeeRole === 'admin' ? 'admin' : 'employee',
-            employeeRole: employeeRole,
-            teamMemberId: teamMemberId,
-            stylistId: stylistId,
-            isActive: true,
-            mustChangePassword: true, // Force password change on first login
+            providerProfile: {
+                email: email,
+                name: teamMemberName || '',
+                phone: '',
+                role: employeeRole === 'admin' ? 'admin' : 'employee',
+                employeeRole: employeeRole,
+                teamMemberId: teamMemberId,
+                stylistId: stylistId,
+                isActive: true,
+                mustChangePassword: true,
+                providerApp: {
+                    registeredAt: admin.firestore.FieldValue.serverTimestamp(),
+                    stylistId: stylistId,
+                },
+                registeredAt: admin.firestore.FieldValue.serverTimestamp(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            },
             createdAt: admin.firestore.FieldValue.serverTimestamp(),
-        });
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        }, { merge: true });
         // Step 8: Log audit event for employee creation
         await admin.firestore().collection('audit_logs').add({
             action: 'employee_created',

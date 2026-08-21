@@ -4,6 +4,13 @@ import { firebaseAuthApi } from "../lib/auth/firebase-auth";
 import { NotificationService } from "../lib/services/NotificationService";
 import { clearClientAvatarCache } from "../lib/avatar/clientAvatarService";
 import type { User } from "../lib/auth/types";
+import {
+  ensureProviderAuthAttempt,
+  finishProviderAuthAttempt,
+  getActiveProviderAuthAttemptId,
+  safeAuthError,
+  traceProviderAuthEvent,
+} from "../lib/auth/provider-auth-trace";
 
 type AuthContextType = {
   user: User | null;
@@ -32,12 +39,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loadUserData = async (userId: string): Promise<User | null> => {
+    const attemptId = getActiveProviderAuthAttemptId();
     try {
+      traceProviderAuthEvent('AUTH_CONTEXT_PROFILE_LOAD_STARTED', { uid: userId }, attemptId);
       // Do not setLoading(true) here: RootLayout unmounts the whole Stack while loading,
       // which remounts provider-register / phone screens and wipes step + ConfirmationResult.
       const userData = await firebaseAuthApi.getUserData(userId);
 
       if (!userData) {
+        traceProviderAuthEvent('AUTH_CONTEXT_PROFILE_NOT_FOUND', { uid: userId }, attemptId);
         if (providerRegistrationRef.current) {
           setUserState(null);
           return null;
@@ -47,6 +57,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       setUserState(userData);
+      traceProviderAuthEvent(
+        'AUTH_CONTEXT_PROFILE_READY',
+        {
+          uid: userId,
+          stylistId: userData.stylistId || 'missing',
+          accountStatus: userData.accountStatus || 'missing',
+        },
+        attemptId
+      );
       if (userData?.id) {
         const salonId = userData.stylistId || userData.id;
         NotificationService.getInstance()
@@ -55,6 +74,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       return userData;
     } catch (error: any) {
+      traceProviderAuthEvent(
+        'AUTH_CONTEXT_PROFILE_LOAD_FAILED',
+        { uid: userId, ...safeAuthError(error) },
+        attemptId
+      );
       console.error("Error loading user data:", error);
       console.error("Error details:", {
         message: error.message,
@@ -102,11 +126,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     // If Firebase Auth never fires (network / persistence), don't block the UI forever.
     const authTimeout = setTimeout(() => {
+      traceProviderAuthEvent(
+        'FIREBASE_AUTH_RESTORE_TIMEOUT',
+        { timeoutMs: 12000 },
+        getActiveProviderAuthAttemptId()
+      );
       console.warn("⚠️ Auth: onAuthStateChanged did not settle in time — unblocking UI");
       finishInitialLoad();
     }, 12000);
 
     const unsubscribe = firebaseAuthApi.onAuthStateChanged(async (authUser) => {
+      const attemptId = authUser
+        ? ensureProviderAuthAttempt('session_restore')
+        : getActiveProviderAuthAttemptId();
+      traceProviderAuthEvent(
+        authUser ? 'FIREBASE_AUTH_STATE_AUTHENTICATED' : 'FIREBASE_AUTH_STATE_SIGNED_OUT',
+        authUser ? { uid: authUser.uid, phone: authUser.phoneNumber || null } : {},
+        attemptId
+      );
       setFirebaseUser(authUser);
 
       try {
@@ -118,6 +155,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           finishInitialLoad();
         }
       } catch (e) {
+        traceProviderAuthEvent('AUTH_STATE_HANDLER_FAILED', safeAuthError(e), attemptId);
         console.error("Auth state handler error:", e);
         finishInitialLoad();
       } finally {
@@ -133,15 +171,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refreshUser = async (): Promise<User | null> => {
+    const attemptId = getActiveProviderAuthAttemptId();
     try {
       const currentAuthUser = firebaseAuthApi.getCurrentAuthUser();
       if (currentAuthUser) {
+        traceProviderAuthEvent('AUTH_CONTEXT_REFRESH_STARTED', { uid: currentAuthUser.uid }, attemptId);
         return await loadUserData(currentAuthUser.uid);
       } else {
         setUserState(null);
         return null;
       }
     } catch (error: any) {
+      traceProviderAuthEvent('AUTH_CONTEXT_REFRESH_FAILED', safeAuthError(error), attemptId);
       console.error("Error refreshing user:", error);
       // Don't throw here - let the caller handle it
       // But set user state to null
@@ -156,9 +197,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
+    const attemptId = ensureProviderAuthAttempt('logout');
+    traceProviderAuthEvent('AUTH_LOGOUT_STARTED', {}, attemptId);
     setProviderRegistrationInProgress(false);
     clearClientAvatarCache();
-    await firebaseAuthApi.signOut();
+    try {
+      await firebaseAuthApi.signOut();
+      finishProviderAuthAttempt('AUTH_LOGOUT_COMPLETED');
+    } catch (error) {
+      traceProviderAuthEvent('AUTH_LOGOUT_FAILED', safeAuthError(error), attemptId);
+      throw error;
+    }
     // Auth state change listener will handle clearing user data
   };
 

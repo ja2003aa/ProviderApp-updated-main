@@ -10,24 +10,29 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { getFunctions, httpsCallable } from 'firebase/functions';
-import { resolveUserAvatarUrl, normalizeAvatarColorIndex } from '../avatar/personAvatar';
+import { mergeShowcaseChats, isShowcaseId } from '../demo/showcaseSalon';
+import { normalizeAvatarColorIndex } from '../avatar/personAvatar';
 import { resolveChatClientAvatarColorIndex } from '../avatar/clientAvatarFirestore';
 import { db, storage } from '../firebase';
 import {
   computeBookingChatExpiresAtTimestamp,
   isBookingChatExpired,
 } from './bookingChatExpiry';
+import { readUriAsUploadBlob } from './readLocalMediaUri';
+import { uploadChatAudioFile } from './uploadChatAudioFile';
 
 export const BOOKING_CHATS_COLLECTION = 'bookingChats';
 export const MAX_CHAT_TEXT_LENGTH = 4000;
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const MAX_AUDIO_MS = 120000;
+export const BOOKING_CHAT_MESSAGE_PAGE_SIZE = 50;
 export const TYPING_STALE_MS = 5000;
 
 export type ChatSenderRole = 'client' | 'admin';
@@ -36,6 +41,7 @@ export type ChatMessageType = 'text' | 'image' | 'audio';
 const bookingChatRef = (chatId: string) => doc(db, BOOKING_CHATS_COLLECTION, chatId);
 const messagesCol = (chatId: string) =>
   collection(db, BOOKING_CHATS_COLLECTION, chatId, 'messages');
+const resolvedChatIdCache = new Map<string, string>();
 
 /** One chat per client per salon — not per booking. */
 export function buildClientChatId(stylistId: string, userId: string): string {
@@ -164,30 +170,34 @@ export function normalizeSalonChatsForAdmin(rows: Record<string, unknown>[]) {
   );
 }
 
-async function fetchUserProfile(
+async function fetchClientProfileForSalon(
+  stylistId: string,
   userId: string
 ): Promise<{ name: string | null; avatarUrl: string | null }> {
-  if (!userId) return { name: null, avatarUrl: null };
+  if (!stylistId || !userId) return { name: null, avatarUrl: null };
   try {
-    const snap = await getDoc(doc(db, 'users', userId));
-    if (!snap.exists()) return { name: null, avatarUrl: null };
-    const data = snap.data() as Record<string, unknown>;
-    const name =
-      (typeof data.name === 'string' && data.name.trim()) ||
-      (typeof data.displayName === 'string' && data.displayName.trim()) ||
-      null;
-    return { name, avatarUrl: resolveUserAvatarUrl(data) };
+    const snap = await getDocs(
+      query(
+        collection(db, 'clients'),
+        where('stylistId', '==', stylistId),
+        where('userId', '==', userId),
+        limit(1)
+      )
+    );
+    if (!snap.empty) {
+      const data = snap.docs[0].data() as Record<string, unknown>;
+      const name =
+        (typeof data.nameSnapshot === 'string' && data.nameSnapshot.trim()) || null;
+      return { name, avatarUrl: null };
+    }
   } catch {
-    return { name: null, avatarUrl: null };
+    // fall through
   }
-}
-
-async function fetchUserDisplayName(userId: string): Promise<string | null> {
-  const profile = await fetchUserProfile(userId);
-  return profile.name;
+  return { name: null, avatarUrl: null };
 }
 
 function chatNeedsProfileEnrichment(chat: Record<string, unknown>): boolean {
+  if (isShowcaseId(String(chat.id))) return false;
   const name = typeof chat.clientName === 'string' ? chat.clientName.trim() : '';
   const avatar =
     (typeof chat.clientAvatarUrl === 'string' && chat.clientAvatarUrl.trim()) || '';
@@ -203,20 +213,18 @@ export async function enrichSalonChatsForAdmin(
 ): Promise<Record<string, unknown>[]> {
   if (!chats.some(chatNeedsProfileEnrichment)) return chats;
 
-  const userIds = [
-    ...new Set(
-      chats
-        .filter(chatNeedsProfileEnrichment)
-        .map((chat) => String(chat.userId))
-        .filter(Boolean)
-    ),
-  ];
-
-  const profileByUserId = new Map<string, { name: string | null; avatarUrl: string | null }>();
+  const profileBySalonUser = new Map<string, { name: string | null; avatarUrl: string | null }>();
   await Promise.all(
-    userIds.map(async (userId) => {
-      profileByUserId.set(userId, await fetchUserProfile(userId));
-    })
+    chats
+      .filter(chatNeedsProfileEnrichment)
+      .map(async (chat) => {
+        const userId = String(chat.userId || '');
+        const stylistId = String(chat.stylistId || '');
+        if (!userId || !stylistId) return;
+        const key = `${stylistId}:${userId}`;
+        if (profileBySalonUser.has(key)) return;
+        profileBySalonUser.set(key, await fetchClientProfileForSalon(stylistId, userId));
+      })
   );
 
   return Promise.all(
@@ -229,7 +237,9 @@ export async function enrichSalonChatsForAdmin(
       const currentAvatar =
         (typeof chat.clientAvatarUrl === 'string' && chat.clientAvatarUrl.trim()) || '';
 
-      const profile = userId ? profileByUserId.get(userId) : undefined;
+      const profile = userId && stylistId
+        ? profileBySalonUser.get(`${stylistId}:${userId}`)
+        : undefined;
       const next: Record<string, unknown> = { ...chat };
 
       if (!currentName && profile?.name) next.clientName = profile.name;
@@ -336,35 +346,47 @@ async function migrateLegacyBookingChatIfNeeded(legacyBookingId: string, canonic
 }
 
 export async function resolveChatDocumentId(idOrBookingId: string): Promise<string> {
-  const directSnap = await getDoc(bookingChatRef(idOrBookingId));
+  const key = String(idOrBookingId || '').trim();
+  if (!key) return idOrBookingId;
+
+  const cached = resolvedChatIdCache.get(key);
+  if (cached) return cached;
+
+  const directSnap = await getDoc(bookingChatRef(key));
   if (directSnap.exists()) {
     const data = directSnap.data() as Record<string, unknown>;
     if (typeof data.mergedIntoChatId === 'string' && data.mergedIntoChatId.length > 0) {
+      resolvedChatIdCache.set(key, data.mergedIntoChatId);
       return data.mergedIntoChatId;
     }
     const userId = data.userId as string | undefined;
     const stylistId = data.stylistId as string | undefined;
     if (userId && stylistId) {
       const canonicalId = buildClientChatId(stylistId, userId);
-      if (canonicalId !== idOrBookingId) {
+      if (canonicalId !== key) {
         const canonicalSnap = await getDoc(bookingChatRef(canonicalId));
         if (canonicalSnap.exists() && canonicalSnap.data()?.hiddenForAdmin !== true) {
+          resolvedChatIdCache.set(key, canonicalId);
           return canonicalId;
         }
       }
     }
-    return idOrBookingId;
+    resolvedChatIdCache.set(key, key);
+    return key;
   }
 
-  const bookingSnap = await getDoc(doc(db, 'bookings', idOrBookingId));
+  const bookingSnap = await getDoc(doc(db, 'bookings', key));
   if (bookingSnap.exists()) {
     const booking = bookingSnap.data() as Record<string, unknown>;
     if (booking.userId && booking.stylistId) {
-      return buildClientChatId(booking.stylistId as string, booking.userId as string);
+      const canonicalId = buildClientChatId(booking.stylistId as string, booking.userId as string);
+      resolvedChatIdCache.set(key, canonicalId);
+      return canonicalId;
     }
   }
 
-  return idOrBookingId;
+  resolvedChatIdCache.set(key, key);
+  return key;
 }
 
 async function findSalonAdminUserId(stylistId: string) {
@@ -573,6 +595,46 @@ export function subscribeBookingMessages(
   );
 }
 
+export function subscribeBookingMessagesRecent(
+  bookingId: string,
+  onData: (rows: Record<string, unknown>[], hasMore: boolean) => void,
+  onError?: (e: Error) => void,
+  pageSize = BOOKING_CHAT_MESSAGE_PAGE_SIZE
+) {
+  const q = query(
+    messagesCol(bookingId),
+    orderBy('createdAt', 'desc'),
+    limit(pageSize)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() })).reverse();
+      onData(rows, snap.docs.length >= pageSize);
+    },
+    onError
+  );
+}
+
+export async function fetchOlderBookingMessages(
+  bookingId: string,
+  beforeCreatedAt: unknown,
+  pageSize = BOOKING_CHAT_MESSAGE_PAGE_SIZE
+) {
+  const q = query(
+    messagesCol(bookingId),
+    orderBy('createdAt', 'desc'),
+    startAfter(beforeCreatedAt),
+    limit(pageSize)
+  );
+  const snap = await getDocs(q);
+  const messages = snap.docs.map((d) => ({ id: d.id, ...d.data() })).reverse();
+  return {
+    messages,
+    hasMore: snap.docs.length >= pageSize,
+  };
+}
+
 export function subscribeSalonBookingChats(
   stylistId: string,
   onData: (rows: Record<string, unknown>[]) => void,
@@ -587,14 +649,18 @@ export function subscribeSalonBookingChats(
     q,
     (snap) => {
       const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      onData(normalizeSalonChatsForAdmin(rows));
+      onData(mergeShowcaseChats(normalizeSalonChatsForAdmin(rows), stylistId));
     },
-    onError
+    (error) => {
+      onData(mergeShowcaseChats([], stylistId));
+      onError?.(error);
+    }
   );
 }
 
 /** Hide chat from provider inbox only; client keeps full history. */
 export async function hideBookingChatForAdmin(chatId: string) {
+  if (isShowcaseId(chatId)) return;
   await updateDoc(bookingChatRef(chatId), {
     hiddenForAdmin: true,
     adminClearedAt: serverTimestamp(),
@@ -821,10 +887,22 @@ export async function uploadChatMedia(
 ) {
   const ext = mimeType.includes('audio') ? 'm4a' : mimeType.includes('png') ? 'png' : 'jpg';
   const path = `bookingChats/${bookingId}/${messageId}.${ext}`;
-  const response = await fetch(uri);
-  const blob = await response.blob();
+  const resolvedMime =
+    mimeType?.startsWith('image/') || mimeType?.startsWith('audio/')
+      ? mimeType
+      : ext === 'm4a'
+        ? 'audio/m4a'
+        : ext === 'png'
+          ? 'image/png'
+          : 'image/jpeg';
   const storageRef = ref(storage, path);
-  await uploadBytes(storageRef, blob, { contentType: mimeType });
+
+  if (resolvedMime.startsWith('audio/')) {
+    return uploadChatAudioFile({ localUri: uri, storagePath: path });
+  }
+
+  const blob = await readUriAsUploadBlob(uri);
+  await uploadBytes(storageRef, blob, { contentType: resolvedMime });
   return { downloadUrl: await getDownloadURL(storageRef), storagePath: path };
 }
 
@@ -930,7 +1008,10 @@ export async function markMessagesRead(
   });
   if (count > 0) await batch.commit();
   const unreadField = recipientRole === 'client' ? 'unreadForUser' : 'unreadForAdmin';
-  await updateDoc(bookingChatRef(bookingId), { [unreadField]: 0 });
+  const currentUnread = Number(chat?.[unreadField]) || 0;
+  if (count > 0 || currentUnread > 0) {
+    await updateDoc(bookingChatRef(bookingId), { [unreadField]: 0 });
+  }
 }
 
 export function getMessageReceiptStatus(message: Record<string, unknown>, viewerRole: ChatSenderRole) {

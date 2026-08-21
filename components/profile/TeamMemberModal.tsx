@@ -26,6 +26,7 @@ import { httpsCallable } from "firebase/functions";
 import { functions } from "../../lib/firebase";
 import type { ProviderProfile, ServiceWithDuration } from "../../lib/provider/types";
 import { normalizeArabicDigits as normArDigits } from "../../lib/arabicDigits";
+import { formatGregorianDate } from "../../lib/utils";
 import { AppHeader } from "../../components/ui";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { DesignSystem } from "../../utils/designSystem";
@@ -817,14 +818,13 @@ export function TeamMemberModal({
                     </TouchableOpacity>
                   </View>
                 )}
-              </View>
-              <Text style={styles.hint}>
-                {employeeRole === "admin"
-                  ? "المدير يمكنه الوصول إلى جميع الميزات وإدارة الموظفين الآخرين"
-                  : "الموظف يمكنه رؤية مواعيده ومبيعاته فقط، ولا يمكنه الوصول إلى إدارة الحساب"}
-              </Text>
             </View>
-          )}
+            <Text style={styles.hint}>
+              {employeeRole === "admin"
+                ? "المدير يمكنه الوصول إلى جميع الميزات وإدارة الموظفين الآخرين"
+                : "الموظف يمكنه رؤية مواعيده ومبيعاته فقط، ولا يمكنه الوصول إلى إدارة الحساب"}
+            </Text>
+          </View>
 
           {/* Role */}
           <View style={styles.field}>
@@ -1038,7 +1038,7 @@ export function TeamMemberModal({
                       >
                         <Text style={styles.dateButtonText}>
                           {singleOffDate
-                            ? singleOffDate.toLocaleDateString('en-US')
+                            ? formatGregorianDate(singleOffDate)
                             : 'اختاري التاريخ'}
                         </Text>
                         <Ionicons name="calendar-outline" size={20} color={ACCENT} />
@@ -1121,7 +1121,7 @@ export function TeamMemberModal({
                         >
                           <Text style={styles.dateButtonText}>
                             {rangeStartDate
-                              ? rangeStartDate.toLocaleDateString('en-US')
+                              ? formatGregorianDate(rangeStartDate)
                               : 'اختاري تاريخ البداية'}
                           </Text>
                           <Ionicons name="calendar-outline" size={20} color={ACCENT} />
@@ -1199,7 +1199,7 @@ export function TeamMemberModal({
                         >
                           <Text style={styles.dateButtonText}>
                             {rangeEndDate
-                              ? rangeEndDate.toLocaleDateString('en-US')
+                              ? formatGregorianDate(rangeEndDate)
                               : 'اختاري تاريخ النهاية'}
                           </Text>
                           <Ionicons name="calendar-outline" size={20} color={ACCENT} />

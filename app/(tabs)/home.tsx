@@ -44,6 +44,8 @@ import { NextAppointmentCard } from "../../components/home/NextAppointmentCard";
 import type { ProviderProfile, ServiceWithDuration } from "../../lib/provider/types";
 import type { CalendarEvent, Employee } from "../../types/calendar";
 import { AppHeader, AnimatedCard, SarAmount } from "../../components/ui";
+import { PublishSalonCard } from "../../components/onboarding/PublishSalonCard";
+import { TapTouchCapture } from "../../components/DemoTapOverlay";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { DesignSystem } from "../../utils/designSystem";
 import { useAuth } from "../../context/AuthContext";
@@ -61,14 +63,15 @@ import { useTabScreenBottomPadding } from '../../hooks/useTabScreenBottomPadding
 import { useEmployeeAccountModal } from '../../hooks/useEmployeeAccountModal';
 import { EmployeeAccountModal } from '../../components/home/EmployeeAccountModal';
 import { CustomTextInput } from "../../components/ui/CustomTextInput";
-import { differenceInDays, startOfDay, format } from 'date-fns';
-import { ar } from 'date-fns/locale';
+import { differenceInDays, startOfDay } from 'date-fns';
+import { formatGregorianDate, formatGregorianDateLong } from '../../lib/utils';
 import { getMinNoticeSummary, hasMinBookingNotice } from '../../lib/booking/bookingWindow';
 import { toLocalISODate } from "../../lib/time";
 import { expandOffPeriodsToDateSet } from "../../lib/calendar/offPeriodsHelpers";
 import { openBookingChatFromEvent } from "../../lib/chat/providerBookingChatAccess";
 import { resolveProviderLogoUrl } from "../../lib/provider/profileMedia";
 import { BOOKING_CANCEL_FORBIDDEN_MESSAGE } from "../../lib/calendar/bookingStatusGuards";
+import { Rtl } from "../../lib/setupRTL";
 
 const ACCENT = DesignSystem.colors.primary;
 
@@ -167,14 +170,7 @@ export default function HomePage() {
     return `${startTime} - ${endTime}`;
   };
 
-  const formatEventDate = (date: Date) => {
-    const dayNames = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-    const monthNames = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
-    const dayName = dayNames[date.getDay()];
-    const day = date.getDate();
-    const month = monthNames[date.getMonth()];
-    return `${dayName} ${day} ${month}`;
-  };
+  const formatEventDate = (date: Date) => formatGregorianDateLong(date);
 
   // مواعيد اليوم يتم تحميلها الآن عبر useBookings أعلاه، فلا حاجة لاشتراك مباشر هنا
 
@@ -535,7 +531,7 @@ export default function HomePage() {
       return {
         color: '#2e7d32',
         text: 'متاح للحجز',
-        detail: `التقويم مفتوح لاستقبال الحجوزات حتى تاريخ ${format(maxDate, 'd MMMM yyyy', { locale: ar })}.${minNoticeLine}`,
+        detail: `التقويم مفتوح لاستقبال الحجوزات حتى تاريخ ${formatGregorianDate(maxDate)}.${minNoticeLine}`,
       };
     }
     return null;
@@ -567,6 +563,7 @@ export default function HomePage() {
   // Only difference: "Manage Account" button goes to different pages
 
   return (
+    <TapTouchCapture>
     <SafeAreaView style={styles.container} edges={['left', 'right']}>
 
       <AppHeader />
@@ -582,7 +579,7 @@ export default function HomePage() {
             </Text>
           </View>
 
-          <View style={styles.nameRow}>
+          <View style={[styles.nameRow, Rtl.rowLtr]}>
             <Text style={styles.name} numberOfLines={2}>
               {profile?.name || user?.name || "مستخدم"}
             </Text>
@@ -632,6 +629,10 @@ export default function HomePage() {
               </View>
             </TouchableOpacity>
           </Modal>
+
+          {isAdmin && !isEmployee && user?.stylistId ? (
+            <PublishSalonCard stylistId={user.stylistId} variant="home" />
+          ) : null}
 
           {/* Account Management Ribbon - Only for employees */}
           {isEmployee && (
@@ -709,7 +710,7 @@ export default function HomePage() {
                   <Text style={styles.legendText}>هذا الأسبوع</Text>
                 </View>
                 <View style={styles.legendItem}>
-                  <View style={[styles.legendDot, { backgroundColor: "rgba(152, 132, 180, 0.4)" }]} />
+                  <View style={[styles.legendDot, { backgroundColor: "rgba(142, 142, 147, 0.35)" }]} />
                   <Text style={styles.legendText}>الأسبوع السابق</Text>
                 </View>
               </View>
@@ -789,6 +790,7 @@ export default function HomePage() {
         onSubmit={clientReview.submit}
       />
     </SafeAreaView>
+    </TapTouchCapture>
   );
 }
 
@@ -838,20 +840,20 @@ const styles = StyleSheet.create({
   },
   header: {
     marginBottom: 16,
-    alignItems: 'flex-start',
+    alignItems: 'stretch',
     width: '100%',
   },
   nameRow: {
     flexDirection: 'row',
+    justifyContent: 'flex-end',
     alignItems: 'center',
     gap: 12,
-    maxWidth: '100%',
-    direction: 'ltr',
+    width: '100%',
   },
   statusBadge: {
     position: 'absolute',
     bottom: -1,
-    left: -1,
+    right: -1,
     width: 18,
     height: 18,
     borderRadius: 9,
@@ -861,7 +863,7 @@ const styles = StyleSheet.create({
   statusTooltip: {
     position: 'absolute',
     top: 170,
-    left: 20,
+    right: 20,
     backgroundColor: '#fff',
     padding: 12,
     borderRadius: 12,
@@ -875,7 +877,7 @@ const styles = StyleSheet.create({
   statusTooltipArrow: {
     position: 'absolute',
     top: -8,
-    left: 16,
+    right: 16,
     width: 0,
     height: 0,
     backgroundColor: 'transparent',
@@ -910,25 +912,19 @@ const styles = StyleSheet.create({
   },
   greetingRow: {
     width: '100%',
-    direction: 'ltr',
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
     marginBottom: 4,
   },
   greeting: {
     fontFamily: "NotoNaskhArabic_400Regular",
     fontSize: 14,
     color: "#666",
-    textAlign: 'right',
-    writingDirection: 'rtl',
   },
   name: {
     flexShrink: 1,
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 24,
     color: "#333333",
-    textAlign: 'right',
-    writingDirection: 'rtl',
+    textAlign: "right",
   },
   manageAccountButton: {
     flexDirection: "row",
@@ -938,7 +934,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 8,
-    backgroundColor: "rgba(152, 132, 180, 0.08)",
+    backgroundColor: "rgba(0, 0, 0, 0.04)",
   },
   manageAccountText: {
     fontSize: 13,
@@ -968,7 +964,7 @@ const styles = StyleSheet.create({
     width: 48,
     height: 48,
     borderRadius: 24,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     justifyContent: "center",
     alignItems: "center",
   },
@@ -1075,6 +1071,7 @@ const styles = StyleSheet.create({
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 20,
     color: "#333333",
+    alignSelf: 'flex-start',
   },
   appointmentsList: {
     gap: 12,
@@ -2109,7 +2106,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#f0f0f0',
   },
   statusModalItemActive: {
-    backgroundColor: 'rgba(152, 132, 180, 0.1)',
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
     borderWidth: 2,
     borderColor: '#9884b4',
   },

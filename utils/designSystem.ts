@@ -11,7 +11,7 @@ export const Colors = {
   primary: '#9884b4',        // البنفسجي الرئيسي
   primaryDark: '#7a6a94',    // بنفسجي داكن
   primaryLight: '#b8a9c9',  // بنفسجي فاتح
-  primaryLighter: '#e8e0f0', // بنفسجي فاتح جداً
+  primaryLighter: '#f2f2f2', // تعبئة محايدة فاتحة (كانت بنفسجية)
   
   // الألوان المحايدة
   white: '#ffffff',
@@ -33,8 +33,8 @@ export const Colors = {
   info: '#2196f3',
   
   // الألوان للحدود
-  borderLight: '#f0eff7',    // حدود فاتحة
-  borderMedium: '#e5e5ef',   // حدود متوسطة
+  borderLight: '#e5e5ea',    // حدود فاتحة
+  borderMedium: '#d1d1d6',   // حدود متوسطة
   borderDark: '#d0d0d0',     // حدود داكنة
   
   // الألوان للخلفيات
@@ -54,7 +54,7 @@ export const Colors = {
   /** خط الوقت الحالي */
   calendarNow: '#ea4335',
   /** خلفية بطاقة موعد في الجدول (نص داكن فوقها) */
-  calendarEventFill: '#f3eff9',
+  calendarEventFill: '#f2f2f2',
   /** خلفية خانة الساعة المتاحة للحجز (داخل وقت الدوام) */
   calendarWorkingSlot: '#ffffff',
   /** خانة الساعة خارج أوقات العمل / غير قابلة للحجز */

@@ -21,11 +21,32 @@ export async function requestImagePermissions(): Promise<boolean> {
 
 /**
  * Pick an image from the device
+ * @param allowsEditing - native crop UI (prefer false for portfolio focus editor)
+ * @param aspect - crop aspect when allowsEditing is true
+ * @returns local URI or null if cancelled
  */
 export async function pickImage(
   allowsEditing: boolean = true,
   aspect: [number, number] = [1, 1]
 ): Promise<string | null> {
+  const asset = await pickImageAsset(allowsEditing, aspect);
+  return asset?.uri ?? null;
+}
+
+export type PickedImageAsset = {
+  uri: string;
+  width: number;
+  height: number;
+  fileSize?: number | null;
+};
+
+/**
+ * Pick an image and return dimensions for quality checks.
+ */
+export async function pickImageAsset(
+  allowsEditing: boolean = true,
+  aspect: [number, number] = [1, 1]
+): Promise<PickedImageAsset | null> {
   const hasPermission = await requestImagePermissions();
   if (!hasPermission) {
     throw new Error('Permission to access camera roll is required!');
@@ -35,14 +56,20 @@ export async function pickImage(
     mediaTypes: ImagePicker.MediaTypeOptions.Images,
     allowsEditing,
     aspect,
-    quality: 0.8,
+    quality: 0.9,
   });
 
   if (result.canceled || !result.assets || result.assets.length === 0) {
     return null;
   }
 
-  return result.assets[0].uri;
+  const asset = result.assets[0];
+  return {
+    uri: asset.uri,
+    width: asset.width || 0,
+    height: asset.height || 0,
+    fileSize: asset.fileSize ?? null,
+  };
 }
 
 /**
@@ -100,8 +127,6 @@ export async function uploadImage(
     }
 
     // Verify user has valid token
-    console.log('Current user UID:', user.uid);
-    console.log('User email:', user.email);
 
     // Convert URI to blob first to detect actual image format
     const response = await fetch(imageUri);
@@ -142,25 +167,14 @@ export async function uploadImage(
     const filename = `${timestamp}.${fileExtension}`;
     const fullPath = `${path}/${user.uid}/${filename}`; // User ID as folder segment
 
-    console.log('=== UPLOAD DETAILS ===');
-    console.log('Upload path:', path);
-    console.log('Full Storage path:', fullPath);
-    console.log('User UID:', user.uid);
-    console.log('Filename:', filename);
-    console.log('Original blob type:', blob.type);
-    console.log('Detected content type:', contentType);
-    console.log('File extension:', fileExtension);
 
     // Create storage reference
     const storageRef = ref(storage, fullPath);
 
     // Get auth token to ensure user is authenticated
-    console.log('Getting auth token...');
     try {
       const token = await user.getIdToken();
-      console.log('Auth token obtained:', token ? 'Yes (length: ' + token.length + ')' : 'No');
       if (token) {
-        console.log('Token preview:', token.substring(0, 20) + '...');
       }
     } catch (tokenError: any) {
       console.error('Error getting auth token:', tokenError);
@@ -174,33 +188,19 @@ export async function uploadImage(
                          (storage as any).bucket || 
                          (storage as any)._delegate?._host || 
                          'unknown';
-      console.log('Storage bucket:', bucketName);
-      console.log('Storage instance:', storage ? 'Initialized' : 'NOT initialized');
-      console.log('Expected path structure: stylists/logo/{userId}/{filename}');
       
       // Verify the storage reference
-      console.log('Storage ref created:', storageRef ? 'Yes' : 'No');
-      console.log('Storage ref path:', (storageRef as any)?._location?.path_ || 'unknown');
     } catch (e) {
-      console.log('Could not get bucket info:', e);
     }
 
     // Upload to Firebase Storage
-    console.log('Starting upload...');
-    console.log('Storage path:', fullPath);
-    console.log('Blob size:', blob.size, 'bytes');
-    console.log('Content type to upload:', contentType);
-    console.log('User UID for auth check:', user.uid);
-    console.log('Path matches pattern? stylists/logo/{userId}/{fileName}:', fullPath.startsWith('stylists/logo/'));
     
     await uploadBytes(storageRef, blob, {
       contentType: contentType,
     });
 
-    console.log('Upload successful, getting download URL...');
     // Get download URL
     const downloadURL = await getDownloadURL(storageRef);
-    console.log('Download URL:', downloadURL);
 
     return downloadURL;
   } catch (error: any) {

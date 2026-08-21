@@ -37,7 +37,7 @@ export function getStatusBackgroundColor(status?: BookingStatus | string) {
     case 'cancelled_by_provider':
       return '#F3F3F4';
     case 'pending_travel_approval':
-      return 'rgba(152, 132, 180, 0.28)';
+      return '#f2f2f2';
     case 'pending_travel_deposit':
       return 'rgba(196, 165, 116, 0.30)';
     default:
@@ -55,6 +55,6 @@ export function getTravelGhostBarExtras(status?: BookingStatus | string) {
     borderColor:
       status === 'pending_travel_deposit'
         ? 'rgba(196, 165, 116, 0.55)'
-        : 'rgba(152, 132, 180, 0.55)',
+        : 'rgba(99, 99, 102, 0.45)',
   };
 }

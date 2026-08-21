@@ -17,7 +17,7 @@ import {
 import { db, auth } from '../firebase';
 import { primeClientAvatarCache } from '../avatar/clientAvatarService';
 import { FinalPriceStatus } from '../constants/finalPriceStatus';
-import { linkBookingToOrderDocument, syncOrderAfterStylistFinalPrice } from '../sales/firebase';
+import { linkBookingToOrderDocument } from '../sales/firebase';
 import {
   FINAL_PRICE_LOCKED_MESSAGE,
   isArtistFinalPriceLocked,
@@ -38,6 +38,10 @@ import {
   PERSONAL_EVENT_SERVICE_ID,
   PERSONAL_EVENT_SOURCE,
 } from './personalEvent';
+import {
+  resolveClientDisplayName,
+  resolveClientPhone,
+} from '../user/userProfileSchema';
 import { addMinutes, format } from 'date-fns';
 import {
   extractBookingClientAddress,
@@ -50,6 +54,11 @@ import {
 } from '../avatar/personAvatar';
 import { coerceTravelDeadline } from '../booking/travelBookingPolicy';
 import { getClientId, normalizeToE164 } from '../clients/phone-utils';
+import {
+  resolveStylistId,
+  STYLIST_ID_QUERY_FIELDS,
+  type StylistIdField,
+} from '../resolveStylistId';
 
 type EventUserInfo = {
   name: string;
@@ -99,8 +108,13 @@ async function enrichEventsWithUserInfo(
           if (!userSnap.exists()) return;
 
           const userData = userSnap.data();
-          const phone = String(userData.phone || userData.phoneNumber || '').trim();
-          const name = String(userData.name || userData.displayName || 'غير معروفة');
+          const phone =
+            String(userData.phoneNumber || userData.phone || '').trim() ||
+            resolveClientPhone(userData as Record<string, unknown>);
+          const name = resolveClientDisplayName(
+            userData as Record<string, unknown>,
+            null
+          );
           const cacheKey = bookingUserCacheKey(stylistId, clientUserId);
 
           if (phone && !bookingClientUpsertedKeys.has(cacheKey)) {
@@ -173,8 +187,10 @@ function attachEmployeeNameMap(
 ): CalendarEvent[] {
   const employeeNameMap = new Map<string, string>();
   allBookings.forEach((booking) => {
-    if (booking.stylistID && booking.providerName) {
-      employeeNameMap.set(booking.stylistID, booking.providerName);
+    const salonId = resolveStylistId(booking);
+    const providerName = resolveBookingProviderName(booking);
+    if (salonId && providerName) {
+      employeeNameMap.set(salonId, providerName);
     }
   });
 
@@ -192,9 +208,9 @@ async function fetchEventUserInfo(
   stylistId: string,
   userData: Record<string, unknown>
 ): Promise<EventUserInfo> {
-  const phone = String(userData.phone || userData.phoneNumber || '').trim();
+  const phone = resolveClientPhone(userData);
   const info: EventUserInfo = {
-    name: String(userData.name || userData.displayName || 'غير معروفة'),
+    name: resolveClientDisplayName(userData, null),
     phone,
     district: (userData.district || userData.area) as string | undefined,
     avatarUrl: resolveUserAvatarUrl(userData),
@@ -258,11 +274,20 @@ export interface BookingDocument {
   orderId: string;
   providerId?: string;
   providerName?: string;
+  /** Customer app writes the team member name here instead of `providerName` */
+  providerNameSnapshot?: string;
   quantity?: number;
   serviceID?: string;
+  /** Customer app writes the service key here instead of `serviceID` */
+  serviceId?: string;
   serviceName?: string; // Legacy field
   serviceNameSnapshot?: string; // Actual field in Firestore - use this!
   specExtraFeeTotal?: number;
+  /** Customer app spelling of `specExtraFeeTotal` */
+  specsExtraFeeTotal?: number;
+  /** Customer app spelling of `RescheduleCount` / `LastRescheduledAt` */
+  rescheduleCount?: number;
+  lastRescheduledAt?: Timestamp | null;
   specs?: any;
   stylistID?: string; // Legacy field (PascalCase) - may not exist
   stylistId: string; // Actual field in Firestore (camelCase)
@@ -301,6 +326,25 @@ export interface BookingDocument {
   grandTotal?: number | null;
   startTime?: string;
   addressSnapshot?: unknown;
+}
+
+/**
+ * Provider-created bookings use `providerName` / `serviceID` / `RescheduleCount`;
+ * customer-app bookings use the snapshot/camelCase spellings. Read both.
+ */
+export function resolveBookingProviderName(booking: Partial<BookingDocument>): string {
+  return String(booking?.providerName || booking?.providerNameSnapshot || '').trim();
+}
+
+export function resolveBookingServiceKey(booking: Partial<BookingDocument>): string {
+  return String(booking?.serviceID || booking?.serviceId || '').trim();
+}
+
+export function resolveBookingRescheduleCount(booking: Record<string, unknown>): number {
+  const pascal = Number(booking?.RescheduleCount);
+  if (Number.isFinite(pascal)) return pascal;
+  const camel = Number(booking?.rescheduleCount);
+  return Number.isFinite(camel) ? camel : 0;
 }
 
 /**
@@ -351,7 +395,7 @@ function resolveBookingEmployeeId(booking: BookingDocument): string {
   const explicit = (booking as BookingDocument & { teamMemberId?: string }).teamMemberId;
   if (explicit && String(explicit).trim()) return String(explicit).trim();
   const pid = booking.providerId != null ? String(booking.providerId) : '';
-  const sid = (booking.stylistId || booking.stylistID || '') as string;
+  const sid = resolveStylistId(booking);
   // New manual bookings: stylistId = salon account id, providerId = team_* (expert filter + column)
   if (pid.startsWith('team_')) return pid;
   // Legacy: stylistId held team_* employee id
@@ -390,9 +434,10 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
   const bookingSource = String(
     (booking as BookingDocument & { bookingSource?: string }).bookingSource || ''
   ).trim();
+  const serviceKey = resolveBookingServiceKey(booking);
   const isPersonal =
     bookingSource === PERSONAL_EVENT_SOURCE ||
-    booking.serviceID === PERSONAL_EVENT_SERVICE_ID;
+    serviceKey === PERSONAL_EVENT_SERVICE_ID;
   const personalEventTitle =
     (booking as BookingDocument).personalEventTitle?.trim() || '';
   const personalEventPerson =
@@ -442,10 +487,8 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
   ) {
     // Auto-complete: 24 hours passed and no manual update
     bookingStatus = 'completed';
-    console.log(`🔄 Auto-completing booking ${booking.id}: ${hoursSinceEnd.toFixed(1)} hours since end time (default behavior)`);
   } else if (wasManuallyUpdated && hoursSinceEnd >= 24) {
     // Exception: Respect manual status update even after 24 hours
-    console.log(`✅ Respecting manual status update for booking ${booking.id}: ${bookingStatus} (stylist/admin manually set, ignoring auto-complete)`);
   }
   
   // حاول جلب منطقة العميل من booking نفسه (district أو address)
@@ -500,12 +543,12 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
     title: serviceName,
     start: startDate,
     end: endDate,
-    color: isPersonal ? personalEventColor : 'rgba(152, 132, 180, 0.3)',
-    type: isPersonal ? PERSONAL_EVENT_SERVICE_ID : booking.serviceID || serviceName || 'other',
+    color: isPersonal ? personalEventColor : 'rgba(142, 142, 147, 0.28)',
+    type: isPersonal ? PERSONAL_EVENT_SERVICE_ID : serviceKey || serviceName || 'other',
     serviceName: serviceName, // Use serviceNameSnapshot
     employeeId: resolveBookingEmployeeId(booking),
     /** Salon document id — used by calendar grid to show customer-app bookings on owner column */
-    stylistId: (booking.stylistId || booking.stylistID || '') as string,
+    stylistId: resolveStylistId(booking),
     clientId: booking.userId,
     // Prefer live user profile later; fall back to booking snapshots from customer app
     clientName: clientNameSnapshot || undefined,
@@ -519,10 +562,10 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
     ),
     // CRITICAL: Store providerName directly in the event so each appointment keeps its own name
     // This prevents issues when multiple appointments have same stylistID but different providerName
-    employeeName: booking.providerName || stylistNameSnapshot || undefined,
+    employeeName: resolveBookingProviderName(booking) || stylistNameSnapshot || undefined,
     // CRITICAL: Store providerId (team member ID) so we can look up employee name from team array
     providerId: booking.providerId, // This is the team member ID (e.g., "team_1769961327959")
-    providerName: booking.providerName || stylistNameSnapshot || undefined,
+    providerName: resolveBookingProviderName(booking) || stylistNameSnapshot || undefined,
     // Note: clientName can be fetched from clients collection using booking.userId
     notes: booking.specs ? JSON.stringify(booking.specs) : undefined,
     numberOfPeople: booking.quantity || 1,
@@ -571,32 +614,56 @@ function bookingToCalendarEvent(booking: BookingDocument): CalendarEvent {
   };
   
   // Log for debugging
-  console.log('🔄 Converting booking to event:', {
-    bookingId: booking.id,
-    orderId: booking.orderId,
-    providerId: booking.providerId,
-    providerName: booking.providerName,
-    stylistID: booking.stylistID,
-    employeeId: calendarEvent.employeeId,
-    userId: booking.userId,
-    date: booking.date,
-    time: booking.time,
-    serviceNameSnapshot: booking.serviceNameSnapshot, // Actual Firestore field
-    serviceName: booking.serviceName, // Legacy field
-    finalServiceName: serviceName, // What we're using (serviceNameSnapshot || serviceName)
-    serviceType: booking.serviceType, // Log serviceType to verify it's being extracted
-  });
   
   return calendarEvent;
 }
 
+function mergeBookingDocuments(
+  target: BookingDocument[],
+  seenIds: Set<string>,
+  docs: BookingDocument[]
+) {
+  docs.forEach((booking) => {
+    if (!booking.id || seenIds.has(booking.id)) return;
+    seenIds.add(booking.id);
+    target.push(booking);
+  });
+}
+
+async function fetchBookingsForStylistAccount(
+  stylistAccountId: string,
+  providerId?: string
+): Promise<BookingDocument[]> {
+  const bookingsRef = collection(db, 'bookings');
+  const allBookings: BookingDocument[] = [];
+  const bookingIds = new Set<string>();
+
+  for (const field of STYLIST_ID_QUERY_FIELDS) {
+    try {
+      const q = providerId
+        ? query(
+            bookingsRef,
+            where('providerId', '==', providerId),
+            where(field, '==', stylistAccountId)
+          )
+        : query(bookingsRef, where(field, '==', stylistAccountId));
+      const snapshot = await getDocs(q);
+      const docs = bookingsFromSnapshot(snapshot);
+      mergeBookingDocuments(allBookings, bookingIds, docs);
+    } catch (error) {
+      console.warn(`Booking query failed for ${field}:`, error);
+    }
+  }
+
+  return allBookings;
+}
+
 /**
  * Get all bookings from Firestore that match the user's ID
- * Shows bookings where user is either the stylist (stylistID) OR the client (userId)
- * @param userId - The current user's ID - will match both stylistID and userId fields
+ * @param userId - Salon account id (`user.stylistId || user.id`)
  * @param startDate - Filter by start date
  * @param endDate - Filter by end date
- * @param providerId - Optional: Filter by providerId (team ID) for additional security
+ * @param providerId - Optional team member filter (`team_*`)
  */
 export async function getBookingsFromFirestore(
   userId?: string,
@@ -605,104 +672,21 @@ export async function getBookingsFromFirestore(
   providerId?: string
 ): Promise<CalendarEvent[]> {
   try {
-    const bookingsRef = collection(db, 'bookings');
-    let q;
-    
-    // Build query based on filters
-    // CRITICAL SECURITY: Always filter by providerId AND stylistID to ensure data isolation
-    // This prevents users from seeing bookings from other accounts
-    // Note: Firestore requires composite index for multiple where + orderBy
-    
     if (!userId) {
       console.error('❌ CRITICAL: No userId provided - returning empty array to prevent data leak!');
-      return []; // Return empty array instead of fetching all bookings
+      return [];
     }
-    
-    // CRITICAL: Fetch ALL bookings where stylistID matches the user's ID
-    // This is the PRIMARY and MAIN query - we want all bookings for this stylist
-    // We don't need to query by userId (client) because the user is the stylist performing the service
-    // The stylistID field is what links bookings to the user
-    
-    const allBookings: BookingDocument[] = [];
-    const bookingIds = new Set<string>(); // To deduplicate by document ID
-    
-    try {
-      let q;
-      
-      // For admin users (no providerId), fetch ALL bookings for this stylist regardless of providerId
-      // For non-admin users, try with providerId first, but fallback if it fails
-      if (providerId) {
-        try {
-          // Try query with providerId for security
-          q = query(
-            bookingsRef,
-            where('providerId', '==', providerId),
-            where('stylistId', '==', userId) // Use camelCase stylistId (actual Firestore field)
-          );
-          const snapshot = await getDocs(q);
-          snapshot.forEach((doc) => {
-            if (!bookingIds.has(doc.id)) {
-              bookingIds.add(doc.id);
-              allBookings.push({ id: doc.id, ...doc.data() } as BookingDocument);
-            }
-          });
-          console.log(`📅 Found ${snapshot.size} bookings where stylistID == ${userId} (with providerId: ${providerId})`);
-        } catch (error) {
-          console.warn('⚠️ Query with providerId failed (might need index), trying without providerId:', error);
-          // Fallback: query without providerId to get all bookings for this stylist
-          q = query(bookingsRef, where('stylistID', '==', userId));
-          const snapshot = await getDocs(q);
-          snapshot.forEach((doc) => {
-            if (!bookingIds.has(doc.id)) {
-              bookingIds.add(doc.id);
-              allBookings.push({ id: doc.id, ...doc.data() } as BookingDocument);
-            }
-          });
-          console.log(`📅 Found ${snapshot.size} bookings where stylistID == ${userId} (without providerId - FALLBACK)`);
-        }
-      } else {
-        // Admin mode: Fetch ALL bookings for this stylist (regardless of providerId)
-        q = query(bookingsRef, where('stylistID', '==', userId));
-        const snapshot = await getDocs(q);
-        snapshot.forEach((doc) => {
-          if (!bookingIds.has(doc.id)) {
-            bookingIds.add(doc.id);
-            allBookings.push({ id: doc.id, ...doc.data() } as BookingDocument);
-          }
-        });
-        console.log(`📅 Found ${snapshot.size} bookings where stylistID == ${userId} (ADMIN MODE - all providerIds)`);
-      }
-    } catch (error) {
-      console.error('❌ Error fetching bookings:', error);
-      return []; // Return empty array on error
-    }
-    
-    console.log(`📅 Total unique bookings found: ${allBookings.length} (user ID: ${userId}, unique by document ID)`);
-    
-    // Log details of each booking
-    allBookings.forEach((booking, index) => {
-      console.log(`  Booking ${index + 1}:`, {
-        id: booking.id,
-        orderId: booking.orderId,
-        date: booking.date,
-        time: booking.time,
-        providerId: booking.providerId,
-        stylistID: booking.stylistId || booking.stylistID,
-        serviceName: booking.serviceName,
-        userId: booking.userId,
-        isUserStylist: (booking.stylistId || booking.stylistID) === userId,
-        isUserClient: booking.userId === userId,
-      });
-    });
+
+    const allBookings = await fetchBookingsForStylistAccount(userId, providerId);
     
     // CRITICAL: Create map of employeeId -> providerName from booking documents
     // This will be used to show correct employee names in the calendar
     const employeeNameMap = new Map<string, string>();
     allBookings.forEach(booking => {
       const empId = resolveBookingEmployeeId(booking);
-      if (empId && booking.providerName) {
-        employeeNameMap.set(empId, booking.providerName);
-        console.log(`👔 Mapped employee ${empId} -> ${booking.providerName}`);
+      const providerName = resolveBookingProviderName(booking);
+      if (empId && providerName) {
+        employeeNameMap.set(empId, providerName);
       }
     });
     
@@ -724,7 +708,6 @@ export async function getBookingsFromFirestore(
     // We'll store it on a special property that we can access later
     if (events.length > 0 && employeeNameMap.size > 0) {
       (events[0] as any).__employeeNameMap = employeeNameMap;
-      console.log('✅ Attached employeeNameMap to events:', Array.from(employeeNameMap.entries()));
     }
     
     // Fetch client info from clients collection for events that have clientId
@@ -746,7 +729,6 @@ export async function getBookingsFromFirestore(
     
     if (userIds.size > 0) {
       try {
-        console.log('👤 Fetching user info from users collection for', userIds.size, 'users...');
         // doc, getDoc, and db are already imported at the top
         
         // Fetch all users in parallel
@@ -763,11 +745,6 @@ export async function getBookingsFromFirestore(
                 userData as Record<string, unknown>
               );
               userInfoMap.set(clientUserId, userInfo);
-              console.log(`   ✓ Fetched user ${clientUserId}:`, {
-                name: userInfo.name,
-                phone: userInfo.phone,
-                district: userInfo.district,
-              });
             } else {
               console.warn(`⚠️ User ${clientUserId} not found in users collection`);
             }
@@ -777,7 +754,6 @@ export async function getBookingsFromFirestore(
         });
         
         await Promise.all(userPromises);
-        console.log('✅ Fetched user info for', userInfoMap.size, 'users');
       } catch (error) {
         console.warn('⚠️ Could not fetch user info:', error);
       }
@@ -804,28 +780,15 @@ export async function getBookingsFromFirestore(
         (event as any).__employeeNameMap = employeeNameMap;
         return event;
       });
-      console.log(`✅ Attached employeeNameMap to all ${events.length} events`);
     } else {
       console.error('❌ CRITICAL: employeeNameMap is empty! No providerName found in any booking.');
       console.error('   This means bookings are missing providerName field in Firestore.');
     }
     
-    console.log('📅 Converted to calendar events:', events.length);
-    console.log('👔 Employee names from bookings:', Array.from(employeeNameMap.entries()).map(([id, name]) => ({ id, name })));
     if (employeeNameMap.size === 0) {
       console.warn('⚠️ WARNING: employeeNameMap is empty! No providerName found in bookings.');
     }
     events.forEach((event, index) => {
-      console.log(`  Event ${index + 1}:`, {
-        id: event.id,
-        title: event.title,
-        start: event.start.toISOString(),
-        end: event.end.toISOString(),
-        employeeId: event.employeeId,
-        clientId: event.clientId,
-        clientName: event.clientName || '(not fetched)',
-        employeeNameFromBooking: employeeNameMap.get(event.employeeId) || '(not in map)',
-      });
     });
     
     return events;
@@ -854,53 +817,79 @@ export function subscribeToBookings(
   }
 
   const bookingsRef = collection(db, 'bookings');
+  const snapshotsByField = new Map<StylistIdField, BookingDocument[]>();
+  let processing = false;
+  let pending = false;
+
+  const buildQuery = (field: StylistIdField) => {
+    if (isAdmin || !providerId) {
+      return query(bookingsRef, where(field, '==', stylistId));
+    }
+    return query(
+      bookingsRef,
+      where('providerId', '==', providerId),
+      where(field, '==', stylistId)
+    );
+  };
+
+  const emitMerged = async () => {
+    if (processing) {
+      pending = true;
+      return;
+    }
+    processing = true;
+    try {
+      const seenIds = new Set<string>();
+      const allBookings: BookingDocument[] = [];
+      snapshotsByField.forEach((docs) => {
+        mergeBookingDocuments(allBookings, seenIds, docs);
+      });
+
+      let events = allBookings.map((booking) => bookingToCalendarEvent(booking));
+      events = await enrichEventsWithUserInfo(events, stylistId);
+      events = attachEmployeeNameMap(events, allBookings);
+      onUpdate(events);
+    } catch (processingError) {
+      console.error('onSnapshot processing failed:', processingError);
+      onUpdate([]);
+      onError?.(processingError as Error);
+    } finally {
+      processing = false;
+      if (pending) {
+        pending = false;
+        void emitMerged();
+      }
+    }
+  };
 
   try {
-    let q;
-    if (isAdmin) {
-      q = query(bookingsRef, where('stylistId', '==', stylistId));
-    } else if (providerId) {
-      q = query(
-        bookingsRef,
-        where('providerId', '==', providerId),
-        where('stylistId', '==', stylistId)
-      );
-    } else {
-      q = query(bookingsRef, where('stylistId', '==', stylistId));
-    }
-
-    const unsubscribe = onSnapshot(
-      q,
-      async (snapshot) => {
-        let events: CalendarEvent[] = [];
-        try {
-          const allBookings = bookingsFromSnapshot(snapshot);
-          events = allBookings.map((booking) => bookingToCalendarEvent(booking));
-          events = await enrichEventsWithUserInfo(events, stylistId);
-          events = attachEmployeeNameMap(events, allBookings);
-          onUpdate(events);
-        } catch (processingError) {
-          console.error('onSnapshot processing failed:', processingError);
-          try {
-            if (events.length === 0) {
-              const fallbackBookings = bookingsFromSnapshot(snapshot);
-              events = fallbackBookings.map((booking) => bookingToCalendarEvent(booking));
-            }
-            onUpdate(events);
-          } catch (fallbackError) {
-            console.error('onSnapshot fallback conversion failed:', fallbackError);
-            onUpdate([]);
-            onError?.(fallbackError as Error);
+    const failedFields = new Set<StylistIdField>();
+    const unsubscribers = STYLIST_ID_QUERY_FIELDS.map((field) =>
+      onSnapshot(
+        buildQuery(field),
+        (snapshot) => {
+          failedFields.delete(field);
+          snapshotsByField.set(field, bookingsFromSnapshot(snapshot));
+          void emitMerged();
+        },
+        (error) => {
+          console.error(`Real-time subscription error (${field}):`, error);
+          snapshotsByField.set(field, []);
+          failedFields.add(field);
+          // Dual-field queries: one field (usually legacy stylistID) can be
+          // denied by rules while the other still returns salon bookings.
+          if (failedFields.size >= STYLIST_ID_QUERY_FIELDS.length) {
+            onError?.(error);
+            return;
           }
+          void emitMerged();
         }
-      },
-      (error) => {
-        console.error('Real-time subscription error:', error);
-        onError?.(error);
-      }
+      )
     );
 
-    return unsubscribe;
+    return () => {
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
+    };
   } catch (error) {
     console.error('Error setting up real-time subscription:', error);
     onError?.(error as Error);
@@ -969,15 +958,19 @@ export async function rescheduleBookingInFirestore(
     throw new Error(`Booking not found: ${bookingId}`);
   }
   const data = existing.data();
-  const rescheduleCount = (typeof data.RescheduleCount === 'number' ? data.RescheduleCount : 0) + 1;
+  const rescheduleCount = resolveBookingRescheduleCount(data) + 1;
+  // Customer app reads `startTime` first, so both spellings must move together.
   const payload: Record<string, unknown> = {
     date: formatDateString(updates.start),
     time: formatTimeString(updates.start),
+    startTime: formatTimeString(updates.start),
     endTime: formatTimeString(updates.end),
     duration: calculateDurationMinutes(updates.start, updates.end).toString(),
     updatedAt: serverTimestamp(),
     LastRescheduledAt: serverTimestamp(),
     RescheduleCount: rescheduleCount,
+    lastRescheduledAt: serverTimestamp(),
+    rescheduleCount,
     bookingStatus: 'rescheduled',
   };
   if (updates.employeeId) {
@@ -985,7 +978,6 @@ export async function rescheduleBookingInFirestore(
     payload.teamMemberId = updates.employeeId;
   }
   await updateDoc(bookingRef, payload);
-  console.log(`✅ Rescheduled booking ${bookingId}`);
 }
 
 /**
@@ -1013,7 +1005,6 @@ export async function updateBookingStatus(
       payload.completedAt = serverTimestamp();
     }
     await updateDoc(bookingRef, payload);
-    console.log(`✅ Updated booking ${bookingId} status to: ${status}`);
   } catch (error) {
     console.error('❌ Error updating booking status:', error);
     throw error;
@@ -1036,7 +1027,6 @@ export async function updateBookingFinalPrice(
   finalPrice: number
 ): Promise<UpdateBookingFinalPriceResult> {
   const logPrefix = '[updateBookingFinalPrice]';
-  console.log(`${logPrefix} start`, { bookingId, finalPrice });
 
   try {
     const bookingRef = doc(db, 'bookings', bookingId);
@@ -1066,15 +1056,8 @@ export async function updateBookingFinalPrice(
       throw new Error(FINAL_PRICE_LOCKED_MESSAGE);
     }
 
-    console.log(`${logPrefix} Booking loaded`, {
-      bookingId,
-      orderId: orderId || null,
-      userId: bookingData.userId ?? null,
-    });
 
     const updatedBy = auth.currentUser?.uid || null;
-    const assignedStylistUid =
-      typeof bookingData.stylistId === 'string' ? bookingData.stylistId.trim() : '';
 
     await updateDoc(bookingRef, {
       finalPrice,
@@ -1083,44 +1066,9 @@ export async function updateBookingFinalPrice(
       finalPriceUpdatedBy: updatedBy,
       updatedAt: serverTimestamp(),
     });
-    console.log(`${logPrefix} ✅ Booking updateDoc succeeded`, { bookingId, finalPrice, updatedBy });
 
-    // Order sync: requires Firestore read+write on `orders/{orderId}` (see firestore.rules isOrderSalonProvider).
-    if (orderId) {
-      console.log(`${logPrefix} Calling syncOrderAfterStylistFinalPrice`, {
-        orderId,
-        bookingId,
-        finalPrice,
-        updatedBy,
-        assignedStylistUid: assignedStylistUid || null,
-      });
-      try {
-        await syncOrderAfterStylistFinalPrice(orderId, {
-          bookingId,
-          finalPrice,
-          updatedBy,
-          assignedStylistUid: assignedStylistUid || null,
-        });
-        console.log(`${logPrefix} ✅ Order sync finished without throw`, { orderId, bookingId });
-        return { bookingUpdated: true, orderSynced: true };
-      } catch (syncErr: any) {
-        const msg = [syncErr?.code, syncErr?.message].filter(Boolean).join(' — ');
-        console.error(`${logPrefix} ❌ Order sync threw after booking save`, {
-          orderId,
-          bookingId,
-          code: syncErr?.code,
-          message: syncErr?.message,
-          syncErr,
-        });
-        return {
-          bookingUpdated: true,
-          orderSynced: false,
-          orderSyncError: msg || 'order_sync_failed',
-        };
-      }
-    }
-    console.warn(`${logPrefix} No booking.orderId — skipping order sync`, { bookingId });
-    return { bookingUpdated: true, orderSynced: false };
+    // Order rollup is owned by my-app Cloud Function `syncFinalPriceToOrder`.
+    return { bookingUpdated: true, orderSynced: Boolean(orderId) };
   } catch (error) {
     console.error(`${logPrefix} ❌ Error updating booking final price`, error);
     throw error;
@@ -1135,7 +1083,7 @@ export async function updateBookingFinalPrice(
  * - bookingStatus defaults to 'confirmed' (set by system)
  *
  * Field semantics (aligned with `subscribeToBookings` / `useBookings`):
- * - `stylistAccountId` → `stylistId` / `stylistID`: same as `user.stylistId || user.id` (salon account id for queries + rules)
+ * - `stylistAccountId` → `stylistId`: same as `user.stylistId || user.id` (salon account id for queries + rules)
  * - `teamMemberId` → `providerId`: team member id (`team_*`) for calendar column + non-admin subscription filter
  * - `teamMemberId` is also stored explicitly for `resolveBookingEmployeeId`
  */
@@ -1147,6 +1095,9 @@ export async function createBookingInFirestore(
   options?: { firestoreOrderId?: string | null }
 ): Promise<string> {
   try {
+    const { assertBookingsEnabled } = await import('../platform/platformSettings');
+    await assertBookingsEnabled();
+
     const bookingsRef = collection(db, 'bookings');
 
     /** Real `orders/{id}` when the booking is tied to a checkout order (customer app) */
@@ -1159,13 +1110,13 @@ export async function createBookingInFirestore(
     const bookingData = {
       providerId: teamMemberId,
       providerName: providerName || '', // Stored for quick access (can be fetched from profile if needed)
-      stylistId: stylistAccountId, // Use camelCase (actual Firestore field)
-      stylistID: stylistAccountId, // Keep for backward compatibility
+      stylistId: stylistAccountId,
       teamMemberId: teamMemberId,
       userId: event.clientId || '', // Client ID - name will be fetched from clients collection
       // Note: clientName is NOT stored here - it's fetched when displaying bookings
       date: formatDateString(event.start),
       time: formatTimeString(event.start),
+      startTime: formatTimeString(event.start),
       endTime: formatTimeString(event.end),
       duration: calculateDurationMinutes(event.start, event.end).toString(),
       serviceID: event.type || event.serviceName || 'other',
@@ -1187,20 +1138,9 @@ export async function createBookingInFirestore(
       updatedAt: serverTimestamp(),
     };
     
-    console.log('💾 Creating booking in Firestore:', {
-      stylistAccountId,
-      teamMemberId,
-      providerName: bookingData.providerName || '(can be fetched from profile)',
-      userId: bookingData.userId,
-      clientName: '(will be fetched from clients collection)',
-      date: bookingData.date,
-      time: bookingData.time,
-      serviceName: bookingData.serviceName,
-    });
     
     const docRef = await addDoc(bookingsRef, bookingData);
 
-    console.log('✅ Booking created successfully with ID:', docRef.id);
 
     const orderIdToLink =
       (options?.firestoreOrderId && String(options.firestoreOrderId).trim()) ||
@@ -1218,7 +1158,6 @@ export async function createBookingInFirestore(
     // This ensures the client document always reflects the latest booking
     if (event.clientId) {
       try {
-        console.log('🔄 Updating client upcomingAppointment after booking creation...');
         const { clientsFirebaseApi } = await import('../clients/firebase-clients-api');
         const { getClientId } = await import('../clients/phone-utils');
         const { doc, getDoc } = await import('firebase/firestore');
@@ -1236,9 +1175,17 @@ export async function createBookingInFirestore(
           const userSnap = await getDoc(userRef);
           if (userSnap.exists()) {
             const userData = userSnap.data();
-            clientPhone = userData.phone || userData.phoneNumber || '';
-            userName = userData.name || userData.displayName || userName || '';
-            userEmail = userData.email || null;
+            clientPhone =
+              resolveClientPhone(userData as Record<string, unknown>) ||
+              userData.phoneNumber ||
+              userData.phone ||
+              '';
+            userName = resolveClientDisplayName(
+              userData as Record<string, unknown>,
+              event.clientName || null
+            );
+            const clientProfile = (userData as { clientProfile?: { email?: string } }).clientProfile;
+            userEmail = clientProfile?.email || userData.email || null;
             userCity = userData.city || null;
             userDistrict = userData.district || userData.area || null;
           }
@@ -1274,14 +1221,8 @@ export async function createBookingInFirestore(
           };
           
           await clientsFirebaseApi.updateUpcomingAppointment(clientId, upcomingAppointment);
-          console.log('✅ Updated client upcomingAppointment in Firestore:', {
-            clientId,
-            appointmentId: docRef.id,
-            scheduledFor: event.start.toISOString(),
-          });
         } else {
           // Client doesn't exist - create it first, then set upcomingAppointment
-          console.log('⚠️ Client not found, creating new client...');
           
           // Create client with upcomingAppointment
           // CRITICAL: Use stylistID (salon/provider ID) not providerId (team member ID)
@@ -1309,10 +1250,6 @@ export async function createBookingInFirestore(
           };
           
           await clientsFirebaseApi.updateUpcomingAppointment(clientId, upcomingAppointment);
-          console.log('✅ Created new client and set upcomingAppointment:', {
-            clientId,
-            appointmentId: docRef.id,
-          });
         }
       } catch (clientUpdateError) {
         // Don't fail the booking creation if client update fails
@@ -1355,7 +1292,6 @@ export async function createPersonalEventInFirestore(
     providerId: payload.employeeId,
     providerName: providerName || '',
     stylistId: stylistAccountId,
-    stylistID: stylistAccountId,
     teamMemberId: payload.employeeId,
     userId: '',
     date: formatDateString(payload.start),

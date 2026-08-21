@@ -1,11 +1,316 @@
 {
+  // Example (Standard Edition):
+  //
+  // "indexes": [
+  //   {
+  //     "collectionGroup": "widgets",
+  //     "queryScope": "COLLECTION",
+  //     "fields": [
+  //       { "fieldPath": "foo", "arrayConfig": "CONTAINS" },
+  //       { "fieldPath": "bar", "mode": "DESCENDING" }
+  //     ]
+  //   },
+  //
+  //  "fieldOverrides": [
+  //    {
+  //      "collectionGroup": "widgets",
+  //      "fieldPath": "baz",
+  //      "indexes": [
+  //        { "order": "ASCENDING", "queryScope": "COLLECTION" }
+  //      ]
+  //    },
+  //   ]
+  // ]
+  //
+  // Example (Enterprise Edition):
+  //
+  // "indexes": [
+  //   {
+  //     "collectionGroup": "reviews",
+  //     "queryScope": "COLLECTION_GROUP",
+  //     "apiScope": "MONGODB_COMPATIBLE_API",
+  //     "density": "DENSE",
+  //     "multikey": false,
+  //     "fields": [
+  //       { "fieldPath": "baz", "mode": "ASCENDING" }
+  //     ]
+  //   },
+  //   {
+  //     "collectionGroup": "items",
+  //     "queryScope": "COLLECTION_GROUP",
+  //     "apiScope": "MONGODB_COMPATIBLE_API",
+  //     "density": "SPARSE_ANY",
+  //     "multikey": true,
+  //     "fields": [
+  //       { "fieldPath": "baz", "mode": "ASCENDING" }
+  //     ]
+  //   },
+  // ]
+  //
+  // Shared with ProviderApp-updated-main — keep both firestore.indexes.json files identical.
   "indexes": [
+    {
+      "collectionGroup": "bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "providerId", "mode": "ASCENDING" },
+        { "fieldPath": "date", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "date", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "date", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistID", "mode": "ASCENDING" },
+        { "fieldPath": "date", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "orderId", "mode": "ASCENDING" },
+        { "fieldPath": "userId", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "orderId", "mode": "ASCENDING" },
+        { "fieldPath": "stylistId", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "bookingId", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "employeeRole", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "role", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "reviews",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "orderId", "mode": "ASCENDING" },
+        { "fieldPath": "userId", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "providerReviews",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "orderId", "mode": "ASCENDING" },
+        { "fieldPath": "stylistId", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "clients",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "phoneE164", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "clients",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "userId", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookingChats",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "lastMessageAt", "mode": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookingChats",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "hiddenForUser", "mode": "ASCENDING" },
+        { "fieldPath": "lastMessageAt", "mode": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookingChats",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "lastMessageAt", "mode": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookingChats",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "stylistId", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookingChats",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "hiddenForUser", "mode": "ASCENDING" },
+        { "fieldPath": "expiresAt", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "serviceTier", "mode": "ASCENDING" },
+        { "fieldPath": "travelApprovalStatus", "mode": "ASCENDING" },
+        { "fieldPath": "travelApprovalDeadlineAt", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "serviceTier", "mode": "ASCENDING" },
+        { "fieldPath": "travelApprovalStatus", "mode": "ASCENDING" },
+        { "fieldPath": "travelDepositDeadlineAt", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "bookings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "bookingStatus", "mode": "ASCENDING" },
+        { "fieldPath": "travelDepositDeadlineAt", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "promoCode", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistID", "mode": "ASCENDING" },
+        { "fieldPath": "promoCode", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "promoCode", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "stylistID", "mode": "ASCENDING" },
+        { "fieldPath": "promoCode", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "stylistId", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "stylistID", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "orders",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "serviceTier", "mode": "ASCENDING" },
+        { "fieldPath": "travelApprovalStatus", "mode": "ASCENDING" }
+      ]
+    },
     {
       "collectionGroup": "supportConversations",
       "queryScope": "COLLECTION",
       "fields": [
-        { "fieldPath": "userId", "order": "ASCENDING" },
-        { "fieldPath": "sourceApp", "order": "ASCENDING" }
+        { "fieldPath": "userId", "mode": "ASCENDING" },
+        { "fieldPath": "sourceApp", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "stylistSubscriptions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "mode": "ASCENDING" },
+        { "fieldPath": "nextBillingAt", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "stylistSubscriptions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "status", "mode": "ASCENDING" },
+        { "fieldPath": "gracePeriodEndsAt", "mode": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "stylistBillingPayments",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "stylistId", "mode": "ASCENDING" },
+        { "fieldPath": "createdAt", "mode": "DESCENDING" }
       ]
     }
   ],

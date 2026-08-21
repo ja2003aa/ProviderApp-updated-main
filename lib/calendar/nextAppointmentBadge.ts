@@ -1,4 +1,5 @@
 import { coerceToDate } from './bookingDateTime';
+import { formatGregorianDate } from '../utils';
 
 function startOfLocalDay(date: Date): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -15,10 +16,7 @@ function isTomorrow(appointmentStart: Date, now: Date): boolean {
 }
 
 function formatFutureAppointmentDate(date: Date): string {
-  const dayName = date.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
-  const dayNumber = date.getDate();
-  const monthName = date.toLocaleDateString('ar-SA-u-nu-latn', { month: 'long' });
-  return `${dayName} ${dayNumber} ${monthName}`;
+  return formatGregorianDate(date);
 }
 
 function formatCountdownClock(totalMinutes: number): string {

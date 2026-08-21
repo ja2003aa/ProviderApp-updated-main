@@ -2,20 +2,19 @@ import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
-  ScrollView,
+  Pressable,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { AppHeader, MoreSubpageHeader } from '../../components/ui';
+import { SupportPageShell } from '../../components/support/SupportPageShell';
 import { useAuth } from '../../context/AuthContext';
 import { useTabScreenBottomPadding } from '../../hooks/useTabScreenBottomPadding';
-import { openSupportConversation } from '../../lib/openSupport';
-import { Rtl } from '../../lib/setupRTL';
+import { openSupportConversation, SUPPORT_INBOX_PATH } from '../../lib/openSupport';
 import {
   getSupportCategoryLabel,
   type SupportCategory,
@@ -24,6 +23,7 @@ import {
   createSupportConversation,
   fetchProviderSupportContext,
 } from '../../services/supportChatService';
+import { SUPPORT_ROW_LTR } from './supportLayout';
 import { supportInboxStyles as styles } from './supportInboxStyles';
 
 const CATEGORIES: SupportCategory[] = [
@@ -36,7 +36,7 @@ const CATEGORIES: SupportCategory[] = [
 ];
 
 export default function NewSupportTicketScreen() {
-  const tabBottomPadding = useTabScreenBottomPadding();
+  const tabBottomPadding = useTabScreenBottomPadding(16);
   const { firebaseUser, user } = useAuth();
   const uid = firebaseUser?.uid || user?.id || '';
 
@@ -55,6 +55,7 @@ export default function NewSupportTicketScreen() {
       return;
     }
 
+    Keyboard.dismiss();
     setSubmitting(true);
     try {
       const context = await fetchProviderSupportContext(uid);
@@ -68,28 +69,35 @@ export default function NewSupportTicketScreen() {
         category,
       });
       openSupportConversation(conversationId);
-    } catch (error: any) {
-      Alert.alert('تعذّر الإرسال', error?.message || 'حاولي مرة أخرى.');
+    } catch (error: unknown) {
+      const errMessage = error instanceof Error ? error.message : 'حاولي مرة أخرى.';
+      Alert.alert('تعذّر الإرسال', errMessage);
     } finally {
       setSubmitting(false);
     }
   };
 
+  if (!uid) {
+    return (
+      <SupportPageShell title="محادثة جديدة" backHref={SUPPORT_INBOX_PATH} showFab={false}>
+        <View style={styles.centerBox}>
+          <Text style={styles.loginText}>سجّلي الدخول لبدء محادثة مع الدعم</Text>
+        </View>
+      </SupportPageShell>
+    );
+  }
+
   return (
-    <SafeAreaView style={styles.screen} edges={['left', 'right']}>
-      <AppHeader />
-      <MoreSubpageHeader title="محادثة جديدة" />
+    <SupportPageShell title="محادثة جديدة" backHref={SUPPORT_INBOX_PATH} showFab={false}>
       <KeyboardAvoidingView
-        style={{ flex: 1 }}
+        style={styles.formShell}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
       >
-        <ScrollView
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: tabBottomPadding }}
-        >
-          <View style={styles.composeCard}>
-            <Text style={[styles.label, Rtl.text]}>نوع الاستفسار</Text>
-            <View style={styles.categoryRow}>
+        <View style={styles.form}>
+          <View style={styles.categorySection}>
+            <Text style={styles.formLabel}>نوع الاستفسار</Text>
+            <View style={[styles.categoryRow, SUPPORT_ROW_LTR]}>
               {CATEGORIES.map((item) => {
                 const active = item === category;
                 return (
@@ -99,47 +107,47 @@ export default function NewSupportTicketScreen() {
                     onPress={() => setCategory(item)}
                     activeOpacity={0.75}
                   >
-                    <Text
-                      style={[
-                        styles.categoryChipText,
-                        active && styles.categoryChipTextActive,
-                        Rtl.text,
-                      ]}
-                    >
+                    <Text style={[styles.categoryChipText, active && styles.categoryChipTextActive]}>
                       {getSupportCategoryLabel(item)}
                     </Text>
                   </TouchableOpacity>
                 );
               })}
             </View>
-
-            <Text style={[styles.label, Rtl.text]}>رسالتكِ</Text>
-            <TextInput
-              style={[styles.messageInput, Rtl.textInput]}
-              value={message}
-              onChangeText={setMessage}
-              placeholder="اشرحي مشكلتكِ أو استفساركِ بالتفصيل..."
-              placeholderTextColor="#999"
-              multiline
-              editable={!submitting}
-              textAlignVertical="top"
-            />
-
-            <TouchableOpacity
-              style={[styles.submitBtn, submitting && styles.submitBtnDisabled]}
-              onPress={handleSubmit}
-              disabled={submitting}
-              activeOpacity={0.85}
-            >
-              {submitting ? (
-                <ActivityIndicator color="#fff" />
-              ) : (
-                <Text style={[styles.submitBtnText, Rtl.text]}>إرسال إلى الدعم</Text>
-              )}
-            </TouchableOpacity>
           </View>
-        </ScrollView>
+
+          <Text style={styles.formLabel}>كيف يمكننا مساعدتك؟</Text>
+          <TextInput
+            style={styles.formInput}
+            placeholder="اكتبي سؤالك أو مشكلتك هنا..."
+            placeholderTextColor="#AEAEB2"
+            value={message}
+            onChangeText={setMessage}
+            multiline
+            textAlignVertical="top"
+            maxLength={2000}
+            editable={!submitting}
+          />
+        </View>
+
+        <View style={[styles.formFooter, { paddingBottom: tabBottomPadding }]}>
+          <Pressable
+            onPress={() => void handleSubmit()}
+            disabled={!message.trim() || submitting}
+            style={[
+              styles.primaryButton,
+              styles.submitButton,
+              (!message.trim() || submitting) && styles.primaryButtonDisabled,
+            ]}
+          >
+            {submitting ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.primaryButtonText}>إرسال</Text>
+            )}
+          </Pressable>
+        </View>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </SupportPageShell>
   );
 }

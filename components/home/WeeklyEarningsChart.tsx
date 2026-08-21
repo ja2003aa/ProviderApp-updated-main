@@ -3,7 +3,7 @@ import { Dimensions, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 const CHART_HEIGHT = 160;
 const ACCENT = '#9884b4';
-const LAST_WEEK_COLOR = 'rgba(152, 132, 180, 0.45)';
+const LAST_WEEK_COLOR = 'rgba(142, 142, 147, 0.45)';
 
 type Props = {
   labels: string[];

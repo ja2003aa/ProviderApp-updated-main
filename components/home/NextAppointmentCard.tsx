@@ -104,7 +104,7 @@ const styles = StyleSheet.create({
     fontFamily: 'NotoNaskhArabic_500Medium',
     fontSize: 12,
     color: NEUTRAL.textTertiary,
-    textAlign: 'left',
+    alignSelf: 'flex-start',
   },
   topEnd: {
     flexDirection: 'row',

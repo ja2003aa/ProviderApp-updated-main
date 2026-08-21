@@ -1,23 +1,7 @@
-import { Platform, StyleSheet } from 'react-native';
-import { DesignSystem } from '../../utils/designSystem';
+import { StyleSheet } from 'react-native';
 
-const PURPLE = DesignSystem.colors.primary;
-const BUBBLE_MINE = DesignSystem.colors.primaryLighter;
-
-/** خلفية المحادثة — بيج فاتح جداً */
-export const CHAT_WALLPAPER = '#F7F4F0';
-
-/** طبقة شفافة فوق الـ blur — تُضبط مع ChatGlassBar */
-export const CHAT_BAR_BG = 'rgba(255, 255, 255, 0.20)';
-
-const HEADER_TEXT = {
-  textAlign: 'right' as const,
-  writingDirection: 'rtl' as const,
-};
-
-const BODY_TEXT = {
-  textAlign: 'left' as const,
-};
+const PURPLE = '#9884b4';
+const CHAT_CHROME_BG = '#fafafa';
 
 export function bubbleAlignStyle(mine: boolean) {
   return { alignSelf: mine ? ('flex-start' as const) : ('flex-end' as const) };
@@ -26,64 +10,82 @@ export function bubbleAlignStyle(mine: boolean) {
 export const bookingChatScreenStyles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: CHAT_WALLPAPER,
+    backgroundColor: '#fff',
   },
   header: {
-    backgroundColor: 'transparent',
+    backgroundColor: CHAT_CHROME_BG,
   },
   headerRow: {
-    flexDirection: 'row',
+    flexDirection: 'row-reverse',
     alignItems: 'center',
-    gap: 6,
+    gap: 12,
     width: '100%',
-    minHeight: 34,
+    minHeight: 40,
   },
   headerBackBtn: {
-    marginRight: -2,
+    width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  headerSpacer: {
+    width: 40,
+  },
+  headerIdentity: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row-reverse',
+    alignItems: 'center',
+    gap: 10,
   },
   headerTextCol: {
     flex: 1,
     minWidth: 0,
+    justifyContent: 'center',
+    alignItems: 'flex-start',
   },
   headerAvatar: {
-    marginHorizontal: 2,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#EDE8F3',
+    flexShrink: 0,
   },
   headerTitle: {
     width: '100%',
-    fontSize: 16,
-    lineHeight: 20,
+    fontSize: 17,
     fontWeight: '700',
-    color: '#333333',
-    includeFontPadding: false,
-    ...HEADER_TEXT,
+    color: '#333',
+    textAlign: 'left',
+    writingDirection: 'rtl',
   },
   headerSub: {
     width: '100%',
     fontSize: 12,
-    color: '#667781',
+    color: '#888',
     marginTop: 2,
-    lineHeight: 16,
-    includeFontPadding: false,
-    ...HEADER_TEXT,
+    lineHeight: 18,
+    textAlign: 'left',
+    writingDirection: 'rtl',
   },
   typing: {
-    paddingVertical: 5,
-    color: '#667781',
+    paddingVertical: 6,
+    color: PURPLE,
     fontSize: 12,
-    backgroundColor: 'transparent',
-    ...HEADER_TEXT,
+    textAlign: 'left',
+    writingDirection: 'rtl',
   },
   listWrap: {
     flex: 1,
-    backgroundColor: CHAT_WALLPAPER,
+    backgroundColor: '#fff',
   },
   chatRoot: {
     flex: 1,
-    backgroundColor: CHAT_WALLPAPER,
+    backgroundColor: '#fff',
   },
   chatList: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'transparent',
+    backgroundColor: '#fff',
   },
   chatOverlayTop: {
     position: 'absolute',
@@ -108,30 +110,31 @@ export const bookingChatScreenStyles = StyleSheet.create({
     borderRadius: 18,
     paddingHorizontal: 14,
     paddingVertical: 10,
-    overflow: 'hidden',
+  },
+  bubbleAudio: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    minWidth: 248,
   },
   bubbleMine: {
-    backgroundColor: BUBBLE_MINE,
+    backgroundColor: PURPLE,
     borderBottomEndRadius: 6,
   },
   bubbleTheirs: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: '#f0edf5',
     borderBottomStartRadius: 6,
   },
   msg: {
     fontSize: 15,
     lineHeight: 22,
-    color: '#333333',
-    ...BODY_TEXT,
+    textAlign: 'left',
+    writingDirection: 'rtl',
   },
   msgMine: {
-    color: '#333333',
+    color: '#fff',
   },
   audioRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    minWidth: 140,
+    alignSelf: 'stretch',
   },
   metaRow: {
     flexDirection: 'row',
@@ -145,10 +148,10 @@ export const bookingChatScreenStyles = StyleSheet.create({
   },
   metaTime: {
     fontSize: 10,
-    color: '#667781',
+    color: 'rgba(255,255,255,0.75)',
   },
   metaTimeTheirs: {
-    color: '#667781',
+    color: '#999',
   },
   image: {
     width: 200,
@@ -157,52 +160,42 @@ export const bookingChatScreenStyles = StyleSheet.create({
     marginBottom: 4,
   },
   composer: {
-    backgroundColor: 'transparent',
+    borderTopWidth: 1,
+    borderTopColor: '#eee',
+    backgroundColor: CHAT_CHROME_BG,
   },
   composerRow: {
-    flexDirection: 'row',
+    flexDirection: 'row-reverse',
     alignItems: 'flex-end',
-    gap: 8,
+    gap: 10,
   },
   input: {
     flex: 1,
-    minHeight: 40,
+    minHeight: 44,
     maxHeight: 120,
-    borderWidth: 0,
-    borderRadius: 20,
-    paddingHorizontal: 12,
-    paddingVertical: Platform.OS === 'ios' ? 8 : 7,
+    borderWidth: 1,
+    borderColor: '#ddd',
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
     fontSize: 15,
-    lineHeight: 20,
-    backgroundColor: '#FFFFFF',
-    color: '#333333',
+    backgroundColor: '#fff',
     textAlign: 'right',
     writingDirection: 'rtl',
-    ...Platform.select({
-      ios: {
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.06,
-        shadowRadius: 2,
-      },
-      android: {
-        elevation: 1,
-      },
-    }),
   },
   iconBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'transparent',
+    backgroundColor: '#eee',
   },
   iconBtnPressed: {
-    opacity: 0.65,
+    opacity: 0.85,
   },
   iconBtnRecording: {
-    backgroundColor: 'rgba(198, 40, 40, 0.12)',
+    backgroundColor: '#fdecea',
   },
   sendBtn: {
     backgroundColor: PURPLE,
@@ -211,26 +204,28 @@ export const bookingChatScreenStyles = StyleSheet.create({
     opacity: 0.9,
   },
   sendBtnDisabled: {
-    opacity: 0.4,
-    backgroundColor: '#A0A0A0',
+    opacity: 0.45,
   },
   recordingBanner: {
-    backgroundColor: 'rgba(253, 236, 234, 0.92)',
-    paddingVertical: 7,
+    backgroundColor: '#fdecea',
+    paddingVertical: 8,
     alignItems: 'center',
   },
   recordingText: {
     color: '#c62828',
     fontSize: 13,
-    textAlign: 'center',
+    textAlign: 'left',
+    writingDirection: 'rtl',
   },
   closed: {
-    color: '#667781',
+    color: '#666',
     textAlign: 'center',
     writingDirection: 'rtl',
   },
   expiredBanner: {
-    backgroundColor: 'transparent',
-    paddingVertical: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#eee',
+    backgroundColor: CHAT_CHROME_BG,
+    paddingVertical: 14,
   },
 });

@@ -17,6 +17,14 @@ export function formatGregorianDateNumeric(date: Date): string {
   return `\u200F${day}/${month}/${year}`;
 }
 
+/** Gregorian date as YYYY/MM/DD with Latin digits for right-aligned fields. */
+export function formatGregorianDateYmd(date: Date): string {
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = date.getFullYear();
+  return `${year}/${month}/${day}`;
+}
+
 const WEEKDAY_SHORT_AR = [
   'الأحد',
   'الإثنين',

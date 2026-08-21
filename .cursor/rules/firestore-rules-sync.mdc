@@ -1,0 +1,13 @@
+---
+description: firestore.rules is synced from my-app — do not edit alone
+globs: firestore.rules
+alwaysApply: false
+---
+
+# Firestore rules — synced from my-app
+
+This file is copied from `../my-app/firestore.rules`. Do not edit it here alone.
+
+- Change rules in **my-app**, then run `npm run sync:firestore-rules` from my-app.
+- Before Firebase deploy here, run `npm run check:firestore-rules`.
+- Deploy rules from my-app: `npm run deploy:rules`.

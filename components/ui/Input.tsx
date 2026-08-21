@@ -1,12 +1,24 @@
 import React from 'react';
-import { View, Text, TextInput, StyleSheet, TextInputProps, ViewStyle, TextStyle } from 'react-native';
+import {
+  View,
+  Text,
+  TextInput,
+  StyleSheet,
+  TextInputProps,
+  ViewStyle,
+  TextStyle,
+  Platform,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { DesignSystem } from '../../utils/designSystem';
+
+const SEARCH_BAR_HEIGHT = 40;
 
 interface InputProps extends TextInputProps {
   label?: string;
   error?: string;
   icon?: keyof typeof Ionicons.glyphMap;
+  variant?: 'default' | 'search';
   containerStyle?: ViewStyle;
   inputStyle?: TextStyle;
 }
@@ -15,11 +27,12 @@ export function Input({
   label,
   error,
   icon,
+  variant = 'default',
   containerStyle,
   inputStyle,
   ...textInputProps
 }: InputProps) {
-  const { colors, typography, spacing, borderRadius } = DesignSystem;
+  const isSearch = variant === 'search';
 
   return (
     <View style={[styles.container, containerStyle]}>
@@ -28,23 +41,26 @@ export function Input({
       )}
       <View style={[
         styles.inputContainer,
+        isSearch && styles.inputContainerSearch,
         error && styles.inputContainerError,
       ]}>
         {icon && (
           <Ionicons
             name={icon}
-            size={20}
-            color={colors.textSecondary}
-            style={styles.icon}
+            size={isSearch ? 18 : 20}
+            color={isSearch ? DesignSystem.colors.textTertiary : DesignSystem.colors.textSecondary}
+            style={[styles.icon, isSearch && styles.searchIcon]}
           />
         )}
         <TextInput
           style={[
             styles.input,
-            icon && styles.inputWithIcon,
+            isSearch && styles.inputSearch,
+            icon && !isSearch && styles.inputWithIcon,
+            isSearch && icon && styles.inputSearchWithIcon,
             inputStyle,
           ]}
-          placeholderTextColor={colors.textTertiary}
+          placeholderTextColor={DesignSystem.colors.textTertiary}
           {...textInputProps}
         />
       </View>
@@ -76,6 +92,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: DesignSystem.spacing.md,
     paddingVertical: DesignSystem.spacing.sm,
   },
+  inputContainerSearch: {
+    height: SEARCH_BAR_HEIGHT,
+    borderWidth: 0,
+    borderRadius: SEARCH_BAR_HEIGHT / 2,
+    backgroundColor: DesignSystem.colors.white,
+    paddingHorizontal: 14,
+    paddingVertical: 0,
+    gap: 10,
+    ...Platform.select({
+      ios: {
+        shadowColor: '#000000',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.06,
+        shadowRadius: 3,
+      },
+      android: {
+        elevation: 1,
+      },
+      default: {},
+    }),
+  },
   inputContainerError: {
     borderColor: DesignSystem.colors.error,
   },
@@ -87,11 +124,23 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     padding: 0,
   },
+  inputSearch: {
+    fontFamily: DesignSystem.typography.fontFamily.regular,
+    fontSize: DesignSystem.typography.fontSize.base,
+    height: SEARCH_BAR_HEIGHT,
+    lineHeight: Platform.OS === 'ios' ? 20 : undefined,
+  },
+  inputSearchWithIcon: {
+    paddingEnd: 2,
+  },
   inputWithIcon: {
-    marginRight: DesignSystem.spacing.sm,
+    marginEnd: DesignSystem.spacing.sm,
   },
   icon: {
-    marginLeft: DesignSystem.spacing.sm,
+    marginStart: DesignSystem.spacing.xs,
+  },
+  searchIcon: {
+    marginStart: 0,
   },
   error: {
     fontFamily: DesignSystem.typography.fontFamily.regular,

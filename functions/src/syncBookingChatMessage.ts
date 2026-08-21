@@ -1,6 +1,6 @@
 import * as admin from 'firebase-admin';
-import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
+import * as functions from 'firebase-functions/v1';
 import { sendChatPushForMessage } from './chatPush';
 
 const BOOKING_CHATS = 'bookingChats';
@@ -16,12 +16,17 @@ function previewForMessage(type: string, text: string | null) {
   return (text || '').slice(0, 120);
 }
 
-export const syncBookingChatMessage = onDocumentCreated(
-  `${BOOKING_CHATS}/{chatId}/messages/{messageId}`,
-  async (event) => {
-    const chatId = event.params.chatId as string;
-    const messageId = event.params.messageId as string;
-    const message = event.data?.data();
+/**
+ * Gen 1 Firestore trigger — Firestore is me-central2 but Cloud Functions Gen2
+ * cannot deploy there; Gen1 + us-central1 works (same as recordPromoCodeUsageOnOrderCreate).
+ */
+export const syncBookingChatMessage = functions
+  .region('us-central1')
+  .firestore.document(`${BOOKING_CHATS}/{chatId}/messages/{messageId}`)
+  .onCreate(async (snap, context) => {
+    const chatId = context.params.chatId as string;
+    const messageId = context.params.messageId as string;
+    const message = snap.data();
     if (!message) return;
 
     const db = admin.firestore();
@@ -121,5 +126,4 @@ export const syncBookingChatMessage = onDocumentCreated(
         console.error('[syncBookingChatMessage] push failed', error);
       }
     }
-  }
-);
+  });

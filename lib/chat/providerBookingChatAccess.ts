@@ -1,5 +1,6 @@
 import type { Router } from 'expo-router';
 import type { CalendarEvent } from '../../types/calendar';
+import { isShowcaseId } from '../demo/showcaseSalon';
 import {
   buildClientChatId,
   ensureBookingChatForBooking,
@@ -49,7 +50,10 @@ export async function openBookingChatForBooking(
     booking?: Record<string, unknown>;
   }
 ) {
-  const chatId = await ensureBookingChatForBooking(
+  const chatId = buildClientChatId(params.stylistId, params.userId);
+  router.push(bookingChatPath(chatId) as never);
+
+  void ensureBookingChatForBooking(
     params.bookingId,
     params.booking ?? {
       userId: params.userId,
@@ -57,8 +61,9 @@ export async function openBookingChatForBooking(
       clientNameSnapshot: params.clientName,
     },
     { name: params.clientName }
-  );
-  router.push(bookingChatPath(chatId) as never);
+  ).catch((error) => {
+    console.warn('[openBookingChatForBooking] ensure failed:', error);
+  });
 }
 
 export async function openBookingChatFromEvent(
@@ -66,18 +71,21 @@ export async function openBookingChatFromEvent(
   event: CalendarEvent,
   stylistId: string
 ) {
+  if (isShowcaseId(event.id) || isShowcaseId(event.bookingDocumentId) || isShowcaseId(event.clientId)) {
+    return;
+  }
   if (!event.clientId) {
     throw new Error('بيانات العميلة غير مكتملة لفتح المحادثة');
   }
 
   const bookingId = event.bookingDocumentId;
+  const chatId = buildClientChatId(stylistId, event.clientId);
+  router.push(bookingChatPath(chatId) as never);
+
   if (bookingId) {
-    await openBookingChatForBooking(router, {
+    void ensureBookingChatForBooking(
       bookingId,
-      userId: event.clientId,
-      stylistId,
-      clientName: event.clientName,
-      booking: {
+      {
         userId: event.clientId,
         stylistId,
         clientNameSnapshot: event.clientName,
@@ -86,14 +94,18 @@ export async function openBookingChatFromEvent(
         endTime: event.end ? new Date(event.end).toTimeString().slice(0, 5) : null,
         serviceNameSnapshot: event.serviceName || event.title,
       },
+      { name: event.clientName }
+    ).catch((error) => {
+      console.warn('[openBookingChatFromEvent] ensure failed:', error);
     });
     return;
   }
 
-  const chatId = await ensureClientSalonChat(stylistId, event.clientId, {
+  void ensureClientSalonChat(stylistId, event.clientId, {
     name: event.clientName,
+  }).catch((error) => {
+    console.warn('[openBookingChatFromEvent] ensureClientSalonChat failed:', error);
   });
-  router.push(bookingChatPath(chatId) as never);
 }
 
 export async function resolveBookingChatPath(idOrBookingId: string): Promise<string> {

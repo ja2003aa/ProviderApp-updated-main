@@ -127,6 +127,26 @@ async function resolveClientName(
   return name || 'عميلة';
 }
 
+const GREGORIAN_MONTHS_AR = [
+  'يناير',
+  'فبراير',
+  'مارس',
+  'أبريل',
+  'مايو',
+  'يونيو',
+  'يوليو',
+  'أغسطس',
+  'سبتمبر',
+  'أكتوبر',
+  'نوفمبر',
+  'ديسمبر',
+] as const;
+
+function formatGregorianDateLabel(dt: DateTime): string {
+  const month = GREGORIAN_MONTHS_AR[dt.month - 1] || '';
+  return `${dt.day} ${month} ${dt.year}`;
+}
+
 export function formatAppointmentWhen(booking: BookingRecord): string {
   const dateYmd = String(booking.date || '').slice(0, 10);
   const time = String(booking.time || booking.startTime || '').trim();
@@ -135,7 +155,7 @@ export function formatAppointmentWhen(booking: BookingRecord): string {
   }
 
   const dt = DateTime.fromISO(dateYmd, { zone: SAUDI_TZ });
-  const dateLabel = dt.isValid ? dt.setLocale('ar').toFormat('EEEE d MMMM') : dateYmd;
+  const dateLabel = dt.isValid ? formatGregorianDateLabel(dt) : dateYmd;
   return time ? `${dateLabel} • ${time}` : dateLabel;
 }
 

@@ -21,6 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { DesignSystem } from '../../utils/designSystem';
 import { CustomTextInput } from "../../components/ui/CustomTextInput";
+import { formatGregorianDate } from '../../lib/utils';
 
 
 const ACCENT = DesignSystem.colors.primary;
@@ -356,7 +357,7 @@ export function EmployeeAccountModal({
                   <Text style={styles.label}>التاريخ</Text>
                   <TouchableOpacity style={styles.dateButton} onPress={() => setShowSingleDatePicker(true)}>
                     <Text style={styles.dateButtonText}>
-                      {singleOffDate ? singleOffDate.toLocaleDateString('en-US') : 'اختاري التاريخ'}
+                      {singleOffDate ? formatGregorianDate(singleOffDate) : 'اختاري التاريخ'}
                     </Text>
                     <Ionicons name="calendar-outline" size={20} color={ACCENT} />
                   </TouchableOpacity>
@@ -416,7 +417,7 @@ export function EmployeeAccountModal({
                     <Text style={styles.label}>تاريخ البداية</Text>
                     <TouchableOpacity style={styles.dateButton} onPress={() => setShowRangeStartPicker(true)}>
                       <Text style={styles.dateButtonText}>
-                        {rangeStartDate ? rangeStartDate.toLocaleDateString('en-US') : 'اختاري تاريخ البداية'}
+                        {rangeStartDate ? formatGregorianDate(rangeStartDate) : 'اختاري تاريخ البداية'}
                       </Text>
                       <Ionicons name="calendar-outline" size={20} color={ACCENT} />
                     </TouchableOpacity>
@@ -472,7 +473,7 @@ export function EmployeeAccountModal({
                     <Text style={styles.label}>تاريخ النهاية</Text>
                     <TouchableOpacity style={styles.dateButton} onPress={() => setShowRangeEndPicker(true)}>
                       <Text style={styles.dateButtonText}>
-                        {rangeEndDate ? rangeEndDate.toLocaleDateString('en-US') : 'اختاري تاريخ النهاية'}
+                        {rangeEndDate ? formatGregorianDate(rangeEndDate) : 'اختاري تاريخ النهاية'}
                       </Text>
                       <Ionicons name="calendar-outline" size={20} color={ACCENT} />
                     </TouchableOpacity>

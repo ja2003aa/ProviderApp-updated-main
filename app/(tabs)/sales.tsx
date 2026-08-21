@@ -15,6 +15,7 @@ import {
   Platform,
 } from "react-native";
 import { useFonts, NotoNaskhArabic_400Regular, NotoNaskhArabic_500Medium, NotoNaskhArabic_600SemiBold, NotoNaskhArabic_700Bold } from "@expo-google-fonts/noto-naskh-arabic";
+import { formatGregorianDate, formatAppTime } from "../../lib/utils";
 import { Calendar, LocaleConfig } from "react-native-calendars";
 import { Ionicons } from "@expo/vector-icons";
 import { Dimensions } from "react-native";
@@ -23,6 +24,7 @@ import * as Sharing from "expo-sharing";
 import { SimpleBarChart } from "../../components/home/SimpleBarChart";
 import { AnimatedSegmentToggle } from "../../components/ui/AnimatedSegmentToggle";
 import { ClientNameWithAvatar } from "../../components/clients/ClientNameWithAvatar";
+import { TapTouchCapture } from "../../components/DemoTapOverlay";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useTabScreenBottomPadding } from "../../hooks/useTabScreenBottomPadding";
 import { Picker } from "@react-native-picker/picker";
@@ -55,6 +57,7 @@ import {
   hasPendingCustomerSettlement,
 } from "../../lib/sales/settlementHelpers";
 import { formatSar, formatSarLtr } from "../../lib/currency/sar";
+import { Rtl } from "../../lib/setupRTL";
 import {
   OFF_APP_PAYMENT_LABEL_AR,
   ledgerGatewayLabelAr,
@@ -66,12 +69,12 @@ import {
 
 const ACCENT = DesignSystem.colors.primary;
 const DS = DesignSystem.colors;
-const NEUTRAL_BG = "#f3f3f8";
+const NEUTRAL_BG = "#f2f2f7";
 const NEUTRAL_BORDER = "#e5e5ef";
 const NEUTRAL_ICON = "#666666";
 const SUBTLE_FILL = NEUTRAL_BG;
 const SUBTLE_BORDER = NEUTRAL_BORDER;
-const CHIP_IDLE_BG = "#f3f3f8";
+const CHIP_IDLE_BG = "#f2f2f7";
 const CHIP_IDLE_BORDER = "#e5e5ef";
 /** غلاف ثابت يمنع ميل التقويم تحت forceRTL؛ الصفوف نفسها RTL عبر row-reverse */
 const CALENDAR_LTR = { direction: "ltr" as const };
@@ -113,41 +116,18 @@ const localDateYmd = (date: Date): string => {
   return `${year}-${month}-${day}`;
 };
 
-// Helper to format date - uses date directly from database without conversion
-// Displays in Gregorian format as stored in database
+// Helper to format date — Gregorian Arabic months, Latin digits: 8 أغسطس 2026
 const formatDate = (dateString: string): string => {
-  // If dateString is already in YYYY-MM-DD format, use it directly
   if (/^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
-    // Parse YYYY-MM-DD as local date to avoid UTC conversion
-    const [year, month, day] = dateString.split('-').map(Number);
-    const date = new Date(year, month - 1, day);
-    
-    // Format using Gregorian calendar (as stored in database)
-    const monthNames = [
-      "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
-      "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
-    ];
-    
-    return `${day} ${monthNames[month - 1]} ${year}`;
-  } else {
-    // For other formats, use standard parsing
-    const date = new Date(dateString);
-    const monthNames = [
-      "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
-      "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
-    ];
-    return `${date.getDate()} ${monthNames[date.getMonth()]} ${date.getFullYear()}`;
+    const [year, month, day] = dateString.split("-").map(Number);
+    return formatGregorianDate(new Date(year, month - 1, day));
   }
+  return formatGregorianDate(dateString);
 };
 
 // Helper to format time
 const formatTime = (dateString: string): string => {
-  const date = new Date(dateString);
-  const hours = date.getHours();
-  const minutes = date.getMinutes();
-  const period = hours >= 12 ? "م" : "ص";
-  const displayHours = hours === 0 ? 12 : hours > 12 ? hours - 12 : hours;
-  return `${displayHours}:${minutes.toString().padStart(2, "0")} ${period}`;
+  return formatAppTime(dateString);
 };
 
 /** Appointment clock from booking (e.g. "10:00 AM" → "10:00 ص") */
@@ -255,7 +235,7 @@ async function printSalesLog(salesToPrint: Sale[], dateInfo: string) {
           الفترة: ${escapePrintHtml(dateInfo)}
         </div>
         <div class="header-info">
-          <span>تاريخ الطباعة: ${new Date().toLocaleDateString("ar-SA-u-nu-latn")}</span>
+          <span>تاريخ الطباعة: ${formatGregorianDate(new Date())}</span>
           <span>عدد العمليات: ${salesToPrint.length}</span>
           <span>إجمالي المبيعات: ${formatSarLtr(totalSales)}</span>
           <span>إجمالي المدفوع: ${formatSarLtr(totalPaid)}</span>
@@ -1415,6 +1395,7 @@ export default function SalesScreen() {
   const activeDates = getActiveDates();
 
   return (
+    <TapTouchCapture>
     <SafeAreaView style={styles.container} edges={['left', 'right']}>
       <AppHeader />
 
@@ -1473,7 +1454,7 @@ export default function SalesScreen() {
           <View style={styles.summaryPanel}>
             <View style={styles.summaryMetric}>
               <Text style={styles.summaryCardLabel}>إجمالي المبيعات</Text>
-              <Text style={styles.summaryCardValueHighlight}>{formatCurrency(summary.totalSales)}</Text>
+              <SarAmount amount={summary.totalSales} style={styles.summaryCardValueHighlight} inline />
             </View>
             <View style={styles.summaryDivider} />
             <View style={styles.summaryMetric}>
@@ -1483,7 +1464,7 @@ export default function SalesScreen() {
             <View style={styles.summaryDivider} />
             <View style={styles.summaryMetric}>
               <Text style={styles.summaryCardLabel}>متوسط الفاتورة</Text>
-              <Text style={styles.summaryCardValue}>{formatCurrency(summary.averageTicket)}</Text>
+              <SarAmount amount={summary.averageTicket} style={styles.summaryCardValue} inline />
             </View>
           </View>
         )}
@@ -1491,7 +1472,9 @@ export default function SalesScreen() {
         {/* Chart */}
         {Object.keys(dailySales).length > 0 && (
           <View style={styles.chartCard}>
-            <Text style={styles.chartTitle}>المبيعات اليومية</Text>
+            <View style={[styles.chartTitleRow, Rtl.rowLtr]}>
+              <Text style={styles.chartTitle}>المبيعات اليومية</Text>
+            </View>
             <View style={styles.chartContainer}>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 4 }}>
                 <SimpleBarChart
@@ -1649,6 +1632,7 @@ export default function SalesScreen() {
         }}
       />
     </SafeAreaView>
+    </TapTouchCapture>
   );
 }
 
@@ -2686,7 +2670,7 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   filterCalendarBtnActive: {
-    backgroundColor: "rgba(152, 132, 180, 0.15)",
+    backgroundColor: "rgba(0, 0, 0, 0.06)",
   },
   summaryPanel: {
     flexDirection: "row",
@@ -2739,11 +2723,19 @@ const styles = StyleSheet.create({
     borderColor: SALES_CARD_BORDER,
     ...SALES_CARD_SHADOW,
   },
+  chartTitleRow: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    alignItems: "center",
+    width: "100%",
+    marginBottom: 16,
+  },
   chartTitle: {
     fontFamily: "NotoNaskhArabic_700Bold",
     fontSize: 18,
     color: "#333333",
-    marginBottom: 16,
+    flexShrink: 1,
+    textAlign: "right",
   },
   chartContainer: {
     alignItems: "center",
@@ -3794,7 +3786,7 @@ const styles = StyleSheet.create({
   },
   toolbarIconBtnPressed: {
     opacity: 0.88,
-    backgroundColor: "rgba(152, 132, 180, 0.15)",
+    backgroundColor: "rgba(0, 0, 0, 0.06)",
   },
   addBtn: {
     flexDirection: "row",

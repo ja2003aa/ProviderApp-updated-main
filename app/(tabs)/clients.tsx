@@ -21,6 +21,7 @@ import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { Platform } from "react-native";
 import { formatSar, formatSarLtr } from "../../lib/currency/sar";
+import { formatGregorianDate, formatGregorianDateTime } from "../../lib/utils";
 import { clientsFirebaseApi } from "../../lib/clients/firebase-clients-api";
 import { providerFirebaseApi } from "../../lib/provider/firebase-provider-api";
 import type { ClientProfile, ClientTag, ClientVisit, LifecycleStage, LoyaltyTag } from "../../lib/clients/types";
@@ -29,6 +30,7 @@ import { useAuth } from "../../context/AuthContext";
 import { usePermissions } from "../../hooks/usePermissions";
 import { useTabScreenBottomPadding } from "../../hooks/useTabScreenBottomPadding";
 import { Card, Input, AppHeader, SarAmount } from "../../components/ui";
+import { TapTouchCapture } from "../../components/DemoTapOverlay";
 import { ClientPersonAvatar } from "../../components/clients/ClientNameWithAvatar";
 import { ClientRatingBadge } from "../../components/clients/ClientRatingBadge";
 import { collection, doc, getDoc, getDocs, limit, query as firestoreQuery, where } from "firebase/firestore";
@@ -44,8 +46,13 @@ import {
 import { resolveBookingVisitAmount } from "../../lib/clients/bookingVisitAmount";
 import { normalizeToE164 } from "../../lib/clients/phone-utils";
 import { bookingChatPath } from "../../lib/chat/providerBookingChatAccess";
-import { ensureBookingChatForBooking, ensureClientSalonChat } from "../../lib/chat/bookingChatService";
+import {
+  buildClientChatId,
+  ensureBookingChatForBooking,
+  ensureClientSalonChat,
+} from "../../lib/chat/bookingChatService";
 import { fetchClientReviewsSummaries } from "../../lib/reviews/clientReviewsSummary";
+import { getShowcaseClientRating, isShowcaseId } from "../../lib/demo/showcaseSalon";
 
 const ACCENT = DesignSystem.colors.primary;
 const CLIENTS_SCREEN_BG = "#f2f2f7";
@@ -179,6 +186,10 @@ export default function ClientsScreen() {
 
         return Promise.all(
           clients.map(async (client) => {
+            if (isShowcaseId(client.id) || isShowcaseId(client.userId)) {
+              return client;
+            }
+
             const userId = (client as { userId?: string | null }).userId;
             const bookings = userId ? bookingsByUser.get(userId) || [] : [];
             const summary = computeClientAppointmentSummary(bookings, now);
@@ -275,18 +286,14 @@ export default function ClientsScreen() {
   useEffect(() => {
     const loadStylistId = async () => {
       try {
-        console.log('🔍 Loading stylistId...', { userId: user?.id, userStylistId: user?.stylistId });
         // Always load provider profile to get stylistId (more reliable)
         // The profile.id is the stylistId
-        console.log('📥 Loading provider profile to get stylistId...');
         const profile = await providerFirebaseApi.getProfile();
-        console.log('✅ Got stylistId from profile:', profile.id);
         setStylistId(profile.id);
       } catch (error) {
         console.error('❌ Error loading stylistId:', error);
         // Try fallback: use user.stylistId if available
         if (user?.stylistId) {
-          console.log('⚠️ Using fallback stylistId from user:', user.stylistId);
           setStylistId(user.stylistId);
         } else {
           Alert.alert('خطأ', 'فشل في تحميل بيانات الصالون. يرجى المحاولة مرة أخرى.');
@@ -300,28 +307,26 @@ export default function ClientsScreen() {
 
   const load = useCallback(async () => {
     if (!stylistId) {
-      console.log('⏳ Waiting for stylistId...');
       return;
     }
 
     setLoading(true);
     try {
-      console.log('🔄 Loading clients for stylistId:', stylistId);
       // Use Firebase API with stylistId
       const list = await clientsFirebaseApi.listClientsFromClientAppBookings(
         stylistId,
         { query }
       );
-      console.log('✅ Loaded clients (raw):', list.length, 'clients');
-      console.log('📋 Client IDs:', list.map(c => c.id));
 
       // Attach lastVisit & upcomingAppointment based on bookings
       const enhanced = await attachAppointmentsToClients(list, stylistId);
-      console.log('✅ Clients after attaching appointments:', enhanced.length);
 
       const userIds = enhanced
         .map((client) => client.userId)
-        .filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+        .filter(
+          (id): id is string =>
+            typeof id === "string" && id.trim().length > 0 && !isShowcaseId(id)
+        );
       const summaries = await fetchClientReviewsSummaries(userIds, stylistId);
       const ratings: Record<string, number> = {};
       summaries.forEach((summary, userId) => {
@@ -394,7 +399,6 @@ export default function ClientsScreen() {
         ? [`telprompt:${digits}`, `tel:+${digits}`, `tel:${digits}`]
         : [`tel:+${digits}`, `tel:${digits}`];
 
-    console.log("📞 Dialing client phone:", { raw, e164, digits, urls });
 
     try {
       // Let the press animation finish before leaving the app (iOS can drop the open otherwise).
@@ -476,7 +480,8 @@ export default function ClientsScreen() {
       }
 
       const bookingId = await resolveClientBookingId(client);
-      let chatId: string;
+      const chatId = buildClientChatId(stylistId, userId);
+      router.push(bookingChatPath(chatId) as never);
 
       if (bookingId) {
         const bookingSnap = await getDoc(doc(db, "bookings", bookingId));
@@ -489,59 +494,34 @@ export default function ClientsScreen() {
             };
 
         if (!bookingData.userId || !bookingData.stylistId) {
-          Alert.alert(
-            "تعذر فتح المحادثة",
-            "بيانات العميلة أو الحجز غير مكتملة لفتح المحادثة."
-          );
           return;
         }
 
-        chatId = await ensureBookingChatForBooking(bookingId, bookingData, {
+        void ensureBookingChatForBooking(bookingId, bookingData, {
           name: client.name,
           avatarUrl: client.avatarUrl ?? null,
           avatarColorIndex: client.avatarColorIndex ?? null,
+        }).catch((error) => {
+          console.warn("ensureBookingChatForBooking failed:", error);
         });
       } else {
-        chatId = await ensureClientSalonChat(stylistId, userId, {
+        void ensureClientSalonChat(stylistId, userId, {
           name: client.name,
           avatarUrl: client.avatarUrl ?? null,
           avatarColorIndex: client.avatarColorIndex ?? null,
+        }).catch((error) => {
+          console.warn("ensureClientSalonChat failed:", error);
         });
       }
-
-      router.push(bookingChatPath(chatId) as never);
     } catch (error) {
       console.error("💬 handleOpenChat error:", error);
       Alert.alert("تعذر فتح المحادثة", "حدث خطأ أثناء فتح المحادثة. حاولي مرة أخرى.");
     }
   };
 
-  const formatDateTime = (iso?: string | null) => {
-    if (!iso) return "—";
-    try {
-      const date = new Date(iso);
-      return new Intl.DateTimeFormat("ar-SA-u-nu-latn", {
-        dateStyle: "full",
-        timeStyle: "short",
-      }).format(date);
-    } catch (error) {
-      return iso;
-    }
-  };
-
   const formatDateDay = (iso?: string | null) => {
     if (!iso) return "—";
-    try {
-      const date = new Date(iso);
-      return new Intl.DateTimeFormat("ar-SA-u-nu-latn", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-      }).format(date);
-    } catch (error) {
-      return iso;
-    }
+    return formatGregorianDate(iso);
   };
 
   const normalizeArabicDigits = normArDigits;
@@ -551,10 +531,13 @@ export default function ClientsScreen() {
   }
 
   return (
+    <>
+    <TapTouchCapture>
     <SafeAreaView style={{ flex: 1, backgroundColor: CLIENTS_SCREEN_BG }} edges={['left', 'right']}>
       <AppHeader />
       <View style={styles.header}>
         <Input
+          variant="search"
           placeholder="ابحث بالاسم أو الجوال"
           value={query}
           onChangeText={(t) => setQuery(normalizeArabicDigits(t))}
@@ -584,9 +567,12 @@ export default function ClientsScreen() {
         renderItem={({ item }) => (
           <ClientCard
             client={item}
-            averageClientRating={item.userId ? clientRatings[item.userId] : undefined}
+            averageClientRating={
+              getShowcaseClientRating(item.id) ??
+              getShowcaseClientRating(item.userId) ??
+              (item.userId ? clientRatings[item.userId] : undefined)
+            }
             onPress={() => {
-              console.log('Opening client card for:', item.name);
               setSelected(item);
             }}
             onCall={() => handleCall(item.phone || (item as { phoneE164?: string }).phoneE164 || "")}
@@ -596,6 +582,8 @@ export default function ClientsScreen() {
         )}
         keyboardShouldPersistTaps="handled"
       />
+    </SafeAreaView>
+    </TapTouchCapture>
 
       <ClientDetailModal
         visible={!!selected}
@@ -605,17 +593,13 @@ export default function ClientsScreen() {
         }}
         onCall={handleCall}
         onChat={handleOpenChat}
-        formatDateTime={formatDateTime}
+        formatDateTime={formatDateDay}
         onUpdate={(updated) => {
           setClients((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
           setSelected(updated);
         }}
       />
-
-
-      {/* inline edit handled inside ClientDetailModal */}
-
-    </SafeAreaView>
+    </>
   );
 }
 
@@ -672,18 +656,6 @@ function ClientCard({
                     <Text style={[styles.cardBadgeText, { color: "#d32f2f" }]}>محظورة</Text>
                   </View>
                 )}
-                {client.tags?.includes("vip") && (
-                  <View style={[styles.cardBadge, styles.cardBadgeVip]}>
-                    <Ionicons name="star" size={11} color="#c67a00" />
-                    <Text style={[styles.cardBadgeText, { color: "#c67a00" }]}>VIP</Text>
-                  </View>
-                )}
-                {client.tags?.includes("loyal") && !client.tags?.includes("vip") && (
-                  <View style={[styles.cardBadge, styles.cardBadgeLoyal]}>
-                    <Ionicons name="heart" size={11} color="#2e7d32" />
-                    <Text style={[styles.cardBadgeText, { color: "#2e7d32" }]}>مخلصة</Text>
-                  </View>
-                )}
               </View>
             </View>
 
@@ -703,12 +675,6 @@ function ClientCard({
               <Text style={styles.cardStatText}>{visits} زيارة</Text>
               <View style={styles.cardStatDot} />
               <Text style={styles.cardStatText}>{spent}</Text>
-              {(client.loyaltyPoints || 0) > 0 && (
-                <>
-                  <View style={styles.cardStatDot} />
-                  <Text style={styles.cardStatText}>{client.loyaltyPoints} نقطة</Text>
-                </>
-              )}
             </View>
           </View>
         </Pressable>
@@ -817,7 +783,7 @@ function ClientDetailModal({
 
   return (
     <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <SafeAreaView style={{ flex: 1, backgroundColor: "#fff" }}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: "#fff", direction: "rtl" }}>
         <View style={[styles.detailHeader, { justifyContent: "space-between" }]}>
           <TouchableOpacity onPress={onClose} style={styles.closeBtn} activeOpacity={0.7}>
             <Ionicons name="close" size={22} color="#333" />
@@ -938,11 +904,15 @@ function ClientDetailModal({
           </View>
 
           <View style={styles.detailCard}>
-            <Text style={styles.sectionTitle}>السجل والولاء</Text>
+            <Text style={styles.sectionTitle}>السجل</Text>
             <DetailRow
               icon="time-outline"
               label="آخر زيارة"
-              value={client.lastVisit ? `${formatDateTime(client.lastVisit.date)} · ${client.lastVisit.service}` : "—"}
+              value={
+                client.lastVisit
+                  ? `\u200F${formatDateTime(client.lastVisit.date)} · ${client.lastVisit.service}`
+                  : "—"
+              }
             />
             <DetailRow
               icon="calendar-outline"
@@ -950,7 +920,7 @@ function ClientDetailModal({
               value={(() => {
                 const upcoming = getEffectiveUpcomingAppointment(client);
                 return upcoming
-                  ? `${formatDateTime(upcoming.scheduledFor)} · ${upcoming.service}`
+                  ? `\u200F${formatDateTime(upcoming.scheduledFor)} · ${upcoming.service}`
                   : "—";
               })()}
             />
@@ -958,84 +928,19 @@ function ClientDetailModal({
             <DetailRow
               icon="cash-outline"
               label="إجمالي الإنفاق"
-              value={client.totalMoneySpent ? formatSar(client.totalMoneySpent) : formatSar(0)}
-            />
-            <DetailRow
-              icon="diamond-outline"
-              label="النقاط"
-              value={`${client.loyaltyPoints ?? 0} نقطة`}
+              value={<SarAmount amount={client.totalMoneySpent || 0} style={styles.detailValue} inline />}
             />
             <DetailRow
               icon="stats-chart-outline"
               label="متوسط الفاتورة"
-              value={client.averageTicket ? formatSar(Math.round(client.averageTicket)) : "—"}
+              value={
+                client.averageTicket ? (
+                  <SarAmount amount={Math.round(client.averageTicket)} style={styles.detailValue} inline />
+                ) : (
+                  '—'
+                )
+              }
             />
-            {/* VIP & Loyalty Tags */}
-            {!editMode && (
-              <View style={{ marginTop: 12, gap: 8 }}>
-                <Text style={[styles.detailLabel, { marginBottom: 4 }]}>التصنيفات</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                  <TouchableOpacity
-                    style={[
-                      styles.tagPill,
-                      client.tags?.includes('vip')
-                        ? { backgroundColor: '#fff3e0', borderColor: '#ff9800' }
-                        : { backgroundColor: '#f5f5f5', borderColor: '#ddd' }
-                    ]}
-                    onPress={() => {
-                      const newTags = client.tags?.includes('vip')
-                        ? client.tags.filter(t => t !== 'vip')
-                        : [...(client.tags || []), 'vip'];
-                      onUpdate({ ...client, tags: newTags });
-                    }}
-                  >
-                    <Ionicons
-                      name={client.tags?.includes('vip') ? "star" : "star-outline"}
-                      size={14}
-                      color={client.tags?.includes('vip') ? "#ff9800" : "#999"}
-                      style={{ marginLeft: 4 }}
-                    />
-                    <Text
-                      style={[
-                        styles.tagPillText,
-                        { color: client.tags?.includes('vip') ? '#ff9800' : '#666' }
-                      ]}
-                    >
-                      VIP
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[
-                      styles.tagPill,
-                      client.tags?.includes('loyal')
-                        ? { backgroundColor: '#e8f5e9', borderColor: '#4caf50' }
-                        : { backgroundColor: '#f5f5f5', borderColor: '#ddd' }
-                    ]}
-                    onPress={() => {
-                      const newTags = client.tags?.includes('loyal')
-                        ? client.tags.filter(t => t !== 'loyal')
-                        : [...(client.tags || []), 'loyal'];
-                      onUpdate({ ...client, tags: newTags });
-                    }}
-                  >
-                    <Ionicons
-                      name={client.tags?.includes('loyal') ? "heart" : "heart-outline"}
-                      size={14}
-                      color={client.tags?.includes('loyal') ? "#4caf50" : "#999"}
-                      style={{ marginLeft: 4 }}
-                    />
-                    <Text
-                      style={[
-                        styles.tagPillText,
-                        { color: client.tags?.includes('loyal') ? '#4caf50' : '#666' }
-                      ]}
-                    >
-                      عميلة مخلصة
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
             <View style={styles.previewHeader}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <Text style={styles.previewTitle}>آخر الزيارات</Text>
@@ -1133,7 +1038,7 @@ function ClientDetailModal({
                 <View key={note.id} style={styles.noteItem}>
                   <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
                     <Text style={styles.noteAuthor}>{note.author}</Text>
-                    <Text style={styles.noteDate}>{new Intl.DateTimeFormat("ar-SA-u-nu-latn", { dateStyle: "medium", timeStyle: "short" }).format(new Date(note.createdAt))}</Text>
+                    <Text style={styles.noteDate}>{formatGregorianDateTime(note.createdAt)}</Text>
                   </View>
                   <Text style={styles.noteContent}>{note.content}</Text>
                 </View>
@@ -1152,7 +1057,7 @@ function ClientDetailModal({
                     <Text style={[styles.blockedText, { color: '#f44336' }]}>هذه العميلة محظورة</Text>
                     {client.blockedAt && (
                       <Text style={[styles.blockedSubtext, { color: '#d32f2f' }]}>
-                        تم الحظر في: {new Intl.DateTimeFormat("ar-SA-u-nu-latn", { dateStyle: "medium", timeStyle: "short" }).format(new Date(client.blockedAt))}
+                        تم الحظر في: {formatGregorianDateTime(client.blockedAt)}
                       </Text>
                     )}
                   </View>
@@ -1275,7 +1180,7 @@ function VisitHistoryModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <SafeAreaView style={styles.modalOverlay}>
+      <SafeAreaView style={[styles.modalOverlay, { direction: "rtl" }]}>
         <View style={styles.visitHistoryModalContent}>
           <View style={styles.visitHistoryHeader}>
             <Text style={styles.visitHistoryTitle}>سجل الزيارات</Text>
@@ -1376,7 +1281,7 @@ function buildVisitHistoryHtml(client: ClientProfile, visits: ClientVisit[], for
             text-align: center;
             margin-bottom: 16px;
             padding: 12px;
-            background-color: rgba(152, 132, 180, 0.1);
+            background-color: rgba(0, 0, 0, 0.05);
             border-radius: 8px;
           }
           .client-name {
@@ -1394,7 +1299,7 @@ function buildVisitHistoryHtml(client: ClientProfile, visits: ClientVisit[], for
             border: 1px solid #e5e5e5;
             border-radius: 12px;
             padding: 12px 16px;
-            background-color: rgba(152, 132, 180, 0.1);
+            background-color: rgba(0, 0, 0, 0.05);
           }
           .summary-grid {
             display: grid;
@@ -1430,7 +1335,7 @@ function buildVisitHistoryHtml(client: ClientProfile, visits: ClientVisit[], for
             text-align: right;
           }
           th {
-            background-color: rgba(152, 132, 180, 0.5);
+            background-color: #e5e5ea;
             color: #7a6a94;
             font-size: 13px;
             font-weight: bold;
@@ -1470,7 +1375,7 @@ function buildVisitHistoryHtml(client: ClientProfile, visits: ClientVisit[], for
             </div>
           </div>
         </div>
-        <div class="meta">تم التصدير في ${escapeHtml(new Date().toLocaleString("ar-SA-u-nu-latn"))}</div>
+        <div class="meta">تم التصدير في ${escapeHtml(formatGregorianDateTime(new Date()))}</div>
         <table>
           <thead>
             <tr>
@@ -1503,7 +1408,7 @@ function DetailRow({
 }) {
   return (
     <Pressable
-      style={[styles.detailRow, onPress && { backgroundColor: "rgba(152, 132, 180, 0.5)" }]}
+      style={[styles.detailRow, onPress && { backgroundColor: "#e5e5ea" }]}
       onPress={onPress}
       disabled={!onPress}
     >
@@ -1722,7 +1627,7 @@ const styles = StyleSheet.create({
     borderColor: ACCENT,
   },
   filterChipIdle: {
-    backgroundColor: "#f3f3f8",
+    backgroundColor: "#f2f2f7",
     borderColor: "#e5e5ef",
   },
   filterChipText: {
@@ -1877,7 +1782,7 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
   },
   tagPill: {
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 12,
@@ -1962,7 +1867,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#fff",
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: "#f0eff7",
+    borderColor: "#e5e5ea",
     padding: 16,
     gap: 12,
   },
@@ -1997,7 +1902,7 @@ const styles = StyleSheet.create({
   noteItem: {
     padding: 12,
     borderRadius: 12,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     gap: 6,
   },
   noteAuthor: {
@@ -2195,10 +2100,10 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingVertical: 10,
     paddingHorizontal: 15,
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#e5e5ea",
   },
   viewAllText: {
     fontFamily: "NotoNaskhArabic_600SemiBold",
@@ -2260,12 +2165,12 @@ const styles = StyleSheet.create({
   },
   currentTagPill: {
     alignSelf: "flex-end",
-    backgroundColor: "rgba(152, 132, 180, 0.5)",
+    backgroundColor: "#e5e5ea",
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#e5e5ea",
   },
   currentTagText: {
     fontFamily: "NotoNaskhArabic_500Medium",
@@ -2274,7 +2179,7 @@ const styles = StyleSheet.create({
   },
   addInput: {
     borderWidth: 1,
-    borderColor: "rgba(152, 132, 180, 0.5)",
+    borderColor: "#e5e5ea",
     borderRadius: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,

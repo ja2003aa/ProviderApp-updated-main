@@ -48,7 +48,6 @@ export default function ProfileBookingPage() {
 
         <View style={styles.field}>
           <Text style={styles.label}>المدة الفاصلة بين الحجوزات (بالدقائق)</Text>
-          <Text style={styles.hintText}>المدة المطلوبة للتنقل بين المواقع</Text>
           {editingBufferTime || !bufferTimeMinutes ? (
             <View style={styles.bufferTimeInputContainer}>
               <TextInput

@@ -1,118 +1,172 @@
 import { Ionicons } from '@expo/vector-icons';
-import React from 'react';
+import React, { useCallback } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Pressable,
   Text,
-  TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { AppHeader, MoreSubpageHeader } from '../../components/ui';
+import { SupportPageShell } from '../../components/support/SupportPageShell';
+import { SUPPORT_FAB_CLEARANCE } from '../../components/support/SupportFloatingButton';
+import { useAuth } from '../../context/AuthContext';
 import { useSupportInbox } from '../../hooks/useSupportInbox';
 import { useTabScreenBottomPadding } from '../../hooks/useTabScreenBottomPadding';
 import { formatChatInboxTime, timestampMs } from '../../lib/chat/saudiTime';
-import { openSupportCompose, openSupportConversation } from '../../lib/openSupport';
-import { Rtl } from '../../lib/setupRTL';
+import { openSupportCompose, openSupportConversation, SUPPORT_INBOX_PATH } from '../../lib/openSupport';
 import {
-  getSupportCategoryLabel,
   getSupportStatusLabel,
   isActiveSupportStatus,
+  isClosedSupportStatus,
   type SupportConversation,
 } from '../../lib/supportConversationUi';
+import { DesignSystem } from '../../utils/designSystem';
+import { SUPPORT_ROW_LTR } from './supportLayout';
 import { supportInboxStyles as styles } from './supportInboxStyles';
 
-function ConversationRow({ item }: { item: SupportConversation }) {
-  const active = isActiveSupportStatus(item.status);
-  const hasUnread = (item.unreadForUser || 0) > 0;
-
-  return (
-    <TouchableOpacity
-      style={styles.rowCard}
-      activeOpacity={0.75}
-      onPress={() => openSupportConversation(item.id)}
-    >
-      <View style={styles.rowTop}>
-        {hasUnread ? <View style={styles.unreadDot} /> : null}
-        <Text style={[styles.rowSubject, Rtl.text]} numberOfLines={1}>
-          {item.subject || 'محادثة دعم'}
-        </Text>
-        <View style={[styles.statusBadge, !active && styles.statusBadgeClosed]}>
-          <Text
-            style={[
-              styles.statusBadgeText,
-              !active && styles.statusBadgeTextClosed,
-              Rtl.text,
-            ]}
-          >
-            {getSupportStatusLabel(item.status)}
-          </Text>
-        </View>
-      </View>
-      <Text style={[styles.rowPreview, Rtl.text]} numberOfLines={2}>
-        {item.lastMessage || 'لا توجد رسائل بعد'}
-      </Text>
-      <View style={styles.rowMeta}>
-        <Text style={[styles.rowTime, Rtl.text]}>
-          {formatChatInboxTime(timestampMs(item.lastMessageAt))}
-        </Text>
-        <Text style={[styles.rowTime, Rtl.text]}>
-          {getSupportCategoryLabel(item.category)}
-        </Text>
-      </View>
-    </TouchableOpacity>
-  );
-}
+const PURPLE = DesignSystem.colors.primary;
 
 export default function SupportInboxScreen() {
-  const tabBottomPadding = useTabScreenBottomPadding();
-  const { conversations, loading, error, needsIndex, refresh } = useSupportInbox();
+  const { firebaseUser, user } = useAuth();
+  const uid = firebaseUser?.uid || user?.id || '';
+  const { conversations, loading, error, refresh } = useSupportInbox();
+  const tabBottomPadding = useTabScreenBottomPadding(16);
+
+  const openConversation = useCallback((conversationId: string) => {
+    if (!conversationId) return;
+    openSupportConversation(conversationId);
+  }, []);
+
+  const renderItem = ({ item }: { item: SupportConversation }) => {
+    const unread = isActiveSupportStatus(item.status) ? Number(item.unreadForUser) || 0 : 0;
+    const preview = item.lastMessage || item.subject || 'محادثة دعم';
+    const isClosed = isClosedSupportStatus(item.status);
+
+    return (
+      <Pressable
+        onPress={() => openConversation(item.id)}
+        style={({ pressed }) => [
+          styles.inboxRow,
+          isClosed && styles.inboxRowClosed,
+          pressed && styles.inboxRowPressed,
+        ]}
+      >
+        <View style={[styles.inboxRowInner, SUPPORT_ROW_LTR]}>
+          <View style={styles.rowStart}>
+            {unread > 0 ? (
+              <View style={styles.inboxBadge}>
+                <Text style={styles.inboxBadgeText}>{unread > 99 ? '99+' : unread}</Text>
+              </View>
+            ) : null}
+            <Ionicons name="chevron-back" size={20} color="#c7c7cc" />
+          </View>
+
+          <View style={styles.inboxTextCol}>
+            <View style={[styles.inboxRowTop, SUPPORT_ROW_LTR]}>
+              <Text
+                style={[styles.inboxSubject, isClosed && styles.inboxSubjectClosed]}
+                numberOfLines={1}
+              >
+                {item.subject || 'محادثة دعم'}
+              </Text>
+              <Text style={styles.inboxTime}>
+                {formatChatInboxTime(timestampMs(item.lastMessageAt))}
+              </Text>
+            </View>
+            <View style={styles.inboxMetaRow}>
+              {isClosed ? (
+                <Text style={[styles.inboxStatusBadge, styles.inboxStatusBadgeClosed]}>
+                  {getSupportStatusLabel(item.status)}
+                </Text>
+              ) : (
+                <Text style={[styles.inboxStatusBadge, styles.inboxStatusBadgeActive]}>
+                  {getSupportStatusLabel(item.status)}
+                </Text>
+              )}
+              <Text
+                style={[
+                  styles.inboxPreview,
+                  unread > 0 && styles.inboxPreviewUnread,
+                  isClosed && styles.inboxPreviewClosed,
+                ]}
+                numberOfLines={1}
+              >
+                {preview}
+              </Text>
+            </View>
+          </View>
+
+          <View style={[styles.inboxIconBox, isClosed && styles.inboxIconBoxClosed]}>
+            <Ionicons name="headset-outline" size={22} color={isClosed ? '#AEAEB2' : PURPLE} />
+          </View>
+        </View>
+      </Pressable>
+    );
+  };
+
+  const renderEmpty = () => {
+    if (loading) {
+      return (
+        <View style={styles.centerBox}>
+          <ActivityIndicator color={PURPLE} />
+        </View>
+      );
+    }
+
+    if (error) {
+      return (
+        <View style={styles.centerBox}>
+          <Ionicons name="cloud-offline-outline" size={64} color="#D1D1D6" />
+          <Text style={styles.emptyTitle}>تعذر تحميل المحادثات</Text>
+          <Text style={styles.emptySubtitle}>{error}</Text>
+          <Pressable onPress={refresh} style={[styles.primaryButton, styles.inboxPrimaryButton]}>
+            <Text style={styles.primaryButtonText}>إعادة المحاولة</Text>
+          </Pressable>
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.centerBox}>
+        <Ionicons name="chatbubbles-outline" size={72} color="#D1D1D6" />
+        <Text style={styles.emptyTitle}>لا توجد محادثات دعم بعد</Text>
+        <Text style={styles.emptySubtitle}>
+          ابدئي محادثة جديدة مع فريق زينة وسنرد عليكِ في أقرب وقت
+        </Text>
+      </View>
+    );
+  };
+
+  if (!uid) {
+    return (
+      <SupportPageShell title="دعم زينة" backHref="/more/support" showFab={false}>
+        <View style={styles.centerBox}>
+          <Text style={styles.loginText}>سجّلي الدخول للتواصل مع فريق الدعم</Text>
+        </View>
+      </SupportPageShell>
+    );
+  }
 
   return (
-    <SafeAreaView style={styles.screen} edges={['left', 'right']}>
-      <AppHeader />
-      <MoreSubpageHeader title="محادثات الدعم" />
-
-      {loading ? (
-        <View style={styles.emptyWrap}>
-          <ActivityIndicator size="large" color="#9884b4" />
-        </View>
-      ) : error ? (
-        <View style={styles.errorBox}>
-          <Text style={[styles.errorText, Rtl.text]}>{error}</Text>
-          {needsIndex ? (
-            <TouchableOpacity style={styles.retryBtn} onPress={refresh} activeOpacity={0.8}>
-              <Text style={[styles.retryBtnText, Rtl.text]}>إعادة المحاولة</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      ) : (
+    <SupportPageShell
+      title="دعم زينة"
+      backHref="/more/support"
+      onFabPress={openSupportCompose}
+      fabLabel="محادثة جديدة"
+    >
+      <View style={styles.sectionCard}>
         <FlatList
           data={conversations}
           keyExtractor={(item) => item.id}
+          renderItem={renderItem}
           contentContainerStyle={[
-            styles.listContent,
-            { paddingBottom: tabBottomPadding + 72 },
-            conversations.length === 0 && { flexGrow: 1 },
+            styles.inboxListContent,
+            { paddingBottom: tabBottomPadding + SUPPORT_FAB_CLEARANCE },
           ]}
-          renderItem={({ item }) => <ConversationRow item={item} />}
-          ListEmptyComponent={
-            <View style={styles.emptyWrap}>
-              <Ionicons name="chatbubbles-outline" size={42} color="#b0b0b8" />
-              <Text style={[styles.emptyTitle, Rtl.text]}>لا توجد محادثات بعد</Text>
-              <Text style={[styles.emptyText, Rtl.text]}>
-                ابدئي محادثة جديدة مع فريق زينة وسنرد عليكِ في أقرب وقت.
-              </Text>
-            </View>
-          }
+          ListEmptyComponent={renderEmpty}
+          scrollEnabled={conversations.length > 0}
         />
-      )}
-
-      <View style={{ paddingBottom: tabBottomPadding - 24 }}>
-        <TouchableOpacity style={styles.footerBtn} onPress={openSupportCompose} activeOpacity={0.85}>
-          <Text style={[styles.footerBtnText, Rtl.text]}>محادثة جديدة</Text>
-        </TouchableOpacity>
       </View>
-    </SafeAreaView>
+    </SupportPageShell>
   );
 }

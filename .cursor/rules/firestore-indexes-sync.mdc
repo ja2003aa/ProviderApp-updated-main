@@ -1,0 +1,13 @@
+---
+description: firestore.indexes.json is synced from my-app — do not edit alone
+globs: firestore.indexes.json
+alwaysApply: false
+---
+
+# Firestore indexes — synced from my-app
+
+This file is copied from `../my-app/firestore.indexes.json`. Do not edit it here alone.
+
+- Change indexes in **my-app**, then run `npm run sync:firestore-indexes` from my-app.
+- Before Firebase deploy here, run `npm run check:firestore-indexes`.
+- Deploy indexes from my-app: `npm run deploy:indexes`.

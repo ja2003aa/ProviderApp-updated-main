@@ -18,12 +18,12 @@ import {
 } from '../../lib/calendar/finalPriceGuards';
 import { GlassModal } from '../ui';
 import { SarAmount } from '../ui/SarAmount';
+import { SarSymbol } from '../ui/SarSymbol';
 import { DesignSystem } from '../../utils/designSystem';
-import { SAR_SYMBOL } from '../../lib/currency/sar';
 import { ClientNameWithAvatarFromEvent } from '../clients/ClientNameWithAvatar';
 
 const DETAILS_SURFACE_BG = 'rgba(255,255,255,0.72)';
-const DETAILS_SURFACE_BORDER = 'rgba(152,132,180,0.12)';
+const DETAILS_SURFACE_BORDER = 'rgba(0, 0, 0, 0.06)';
 const DETAILS_MODAL_FROST_OPACITY = 0.34;
 
 export type FinalPriceModalProps = {
@@ -109,17 +109,12 @@ export const FinalPriceModal: React.FC<FinalPriceModalProps> = ({
     try {
       setSavingFinalPrice(true);
       const result = await updateBookingFinalPrice(documentId, parsed);
-      if (result.orderSyncError) {
-        Alert.alert(
-          'تم حفظ السعر في الحجز',
-          `تعذّر تحديث وثيقة الطلب (المبلغ المستحق والبنود). غالباً: قواعد Firestore، أو users/{uid}.stylistId لا يساوي orders.providerId.\n\n${result.orderSyncError}`
-        );
-      } else if (result.orderSynced) {
-        Alert.alert('نجح', 'تم تحديث السعر النهائي في الحجز والطلب بنجاح');
+      if (result.orderSynced) {
+        Alert.alert('نجح', 'تم حفظ السعر النهائي. سيُحدَّث مبلغ الطلب تلقائياً.');
       } else {
         Alert.alert(
           'تم حفظ السعر في الحجز',
-          'لا يوجد orderId على الحجز أو لم يُزامَن الطلب — تحققي من الحقل orderId في وثيقة الحجز.'
+          'لا يوجد orderId على الحجز — تحققي من الحقل orderId في وثيقة الحجز.'
         );
       }
       finishWithSave();
@@ -212,7 +207,7 @@ export const FinalPriceModal: React.FC<FinalPriceModalProps> = ({
                 بعد الحفظ يُثبَّت السعر ولا يمكن تعديله لاحقاً.
               </Text>
               <View style={styles.priceInputRow}>
-                <Text style={styles.priceInputSymbol}>{SAR_SYMBOL}</Text>
+                <SarSymbol textStyle={styles.priceInputSymbol} />
                 <TextInput
                   value={finalPriceInput}
                   onChangeText={(text) => setFinalPriceInput(sanitizeDecimalPriceInput(text))}

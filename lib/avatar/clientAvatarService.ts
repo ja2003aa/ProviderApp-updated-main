@@ -5,7 +5,7 @@ import {
   getClientAvatarColorIndex,
   resolveChatClientAvatarColorIndex,
 } from './clientAvatarFirestore';
-import { normalizeAvatarColorIndex, resolveUserAvatarUrl } from './personAvatar';
+import { normalizeAvatarColorIndex } from './personAvatar';
 
 export type ClientAvatarData = {
   avatarUrl: string | null;
@@ -74,11 +74,20 @@ export function primeClientAvatarCache(
   notifyListeners();
 }
 
-async function fetchUserAvatarUrl(userId: string): Promise<string | null> {
+async function fetchChatClientAvatarUrl(
+  stylistId: string,
+  userId: string
+): Promise<string | null> {
   try {
-    const snap = await getDoc(doc(db, 'users', userId));
+    const chatId = `client_${stylistId}_${userId}`;
+    const snap = await getDoc(doc(db, 'bookingChats', chatId));
     if (!snap.exists()) return null;
-    return resolveUserAvatarUrl(snap.data() as Record<string, unknown>);
+    const data = snap.data() as Record<string, unknown>;
+    const url =
+      (typeof data.clientAvatarUrl === 'string' && data.clientAvatarUrl.trim()) ||
+      (typeof data.clientPhotoUrl === 'string' && data.clientPhotoUrl.trim()) ||
+      '';
+    return url || null;
   } catch {
     return null;
   }
@@ -144,8 +153,8 @@ export async function loadClientAvatar(params: ClientAvatarLookup): Promise<Cach
       }
     }
 
-    if (userId && !avatarUrl) {
-      avatarUrl = await fetchUserAvatarUrl(userId);
+    if (userId && !avatarUrl && params.stylistId) {
+      avatarUrl = await fetchChatClientAvatarUrl(params.stylistId, userId);
     }
 
     if (colorIndex === null) {
@@ -200,35 +209,17 @@ export async function prefetchClientAvatars(
 export async function hydrateClientAvatarUrls<
   T extends { id: string; userId?: string | null; avatarColorIndex?: number | null }
 >(clients: T[]): Promise<Array<T & { avatarUrl: string | null }>> {
-  const userIds = [
-    ...new Set(
-      clients
-        .map((client) => client.userId?.trim())
-        .filter((userId): userId is string => Boolean(userId))
-    ),
-  ];
-
-  const avatarByUserId = new Map<string, string | null>();
-  await Promise.all(
-    userIds.map(async (userId) => {
-      const avatarUrl = await fetchUserAvatarUrl(userId);
-      avatarByUserId.set(userId, avatarUrl);
-      primeClientAvatarCache({ userId }, { avatarUrl, colorIndex: null });
-    })
-  );
-
   return clients.map((client) => {
-    const avatarUrl = client.userId ? avatarByUserId.get(client.userId) ?? null : null;
     primeClientAvatarCache(
       { salonClientId: client.id, userId: client.userId ?? null },
       {
-        avatarUrl,
+        avatarUrl: null,
         colorIndex: normalizeAvatarColorIndex(client.avatarColorIndex),
       }
     );
     return {
       ...client,
-      avatarUrl,
+      avatarUrl: null,
     };
   });
 }

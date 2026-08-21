@@ -1,15 +1,24 @@
-import React, { useMemo, useState } from 'react';
-import { ScrollView, Text, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { AppHeader, MoreSubpageHeader } from '../../components/ui';
+import { Ionicons } from '@expo/vector-icons';
+import React, { useState } from 'react';
+import {
+  ScrollView,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SupportPageShell } from '../../components/support/SupportPageShell';
+import { SUPPORT_FAB_CLEARANCE } from '../../components/support/SupportFloatingButton';
 import { useTabScreenBottomPadding } from '../../hooks/useTabScreenBottomPadding';
-import { openSupportContact } from '../../lib/openSupport';
 import { Rtl } from '../../lib/setupRTL';
+import { openSupportInbox } from '../../lib/openSupport';
+import { SUPPORT_CHEVRON, SUPPORT_ROW_LTR, formatSupportStepArrows } from './supportLayout';
 import { supportStyles as styles } from './supportStyles';
 
 type FaqItem = {
-  question: string;
-  answer: string;
+  id: string;
+  title: string;
+  description: string;
+  solution: string;
 };
 
 type FaqCategory = {
@@ -18,37 +27,38 @@ type FaqCategory = {
   items: FaqItem[];
 };
 
-const SUPPORT_FOOTER =
-  'إذا احتجتِ مساعدة إضافية، تواصلي مع الدعم من التطبيق.';
-
 const FAQ_CATEGORIES: FaqCategory[] = [
   {
     id: 'account',
-    label: 'الحساب والصالون',
+    label: 'الحساب',
     items: [
       {
-        question: 'كيف أسجّل الدخول إلى حسابي؟',
-        answer:
-          'استخدمي رقم الجوال المسجّل في زينة. إذا نسيتِ كلمة المرور أو واجهتِ مشكلة في الدخول، تأكدي من صحة الرقم ثم أعيدي المحاولة. ' +
-          SUPPORT_FOOTER,
+        id: 'login',
+        title: 'تسجيل الدخول',
+        description: 'كيف أسجّل الدخول إلى حسابي؟',
+        solution:
+          'استخدمي رقم الجوال المسجّل في زينة. إذا نسيتِ كلمة المرور أو واجهتِ مشكلة في الدخول، تأكدي من صحة الرقم ثم أعيدي المحاولة.',
       },
       {
-        question: 'كيف أحدّث بيانات الصالون أو الخبيرة؟',
-        answer:
-          'من تبويب «المزيد» → «إعداد الحساب» يمكنكِ تعديل الاسم، الصور، الموقع، وطرق الدفع. احفظي التغييرات بعد كل تعديل. ' +
-          SUPPORT_FOOTER,
+        id: 'profile-update',
+        title: 'تحديث بيانات الصالون',
+        description: 'كيف أحدّث بيانات الصالون أو الخبيرة؟',
+        solution:
+          'من تبويب «المزيد» → «إعداد الحساب» يمكنكِ تعديل الاسم، الصور، الموقع، وطرق الدفع. احفظي التغييرات بعد كل تعديل.',
       },
       {
-        question: 'كيف أضيف موظفة وأعطيها صلاحيات؟',
-        answer:
-          'من «إعداد الحساب» → «الفريق» أضيفي موظفة جديدة وحددي دورها (مديرة أو موظفة). يمكنكِ لاحقاً تعديل صلاحياتها أو إيقاف حسابها. ' +
-          SUPPORT_FOOTER,
+        id: 'staff',
+        title: 'إضافة موظفة',
+        description: 'كيف أضيف موظفة وأعطيها صلاحيات؟',
+        solution:
+          'من «إعداد الحساب» → «الفريق» أضيفي موظفة جديدة وحددي دورها (مديرة أو موظفة). يمكنكِ لاحقاً تعديل صلاحياتها أو إيقاف حسابها.',
       },
       {
-        question: 'كيف أطلب حذف الحساب؟',
-        answer:
-          'تواصلي مع فريق زينة عبر الدعم الفني مع ذكر اسم الصالون ورقم الجوال. سنراجع الطلب ونؤكد الحذف خلال المدة المحددة في السياسة. ' +
-          SUPPORT_FOOTER,
+        id: 'delete-account',
+        title: 'حذف الحساب',
+        description: 'كيف أطلب حذف الحساب؟',
+        solution:
+          'تواصلي مع فريق زينة عبر الدعم الفني مع ذكر اسم الصالون ورقم الجوال. سنراجع الطلب ونؤكد الحذف خلال المدة المحددة في السياسة.',
       },
     ],
   },
@@ -57,46 +67,52 @@ const FAQ_CATEGORIES: FaqCategory[] = [
     label: 'الحجوزات',
     items: [
       {
-        question: 'كيف أؤكد أو أرفض حجزاً جديداً؟',
-        answer:
-          'من تبويب «الجدول» اضغطي على الحجز وغيّري حالته إلى «مؤكد» أو «مرفوض». العميلة تتلقى إشعاراً بالتحديث. ' +
-          SUPPORT_FOOTER,
+        id: 'confirm-booking',
+        title: 'تأكيد أو رفض حجز',
+        description: 'كيف أؤكد أو أرفض حجزاً جديداً؟',
+        solution:
+          'من تبويب «الجدول» اضغطي على الحجز وغيّري حالته إلى «مؤكد» أو «مرفوض». العميلة تتلقى إشعاراً بالتحديث.',
       },
       {
-        question: 'كيف ألغي حجزاً أو أسجّل عدم حضور (no-show)؟',
-        answer:
-          'افتحي تفاصيل الحجز واختياري الحالة المناسبة. تأكدي من السياسة قبل الإلغاء المتأخر لأنها قد تؤثر على تقييمكِ. ' +
-          SUPPORT_FOOTER,
+        id: 'cancel-booking',
+        title: 'إلغاء حجز',
+        description: 'كيف ألغي حجزاً أو أسجّل عدم حضور؟',
+        solution:
+          'افتحي تفاصيل الحجز واختياري الحالة المناسبة. تأكدي من السياسة قبل الإلغاء المتأخر لأنها قد تؤثر على تقييمكِ.',
       },
       {
-        question: 'كيف أغيّر موعد حجز؟',
-        answer:
-          'يمكنكِ تعديل التاريخ والوقت من شاشة الحجز إذا كانت الحالة تسمح بذلك. إن لم يظهر الخيار، تواصلي مع الدعم مع رقم الحجز. ' +
-          SUPPORT_FOOTER,
+        id: 'reschedule',
+        title: 'تغيير موعد',
+        description: 'كيف أغيّر موعد حجز؟',
+        solution:
+          'يمكنكِ تعديل التاريخ والوقت من شاشة الحجز إذا كانت الحالة تسمح بذلك. إن لم يظهر الخيار، تواصلي مع الدعم مع رقم الحجز.',
       },
     ],
   },
   {
     id: 'payment',
-    label: 'المدفوعات والتحويلات',
+    label: 'المدفوعات',
     items: [
       {
-        question: 'متى يصل تحويل أرباحي؟',
-        answer:
-          'تُحوَّل الأرباح حسب دورة التسوية المعروضة في «المحفظة». قد يستغرق وصول المبلغ لحسابكِ البنكي بضعة أيام عمل بعد التحويل. ' +
-          SUPPORT_FOOTER,
+        id: 'payout-timing',
+        title: 'تحويل الأرباح',
+        description: 'متى يصل تحويل أرباحي؟',
+        solution:
+          'تُحوَّل الأرباح حسب دورة التسوية المعروضة في «المحفظة». قد يستغرق وصول المبلغ لحسابكِ البنكي بضعة أيام عمل بعد التحويل.',
       },
       {
-        question: 'ماذا أفعل إذا فشل الدفع أو لم يظهر في المحفظة؟',
-        answer:
-          'تحققي من حالة الحجز في «المبيعات» وأن السعر النهائي مُسجَّل. إن استمرت المشكلة، أرسلي رقم الحجز وتاريخه لفريق الدعم. ' +
-          SUPPORT_FOOTER,
+        id: 'payment-failed',
+        title: 'فشل الدفع',
+        description: 'ماذا أفعل إذا فشل الدفع أو لم يظهر في المحفظة؟',
+        solution:
+          'تحققي من حالة الحجز في «المبيعات» وأن السعر النهائي مُسجَّل. إن استمرت المشكلة، أرسلي رقم الحجز وتاريخه لفريق الدعم.',
       },
       {
-        question: 'كيف أعرف نسبة العمولة والفواتير؟',
-        answer:
-          'تفاصيل العمولة والتسويات تظهر في «المحفظة» و«المحاسبة». للاستفسار عن فاتورة محددة، تواصلي مع الدعم مع رقم العملية. ' +
-          SUPPORT_FOOTER,
+        id: 'commission',
+        title: 'العمولة والفواتير',
+        description: 'كيف أعرف نسبة العمولة والفواتير؟',
+        solution:
+          'تفاصيل العمولة والتسويات تظهر في «المحفظة». للاستفسار عن فاتورة محددة، تواصلي مع الدعم مع رقم العملية.',
       },
     ],
   },
@@ -105,22 +121,25 @@ const FAQ_CATEGORIES: FaqCategory[] = [
     label: 'الخدمات والملف',
     items: [
       {
-        question: 'كيف أضيف خدمة جديدة؟',
-        answer:
-          'من «المزيد» → «الخدمات» اضغطي إضافة خدمة، أدخلي الاسم والمدة والسعر ثم احفظي. ستظهر للعميلات بعد التفعيل. ' +
-          SUPPORT_FOOTER,
+        id: 'add-service',
+        title: 'إضافة خدمة',
+        description: 'كيف أضيف خدمة جديدة؟',
+        solution:
+          'من «المزيد» → «الخدمات» اضغطي إضافة خدمة، أدخلي الاسم والمدة والسعر ثم احفظي. ستظهر للعميلات بعد التفعيل.',
       },
       {
-        question: 'كيف أعدّل الأسعار أو صور الملف؟',
-        answer:
-          'عدّلي الخدمة من قائمة الخدمات، وحدّثي الصور من «الملف الشخصي». تأكدي من حفظ كل قسم على حدة. ' +
-          SUPPORT_FOOTER,
+        id: 'edit-prices',
+        title: 'تعديل الأسعار والصور',
+        description: 'كيف أعدّل الأسعار أو صور الملف؟',
+        solution:
+          'عدّلي الخدمة من قائمة الخدمات، وحدّثي الصور من «الملف الشخصي». تأكدي من حفظ كل قسم على حدة.',
       },
       {
-        question: 'كيف أضبط ساعات العمل والإجازات؟',
-        answer:
-          'من إعدادات الحساب يمكنكِ تحديد أوقات العمل الأسبوعية وفترات الإغلاق. الحجوزات الجديدة تلتزم بهذه الأوقات تلقائياً. ' +
-          SUPPORT_FOOTER,
+        id: 'working-hours',
+        title: 'ساعات العمل',
+        description: 'كيف أضبط ساعات العمل والإجازات؟',
+        solution:
+          'من إعدادات الحساب يمكنكِ تحديد أوقات العمل الأسبوعية وفترات الإغلاق. الحجوزات الجديدة تلتزم بهذه الأوقات تلقائياً.',
       },
     ],
   },
@@ -129,16 +148,18 @@ const FAQ_CATEGORIES: FaqCategory[] = [
     label: 'الخدمة المنزلية',
     items: [
       {
-        question: 'ما الحد الأدنى لعدد العميلات في الخدمة المنزلية؟',
-        answer:
-          'يُعرض الحد الأدنى في إعدادات الخدمة المنزلية ضمن ملفكِ. إن لم يظهر الخيار، قد لا تكون الخدمة المنزلية مفعّلة لحسابكِ بعد. ' +
-          SUPPORT_FOOTER,
+        id: 'min-clients',
+        title: 'الحد الأدنى للعميلات',
+        description: 'ما الحد الأدنى لعدد العميلات في الخدمة المنزلية؟',
+        solution:
+          'يُعرض الحد الأدنى في إعدادات الخدمة المنزلية ضمن ملفكِ. إن لم يظهر الخيار، قد لا تكون الخدمة المنزلية مفعّلة لحسابكِ بعد.',
       },
       {
-        question: 'كيف أحدد نطاق التغطية ورسوم التوصيل؟',
-        answer:
-          'من إعدادات الموقع والخدمة المنزلية حددي المناطق المغطاة ورسوم التوصيل إن وُجدت. احفظي التغييرات لتنعكس على الحجوزات الجديدة. ' +
-          SUPPORT_FOOTER,
+        id: 'coverage',
+        title: 'نطاق التغطية',
+        description: 'كيف أحدد نطاق التغطية ورسوم التوصيل؟',
+        solution:
+          'من إعدادات الموقع والخدمة المنزلية حددي المناطق المغطاة ورسوم التوصيل إن وُجدت. احفظي التغييرات لتنعكس على الحجوزات الجديدة.',
       },
     ],
   },
@@ -147,22 +168,25 @@ const FAQ_CATEGORIES: FaqCategory[] = [
     label: 'تقني',
     items: [
       {
-        question: 'التطبيق لا يفتح أو يتوقف فجأة',
-        answer:
-          'حدّثي التطبيق من المتجر، أعيدي تشغيل الجهاز، وتأكدي من اتصال الإنترنت. إن استمرت المشكلة صفّي لنا نوع الجهاز وإصدار النظام. ' +
-          SUPPORT_FOOTER,
+        id: 'app-crash',
+        title: 'التطبيق لا يفتح',
+        description: 'التطبيق لا يفتح أو يتوقف فجأة',
+        solution:
+          'حدّثي التطبيق من المتجر، أعيدي تشغيل الجهاز، وتأكدي من اتصال الإنترنت. إن استمرت المشكلة صفّي لنا نوع الجهاز وإصدار النظام.',
       },
       {
-        question: 'الإشعارات لا تصلني',
-        answer:
-          'من «الإعدادات» فعّلي إشعارات التطبيق، وتأكدي أن وضع عدم الإزعاج مغلق. على أندرويد تحققي من عدم تقييد التطبيق في الخلفية. ' +
-          SUPPORT_FOOTER,
+        id: 'notifications',
+        title: 'الإشعارات',
+        description: 'الإشعارات لا تصلني',
+        solution:
+          'من «الإعدادات» فعّلي إشعارات التطبيق، وتأكدي أن وضع عدم الإزعاج مغلق. على أندرويد تحققي من عدم تقييد التطبيق في الخلفية.',
       },
       {
-        question: 'مشكلة في الخريطة أو تحديد الموقع',
-        answer:
-          'اسمحي للتطبيق بالوصول للموقع من إعدادات الجهاز، ثم أعيدي فتح شاشة الموقع. إن كان العنوان غير دقيق، عدّليه يدوياً من الملف. ' +
-          SUPPORT_FOOTER,
+        id: 'map',
+        title: 'الخريطة والموقع',
+        description: 'مشكلة في الخريطة أو تحديد الموقع',
+        solution:
+          'اسمحي للتطبيق بالوصول للموقع من إعدادات الجهاز، ثم أعيدي فتح شاشة الموقع. إن كان العنوان غير دقيق، عدّليه يدوياً من الملف.',
       },
     ],
   },
@@ -170,56 +194,84 @@ const FAQ_CATEGORIES: FaqCategory[] = [
 
 export default function SupportScreen() {
   const tabBottomPadding = useTabScreenBottomPadding();
+  const [expandedItem, setExpandedItem] = useState<string | null>(null);
   const [activeCategoryId, setActiveCategoryId] = useState(FAQ_CATEGORIES[0].id);
 
-  const activeCategory = useMemo(
-    () => FAQ_CATEGORIES.find((item) => item.id === activeCategoryId) || FAQ_CATEGORIES[0],
-    [activeCategoryId]
-  );
+  const activeCategory =
+    FAQ_CATEGORIES.find((item) => item.id === activeCategoryId) || FAQ_CATEGORIES[0];
+
+  const renderSupportItem = (item: FaqItem) => {
+    const expanded = expandedItem === item.id;
+
+    return (
+      <View key={item.id} style={styles.supportItem}>
+        <TouchableOpacity
+          onPress={() => setExpandedItem(expanded ? null : item.id)}
+          activeOpacity={0.75}
+        >
+          <View style={[styles.faqRow, SUPPORT_ROW_LTR]}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={[styles.faqTitle, Rtl.text]}>{item.title}</Text>
+              <Text style={[styles.faqDescription, Rtl.text]}>{item.description}</Text>
+            </View>
+            <Ionicons
+              name={expanded ? 'chevron-up' : 'chevron-down'}
+              size={18}
+              color={SUPPORT_CHEVRON}
+              style={styles.faqChevron}
+            />
+          </View>
+        </TouchableOpacity>
+        {expanded ? (
+          <View style={styles.expandedContent}>
+            <View style={[styles.expandedRow, SUPPORT_ROW_LTR]}>
+              <Text style={[styles.expandedText, Rtl.text]}>{formatSupportStepArrows(item.solution)}</Text>
+              <View style={styles.faqChevronSpacer} />
+            </View>
+          </View>
+        ) : null}
+      </View>
+    );
+  };
 
   return (
-    <SafeAreaView style={styles.screen} edges={['left', 'right']}>
-      <AppHeader />
-      <MoreSubpageHeader title="الدعم الفني" />
-      <ScrollView
-        contentContainerStyle={[styles.content, { paddingBottom: tabBottomPadding }]}
-        showsVerticalScrollIndicator={false}
-      >
-        <Text style={[styles.introText, Rtl.text]}>
-          إجابات سريعة لأكثر ما يهم مزودات زينة. للمساعدة المباشرة مع فريقنا، استخدمي زر التواصل أدناه.
-        </Text>
-
-        <View style={styles.tabRow}>
+    <SupportPageShell title="الدعم الفني" onFabPress={openSupportInbox} fabLabel="تواصل مع الدعم">
+      <View style={styles.tabContainer}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabScroll}
+        >
           {FAQ_CATEGORIES.map((category) => {
             const active = category.id === activeCategoryId;
             return (
               <TouchableOpacity
                 key={category.id}
-                style={[styles.tabChip, active && styles.tabChipActive]}
-                onPress={() => setActiveCategoryId(category.id)}
-                activeOpacity={0.75}
+                style={[styles.tab, active && styles.activeTab]}
+                onPress={() => {
+                  setActiveCategoryId(category.id);
+                  setExpandedItem(null);
+                }}
               >
-                <Text style={[styles.tabChipText, active && styles.tabChipTextActive, Rtl.text]}>
+                <Text style={[styles.tabText, Rtl.text, active && styles.activeTabText]}>
                   {category.label}
                 </Text>
               </TouchableOpacity>
             );
           })}
-        </View>
+        </ScrollView>
+      </View>
 
-        <View style={styles.faqCard}>
-          {activeCategory.items.map((item) => (
-            <View key={item.question} style={styles.faqItem}>
-              <Text style={[styles.faqQuestion, Rtl.text]}>{item.question}</Text>
-              <Text style={[styles.faqAnswer, Rtl.text]}>{item.answer}</Text>
-            </View>
-          ))}
-        </View>
-
-        <TouchableOpacity style={styles.contactBtn} onPress={openSupportContact} activeOpacity={0.85}>
-          <Text style={[styles.contactBtnText, Rtl.text]}>تواصل مع الدعم</Text>
-        </TouchableOpacity>
+      <ScrollView
+        style={styles.content}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: tabBottomPadding + SUPPORT_FAB_CLEARANCE },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.tabContent}>{activeCategory.items.map(renderSupportItem)}</View>
       </ScrollView>
-    </SafeAreaView>
+    </SupportPageShell>
   );
 }

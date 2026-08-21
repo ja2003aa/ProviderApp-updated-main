@@ -1,5 +1,8 @@
 # Booking & order schema (Firestore)
 
+> **Canonical schema (customer app):** `../my-app/docs/schemas/orders-and-bookings.md`  
+> This file documents **TypeScript types** as used in the provider app. Production data may include legacy fields.
+
 This document reflects the **TypeScript interfaces** used in the provider app (`lib/calendar/firebase.ts`, `lib/sales/firebase.ts`, `types/calendar.ts`, `lib/sales/types.ts`). Legacy and optional fields are common in production data.
 
 ---

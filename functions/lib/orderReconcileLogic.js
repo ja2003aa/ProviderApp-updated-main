@@ -115,26 +115,28 @@ function buildOrderRollupFields(items, orderData) {
     const tax = Number(orderData.taxTotal ?? orderData.tax ?? 0);
     const subtotalServices = items.reduce((sum, it) => sum + rawOrderLineNetBillable(it), 0);
     const grandTotal = Math.max(0, subtotalServices + homeFee + extras + platformFee + tax - discount);
-    const amountOutstanding = Math.max(0, grandTotal - paid);
-    const rollup = {
+    const outstanding = Math.max(0, Math.round((grandTotal - paid) * 100) / 100);
+    let paymentStatus = 'pending_payment';
+    let orderStatus = 'pending_payment';
+    if (outstanding > 0.005) {
+        paymentStatus = paid > 0.005 ? 'partially_paid' : 'pending_payment';
+        orderStatus = paid > 0.005 ? 'partially_paid' : 'pending_payment';
+    }
+    else if (paid > 0.005 && grandTotal > 0.005) {
+        paymentStatus = 'paid';
+        orderStatus = 'paid';
+    }
+    return {
         items,
         subtotalServices,
         grandTotal,
         total: grandTotal,
-        amountOutstanding,
-        outstandingTotal: amountOutstanding,
-        remainingAmountRequired: amountOutstanding,
+        amountOutstanding: outstanding,
+        outstandingTotal: outstanding,
+        remainingAmountRequired: outstanding,
         orderPriceRollupStatus: 'all_items_finalized',
+        paymentStatus,
+        orderStatus,
     };
-    if (amountOutstanding > 0.005) {
-        rollup.paymentStatus = paid > 0.005 ? 'partially_paid' : 'pending_payment';
-        if (paid > 0.005)
-            rollup.orderStatus = 'partially_paid';
-    }
-    else if (paid > 0.005 && grandTotal > 0.005) {
-        rollup.paymentStatus = 'paid';
-        rollup.orderStatus = 'paid';
-    }
-    return rollup;
 }
 //# sourceMappingURL=orderReconcileLogic.js.map

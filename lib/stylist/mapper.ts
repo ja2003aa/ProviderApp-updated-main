@@ -37,6 +37,10 @@ export function providerProfileToStylist(
       profile.homeServiceMinClients !== undefined && profile.homeServiceMinClients !== null
         ? profile.homeServiceMinClients
         : undefined,
+    travelMinClients:
+      profile.travelMinClients !== undefined && profile.travelMinClients !== null
+        ? profile.travelMinClients
+        : undefined,
     prepaymentOnly: profile.prepaymentOnly !== undefined && profile.prepaymentOnly !== null ? profile.prepaymentOnly : undefined,
     depositMode: profile.depositMode ?? undefined,
     depositPercent: profile.depositPercent !== undefined && profile.depositPercent !== null ? profile.depositPercent : undefined,
@@ -107,6 +111,10 @@ export function stylistToProviderProfile(
     homeServiceMinClients:
       stylist.homeServiceMinClients !== undefined && stylist.homeServiceMinClients !== null
         ? stylist.homeServiceMinClients
+        : null,
+    travelMinClients:
+      stylist.travelMinClients !== undefined && stylist.travelMinClients !== null
+        ? stylist.travelMinClients
         : null,
     prepaymentOnly: stylist.prepaymentOnly !== undefined ? stylist.prepaymentOnly : null,
     depositMode: stylist.depositMode ?? null,

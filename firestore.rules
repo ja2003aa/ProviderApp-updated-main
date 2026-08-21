@@ -1,28 +1,64 @@
 rules_version = '2';
 
-// Canonical rules for jana-algurashi (user app + provider app).
-// Deploy from either project after editing this file: firebase deploy --only firestore:rules
+// Canonical unified rules for jana-algurashi (customer app + provider app).
+// Review before deploy. Copy to both repos, then deploy once:
+//   firebase deploy --only firestore:rules
+//
+// Two admin types — never mix them:
+//   Global Admin (platform): users.role == 'admin' AND no salon link (no stylistId).
+//     Dashboard over BOTH apps. isPlatformAdmin().
+//   Salon admin: users.role/employeeRole == 'admin' AND stylistId / providerProfile.stylistId.
+//     Own salon only. isAdminUser() / isSalonStaffForStylist(). NEVER collection-wide writes.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
     match /stylists/{stylistId} {
       allow read: if true;
-      allow write: if request.auth != null;
+      // Subscription state on stylists/{id}.billing is server-owned (Admin SDK / callables).
+      // Clients may create the initial stub and update non-billing fields only.
+      allow create: if (isSalonStaffForStylist(stylistId)
+        || isPlatformAdmin()
+        || request.auth.uid == stylistId)
+        && stylistCreateHasNoServerReferral();
+      allow update: if stylistBillingUnchanged() && (
+        (
+          (isSalonStaffForStylist(stylistId) || request.auth.uid == stylistId)
+          && stylistReferralServerOwnedUnchanged()
+          && stylistReferralCodeAllowed()
+          && (
+            (stylistIsLiveUnchanged() && stylistPublishedAtUnchanged())
+            || salonOwnerFirstPublish(stylistId)
+          )
+        ) || platformAdminStylistActivationUpdate()
+      );
+      allow delete: if isPlatformAdmin();
 
       match /private/{docId} {
-        allow read, write: if isSalonStaffForStylist(stylistId) || isAdminUser();
+        allow read, write: if isSalonStaffForStylist(stylistId) || isPlatformAdmin();
       }
 
       match /services/{serviceId} {
         allow read: if true;
-        allow write: if request.auth != null;
+        allow write: if isSalonStaffForStylist(stylistId)
+          || isPlatformAdmin()
+          || request.auth.uid == stylistId;
       }
 
       match /reviews/{reviewId} {
         allow read: if true;
         allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
         allow update, delete: if request.auth != null && request.auth.uid == resource.data.userId;
+      }
+
+      match /promoCodes/{promoCodeId} {
+        allow read: if true;
+        allow create, update, delete: if isSalonStaffForStylist(stylistId);
+
+        match /redemptions/{redemptionId} {
+          allow read: if isSalonStaffForStylist(stylistId) || isPlatformAdmin();
+          allow write: if false;
+        }
       }
     }
 
@@ -32,41 +68,323 @@ service cloud.firestore {
       allow update, delete: if request.auth != null && resource.data.userId == request.auth.uid;
     }
 
-    function isSalonStaffForStylist(stylistId) {
+    function authUserData() {
       return request.auth != null &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.stylistId == stylistId;
+        exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : null;
     }
 
-    function isAdminUser() {
+    // Accessing a missing nested field fails the whole rule. Check `in` first.
+    function nestedNonEmptyString(data, key) {
+      return data is map &&
+        key in data &&
+        data[key] is string &&
+        data[key].size() > 0;
+    }
+
+    function platformSettingsData() {
+      return exists(/databases/$(database)/documents/platformSettings/global)
+        ? get(/databases/$(database)/documents/platformSettings/global).data
+        : {};
+    }
+
+    function platformFlagTrue(flag) {
+      return flag in platformSettingsData() && platformSettingsData()[flag] == true;
+    }
+
+    function providerStylistIdFromUserData(userData) {
+      return userData == null ? null : (
+        (userData.providerProfile is map &&
+         nestedNonEmptyString(userData.providerProfile, 'stylistId'))
+          ? userData.providerProfile.stylistId
+          : (nestedNonEmptyString(userData, 'stylistId') ? userData.stylistId : null)
+      );
+    }
+
+    function providerEmployeeRoleFromUserData(userData) {
+      return userData == null ? null : (
+        (userData.providerProfile is map &&
+         nestedNonEmptyString(userData.providerProfile, 'employeeRole'))
+          ? userData.providerProfile.employeeRole
+          : (nestedNonEmptyString(userData, 'employeeRole') ? userData.employeeRole : null)
+      );
+    }
+
+    function providerRoleFromUserData(userData) {
+      return userData == null ? null : (
+        (userData.providerProfile is map &&
+         nestedNonEmptyString(userData.providerProfile, 'role'))
+          ? userData.providerProfile.role
+          : (nestedNonEmptyString(userData, 'role') ? userData.role : null)
+      );
+    }
+
+    function providerStylistId() {
+      return providerStylistIdFromUserData(authUserData());
+    }
+
+    // Provider session: explicit claim, OR legacy token (no app claim) with a salon link.
+    // Explicit app == 'client' never counts as provider — that enforces the split after re-login.
+    function isProviderAppSession() {
       return request.auth != null &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+        request.auth.token.app != 'client' &&
+        (
+          request.auth.token.app == 'provider' ||
+          providerStylistId() != null
+        );
+    }
+
+    function isClientAppSession() {
+      return request.auth != null && request.auth.token.app == 'client';
+    }
+
+    function isSalonStaffForStylist(stylistId) {
+      return isProviderAppSession() &&
+        providerStylistId() == stylistId;
+    }
+
+    function salonStaffStylistId() {
+      return isProviderAppSession() ? providerStylistId() : null;
+    }
+
+    function isSalonStaffMember() {
+      return salonStaffStylistId() != null;
+    }
+
+    function canReadUserDoc(userId) {
+      let userData = resource.data;
+      return request.auth != null && (
+        request.auth.uid == userId ||
+        isPlatformAdmin() ||
+        (isProviderAppSession() &&
+          providerStylistIdFromUserData(userData) is string &&
+          isSalonStaffForStylist(providerStylistIdFromUserData(userData))) ||
+        (isProviderAppSession() && isSalonStaffMember() && !('providerProfile' in userData) && !('stylistId' in userData))
+      );
+    }
+
+    function orderDataAccessible(order) {
+      return request.auth != null && (
+        request.auth.uid == order.userId ||
+        isPlatformAdmin() ||
+        (
+          order.providerId != null &&
+          isSalonStaffForStylist(order.providerId)
+        ) ||
+        (
+          order.stylistId != null &&
+          request.auth.uid == order.stylistId
+        )
+      );
+    }
+
+    // Salon admin only (provider app + admin role). Always pair with a stylistId match.
+    // Never use this for collection-wide reads/writes.
+    function isAdminUser() {
+      let userData = authUserData();
+      return isProviderAppSession() &&
+        userData != null &&
+        providerStylistIdFromUserData(userData) != null &&
+        (providerRoleFromUserData(userData) == 'admin' ||
+         providerEmployeeRoleFromUserData(userData) == 'admin');
+    }
+
+    // Global Admin over both apps. False if the user is linked to any salon.
+    function isPlatformAdmin() {
+      let userData = authUserData();
+      return request.auth != null &&
+        userData != null &&
+        providerStylistIdFromUserData(userData) == null &&
+        (
+          request.auth.token.platformAdmin == true ||
+          userData.platformAdmin == true ||
+          userData.isAdmin == true ||
+          userData.role == 'admin'
+        );
+    }
+
+    // Salon owner may publish once (false → true). Never unpublish from the provider app.
+    // Guard with `in` — reading a missing field in rules fails the whole evaluate (deny).
+    function stylistIsLiveTrue(data) {
+      return 'isLive' in data && data.isLive == true;
+    }
+
+    function stylistIsLiveUnchanged() {
+      return stylistIsLiveTrue(resource.data) == stylistIsLiveTrue(request.resource.data);
+    }
+
+    function stylistPublishedAtUnchanged() {
+      return !('publishedAt' in request.resource.data)
+        || request.resource.data.publishedAt == resource.data.publishedAt
+        || (!('publishedAt' in resource.data) && request.resource.data.publishedAt == null);
+    }
+
+    function salonOwnerFirstPublish(stylistId) {
+      return (isAdminUser() || request.auth.uid == stylistId)
+        && isSalonStaffForStylist(stylistId)
+        && !stylistIsLiveTrue(resource.data)
+        && stylistIsLiveTrue(request.resource.data)
+        && (
+          !('publishedAt' in resource.data)
+          || resource.data.publishedAt == null
+        );
+    }
+
+    // Global Admin may toggle activation only. Billing stays Functions-owned.
+    function platformAdminStylistActivationUpdate() {
+      return isPlatformAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['accountStatus', 'isLive', 'legal', 'updatedAt', 'publishedAt']);
+    }
+
+    function sessionMayEstablishProviderLink(stylistId) {
+      return stylistId == null ||
+        request.auth.uid == stylistId ||
+        (
+          request.auth.token.app == 'provider' &&
+          'stylistId' in request.auth.token &&
+          request.auth.token.stylistId == stylistId
+        );
+    }
+
+    function userCreateProviderLinkAllowed() {
+      return sessionMayEstablishProviderLink(
+        providerStylistIdFromUserData(request.resource.data)
+      );
+    }
+
+    function userProviderLinkUpdateAllowed() {
+      let previous = providerStylistIdFromUserData(resource.data);
+      let next = providerStylistIdFromUserData(request.resource.data);
+      return previous == null
+        ? sessionMayEstablishProviderLink(next)
+        : previous == next;
+    }
+
+    function userCannotSelfGrantPlatformAdmin() {
+      return isPlatformAdmin() ||
+        providerStylistIdFromUserData(request.resource.data) != null ||
+        !('role' in request.resource.data) ||
+        request.resource.data.role != 'admin';
+    }
+
+    function userPlatformPrivilegeFieldsUnchanged() {
+      return (!('platformAdmin' in request.resource.data)
+          || request.resource.data.platformAdmin == resource.data.platformAdmin)
+        && (!('isBillingAdmin' in request.resource.data)
+          || request.resource.data.isBillingAdmin == resource.data.isBillingAdmin)
+        && (!('isAdmin' in request.resource.data)
+          || request.resource.data.isAdmin == resource.data.isAdmin);
+    }
+
+    // stylists/{id}.billing is a denormalized summary — only Cloud Functions (Admin SDK) mutate it.
+    function stylistBillingUnchanged() {
+      return !('billing' in request.resource.data)
+        || request.resource.data.billing == resource.data.billing
+        || (!('billing' in resource.data) && request.resource.data.billing == null);
+    }
+
+    function stylistCreateHasNoServerReferral() {
+      return !('referredByStylistId' in request.resource.data)
+        && !('referredByCode' in request.resource.data)
+        && !('referralStats' in request.resource.data)
+        && !('referralRewardAppliedAt' in request.resource.data)
+        && !('referralRewardPaymentId' in request.resource.data);
+    }
+    function stylistReferralServerOwnedUnchanged() {
+      return (!('referredByStylistId' in request.resource.data)
+          || request.resource.data.referredByStylistId == resource.data.referredByStylistId)
+        && (!('referredByCode' in request.resource.data)
+          || request.resource.data.referredByCode == resource.data.referredByCode)
+        && (!('referralStats' in request.resource.data)
+          || request.resource.data.referralStats == resource.data.referralStats)
+        && (!('referralRewardAppliedAt' in request.resource.data)
+          || request.resource.data.referralRewardAppliedAt == resource.data.referralRewardAppliedAt)
+        && (!('referralRewardPaymentId' in request.resource.data)
+          || request.resource.data.referralRewardPaymentId == resource.data.referralRewardPaymentId);
+    }
+
+    // Own unique code may be generated once from the provider app; never overwritten.
+    function stylistReferralCodeAllowed() {
+      return !('referralCode' in request.resource.data)
+        || request.resource.data.referralCode == resource.data.referralCode
+        || (
+          !('referralCode' in resource.data)
+          && request.resource.data.referralCode is string
+          && request.resource.data.referralCode.size() >= 4
+          && request.resource.data.referralCode.size() <= 20
+          && request.resource.data.referralCode.matches('^[A-Z0-9]+$')
+        );
+    }
+
+    function isBillingOperator() {
+      return isPlatformAdmin() || (request.auth != null && (
+        request.auth.token.billingAdmin == true ||
+        request.auth.token.platformAdmin == true ||
+        (authUserData() != null && (
+          authUserData().isBillingAdmin == true ||
+          authUserData().isAdmin == true ||
+          authUserData().platformAdmin == true
+        ))
+      ));
+    }
+
+    function canReadStylistBillingDoc(stylistId) {
+      // Billing operators, salon staff, OR any signed-in provider whose
+      // users/{uid}.providerProfile.stylistId matches (billing portal / provider app).
+      // Do not require the provider-app custom claim — portal phone/custom-token
+      // sessions still own the salon via providerProfile.stylistId.
+      return request.auth != null && (
+        isBillingOperator() ||
+        providerStylistId() == stylistId ||
+        isSalonStaffForStylist(stylistId)
+      );
     }
 
     function isProviderStaffCreatingBooking() {
-      return request.auth != null &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeRole == 'admin' ||
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeRole == 'employee');
+      let userData = authUserData();
+      return isProviderAppSession() &&
+        userData != null &&
+        providerStylistIdFromUserData(userData) != null &&
+        request.resource.data.stylistId == providerStylistIdFromUserData(userData) &&
+        (providerRoleFromUserData(userData) == 'admin' ||
+         providerEmployeeRoleFromUserData(userData) == 'admin' ||
+         providerEmployeeRoleFromUserData(userData) == 'employee');
+    }
+
+    // Dual-field: production bookings may have stylistId and/or legacy stylistID.
+    // Keep independent OR branches so list queries on either field can be proven.
+    function bookingOwnedBySalon(salonId) {
+      return salonId is string && (
+        (resource.data.stylistId is string && resource.data.stylistId == salonId) ||
+        (resource.data.stylistID is string && resource.data.stylistID == salonId)
+      );
     }
 
     function isBookingStylist() {
-      return isSalonStaffForStylist(resource.data.stylistId);
+      return request.auth != null && (
+        bookingOwnedBySalon(request.auth.uid) ||
+        (isProviderAppSession() && bookingOwnedBySalon(providerStylistId()))
+      );
+    }
+
+    // Salon id on orders is stylistId (canonical) / stylistID (legacy).
+    // Some older docs stored the salon id on providerId.
+    function orderOwnedBySalon(salonId) {
+      return salonId is string && (
+        (resource.data.stylistId is string && resource.data.stylistId == salonId) ||
+        (resource.data.stylistID is string && resource.data.stylistID == salonId) ||
+        (resource.data.providerId is string && resource.data.providerId == salonId)
+      );
     }
 
     function isOrderSalonProvider() {
-      return request.auth != null &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        resource.data.providerId != null &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.stylistId == resource.data.providerId;
+      return isProviderAppSession() && orderOwnedBySalon(providerStylistId());
     }
 
     function isOrderAssignedStylist() {
-      return request.auth != null &&
-        resource.data.stylistId != null &&
-        request.auth.uid == resource.data.stylistId;
+      return request.auth != null && orderOwnedBySalon(request.auth.uid);
     }
 
     function isCancellationBookingStatus(status) {
@@ -89,7 +407,7 @@ service cloud.firestore {
       return request.auth != null && (
         request.auth.uid == resource.data.userId ||
         isBookingStylist() ||
-        isAdminUser()
+        isPlatformAdmin()
       ) && !(
         isCancellationBookingStatus(request.resource.data.bookingStatus) &&
         bookingBlocksCancellation(resource.data.bookingStatus)
@@ -106,9 +424,40 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function canAccessSalonClient(stylistId) {
+      return request.auth != null && stylistId is string && (
+        isSalonStaffForStylist(stylistId) ||
+        request.auth.uid == stylistId ||
+        isPlatformAdmin()
+      );
+    }
+
+    match /clients/{clientId} {
+      allow read: if request.auth != null && (
+        canAccessSalonClient(resource.data.stylistId) ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if canAccessSalonClient(request.resource.data.stylistId);
+      allow update: if canAccessSalonClient(resource.data.stylistId)
+        && request.resource.data.stylistId == resource.data.stylistId
+        && canAccessSalonClient(request.resource.data.stylistId);
+      allow delete: if false;
+    }
+
     match /users/{userId} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow write: if request.auth != null && request.auth.uid == userId;
+      allow read: if canReadUserDoc(userId);
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && userCreateProviderLinkAllowed();
+      allow update: if request.auth != null && request.auth.uid == userId
+        && userProviderLinkUpdateAllowed()
+        && userCannotSelfGrantPlatformAdmin()
+        && (isPlatformAdmin() || userPlatformPrivilegeFieldsUnchanged());
+      allow delete: if false;
+
+      match /savedCards/{cardId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
 
       match /providerReviews/{reviewId} {
         allow read: if request.auth != null && (
@@ -132,7 +481,8 @@ service cloud.firestore {
       allow read: if request.auth != null && (
         request.auth.uid == resource.data.userId ||
         isBookingStylist() ||
-        isAdminUser()
+        isPlatformAdmin() ||
+        isBillingOperator()
       );
       allow create: if request.auth != null && (
         request.auth.uid == request.resource.data.userId ||
@@ -142,87 +492,168 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isOrderCustomer() {
+      return request.auth != null && request.auth.uid == resource.data.userId;
+    }
+
+    function orderSettlementProposalPending() {
+      return resource.data.settlementProposal is map &&
+        resource.data.settlementProposal.status == 'pending_customer';
+    }
+
+    function customerSettlementAcceptAllowed() {
+      return isOrderCustomer() &&
+        orderSettlementProposalPending() &&
+        request.resource.data.amountPaidTotal == resource.data.amountPaidTotal &&
+        request.resource.data.settlementProposal == null &&
+        request.resource.data.settlement is map &&
+        request.resource.data.grandTotal is number &&
+        request.resource.data.total is number &&
+        request.resource.data.amountOutstanding is number &&
+        request.resource.data.outstandingTotal is number &&
+        request.resource.data.remainingAmountRequired is number &&
+        request.resource.data.paymentStatus is string &&
+        request.resource.data.orderStatus is string;
+    }
+
+    function customerSettlementRejectAllowed() {
+      return isOrderCustomer() &&
+        orderSettlementProposalPending() &&
+        request.resource.data.amountPaidTotal == resource.data.amountPaidTotal &&
+        request.resource.data.grandTotal == resource.data.grandTotal &&
+        request.resource.data.total == resource.data.total &&
+        request.resource.data.amountOutstanding == resource.data.amountOutstanding &&
+        request.resource.data.outstandingTotal == resource.data.outstandingTotal &&
+        request.resource.data.remainingAmountRequired == resource.data.remainingAmountRequired &&
+        request.resource.data.settlementProposal is map &&
+        request.resource.data.settlementProposal.status == 'rejected';
+    }
+
+    function customerCashRemainingRequestAllowed() {
+      return isOrderCustomer() &&
+        request.resource.data.amountPaidTotal == resource.data.amountPaidTotal &&
+        request.resource.data.grandTotal == resource.data.grandTotal &&
+        request.resource.data.amountOutstanding == resource.data.amountOutstanding &&
+        request.resource.data.remainingSettlementMethod == 'cash' &&
+        request.resource.data.remainingCashConfirmationStatus == 'awaiting_stylist';
+    }
+
+    function customerOrderMaintenanceUpdateAllowed() {
+      return isOrderCustomer() &&
+        request.resource.data.amountPaidTotal == resource.data.amountPaidTotal &&
+        request.resource.data.paymentStatus == resource.data.paymentStatus &&
+        request.resource.data.grandTotal == resource.data.grandTotal &&
+        request.resource.data.amountOutstanding == resource.data.amountOutstanding;
+    }
+
+    function customerBookingIdsLinkAllowed() {
+      return isOrderCustomer() &&
+        request.resource.data.amountPaidTotal == resource.data.amountPaidTotal &&
+        request.resource.data.paymentStatus == resource.data.paymentStatus &&
+        request.resource.data.grandTotal == resource.data.grandTotal &&
+        request.resource.data.amountOutstanding == resource.data.amountOutstanding &&
+        request.resource.data.bookingIds is list &&
+        request.resource.data.bookingCount is number;
+    }
+
     match /orders/{orderId} {
       allow read: if request.auth != null && (
         request.auth.uid == resource.data.userId ||
         isOrderSalonProvider() ||
         isOrderAssignedStylist() ||
-        isAdminUser()
+        isPlatformAdmin()
       );
       allow create: if request.auth != null && request.auth.uid == request.resource.data.userId;
       allow update: if request.auth != null && (
-        request.auth.uid == resource.data.userId ||
         isOrderSalonProvider() ||
         isOrderAssignedStylist() ||
-        isAdminUser()
+        isPlatformAdmin() ||
+        (isOrderCustomer() && (
+          customerSettlementAcceptAllowed() ||
+          customerSettlementRejectAllowed() ||
+          customerCashRemainingRequestAllowed() ||
+          customerOrderMaintenanceUpdateAllowed() ||
+          customerBookingIdsLinkAllowed()
+        ))
       );
     }
 
-    match /admin_wallet/{adminId} {
-      allow read, write: if request.auth != null && request.auth.uid == adminId;
-    }
-
-    match /admin_wallet_transactions/{transactionId} {
-      allow read: if request.auth != null && request.auth.uid == resource.data.adminId;
-      allow create: if request.auth != null && request.auth.uid == request.resource.data.adminId;
-      allow update: if false;
-    }
-
     function isSalonAdminForStylist(stylistId) {
+      return isAdminUser() && providerStylistId() == stylistId;
+    }
+
+    function canAccessSalonBookingChat(stylistId) {
+      return isSalonStaffForStylist(stylistId) || isSalonAdminForStylist(stylistId);
+    }
+
+    // client_{stylistId}_{userId} — used to allow existence checks before create.
+    function clientChatPathOwnedByUser() {
       return request.auth != null &&
-        stylistId is string &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.stylistId == stylistId &&
-        (
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.employeeRole == 'admin' ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
-        );
+        bookingId.matches('client_.*_' + request.auth.uid);
+    }
+
+    function bookingChatDocMissing() {
+      return !('userId' in resource.data);
     }
 
     function canReadBookingChat() {
       return request.auth != null && (
-        isAdminUser() ||
-        isSalonAdminForStylist(resource.data.stylistId) ||
-        (request.auth.uid == resource.data.userId && resource.data.hiddenForUser != true)
+        isPlatformAdmin() ||
+        (
+          !bookingChatDocMissing() &&
+          canAccessSalonBookingChat(resource.data.stylistId)
+        ) ||
+        (
+          !bookingChatDocMissing() &&
+          request.auth.uid == resource.data.userId &&
+          resource.data.hiddenForUser != true
+        ) ||
+        (bookingChatDocMissing() && clientChatPathOwnedByUser())
       );
     }
 
     function canWriteBookingChat() {
       return request.auth != null && (
-        isAdminUser() ||
-        isSalonAdminForStylist(resource.data.stylistId) ||
+        isPlatformAdmin() ||
+        canAccessSalonBookingChat(resource.data.stylistId) ||
         request.auth.uid == resource.data.userId
       );
     }
 
-    function bookingChatStillActive() {
-      return resource.data.expiresAt > request.time;
-    }
-
+    // Client stylist thread (bookingChats/{client_stylist_user}) — open indefinitely; hide is per-side only.
     match /bookingChats/{bookingId} {
       allow read: if canReadBookingChat();
       allow create: if request.auth != null && (
         request.auth.uid == request.resource.data.userId ||
-        isSalonAdminForStylist(request.resource.data.stylistId) ||
-        isAdminUser()
+        canAccessSalonBookingChat(request.resource.data.stylistId) ||
+        isPlatformAdmin()
       );
       allow update: if canWriteBookingChat() && (
-        isAdminUser() ||
-        isSalonAdminForStylist(resource.data.stylistId) ||
+        isPlatformAdmin() ||
+        canAccessSalonBookingChat(resource.data.stylistId) ||
         request.auth.uid == resource.data.userId
       );
-      allow delete: if isAdminUser();
+      allow delete: if isPlatformAdmin();
 
       match /messages/{messageId} {
         function parentChat() {
           return get(/databases/$(database)/documents/bookingChats/$(bookingId)).data;
         }
 
+        function parentChatExists() {
+          return exists(/databases/$(database)/documents/bookingChats/$(bookingId));
+        }
+
         function canAccessParentChat() {
           return request.auth != null && (
-            isAdminUser() ||
-            isSalonAdminForStylist(parentChat().stylistId) ||
-            (request.auth.uid == parentChat().userId && parentChat().hiddenForUser != true)
+            isPlatformAdmin() ||
+            (
+              parentChatExists() && (
+                canAccessSalonBookingChat(parentChat().stylistId) ||
+                (request.auth.uid == parentChat().userId && parentChat().hiddenForUser != true)
+              )
+            ) ||
+            (!parentChatExists() && clientChatPathOwnedByUser())
           );
         }
 
@@ -240,12 +671,12 @@ service cloud.firestore {
       }
     }
 
-    function isSupportConversationOwner() {
-      return request.auth != null && resource.data.userId == request.auth.uid;
+    function isPlatformSupportAdmin() {
+      return isPlatformAdmin();
     }
 
-    function supportConversationActiveForUser() {
-      return resource.data.status == 'open' || resource.data.status == 'pending';
+    function isSupportConversationOwner() {
+      return request.auth != null && request.auth.uid == resource.data.userId;
     }
 
     function providerStylistMatches(providerId) {
@@ -268,72 +699,228 @@ service cloud.firestore {
         );
     }
 
-    function userCanReadSupportConversation() {
+    function canReadSupportConversation() {
       return request.auth != null && (
-        isAdminUser() ||
-        (resource.data.userId == request.auth.uid && resource.data.hiddenForUser != true)
+        isPlatformSupportAdmin() ||
+        (request.auth.uid == resource.data.userId && resource.data.hiddenForUser != true)
       );
     }
 
-    function userCanUpdateSupportConversation() {
-      return request.auth != null && (
-        isAdminUser() ||
-        (
-          isSupportConversationOwner() &&
-          request.resource.data.userId == resource.data.userId &&
-          request.resource.data.sourceApp == resource.data.sourceApp
-        )
-      );
+    function customerCanUpdateActiveSupportConversation() {
+      return isSupportConversationOwner() &&
+        resource.data.sourceApp == 'customer' &&
+        resource.data.status in ['open', 'pending'] &&
+        request.resource.data.status in ['open', 'pending'];
+    }
+
+    function customerCanReopenSupportConversation() {
+      return isSupportConversationOwner() &&
+        resource.data.sourceApp == 'customer' &&
+        resource.data.status in ['resolved', 'closed'] &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.resolvedAt == null;
+    }
+
+    function customerCanSendSupportMessageUpdate() {
+      return isSupportConversationOwner() &&
+        resource.data.sourceApp == 'customer' &&
+        resource.data.status in ['open', 'pending'] &&
+        request.resource.data.status in ['open', 'pending'] &&
+        request.resource.data.lastMessageSenderRole == 'customer';
+    }
+
+    function customerCanMarkSupportConversationRead() {
+      return isSupportConversationOwner() &&
+        resource.data.sourceApp == 'customer' &&
+        resource.data.status == request.resource.data.status &&
+        request.resource.data.unreadForUser == 0;
+    }
+
+    function providerCanUpdateSupportConversation() {
+      return isSupportConversationOwner() &&
+        resource.data.sourceApp == 'provider' &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.sourceApp == resource.data.sourceApp;
     }
 
     match /supportConversations/{conversationId} {
-      allow read: if userCanReadSupportConversation();
+      allow read: if canReadSupportConversation();
       allow create: if canCreateSupportConversation();
-      allow update: if userCanUpdateSupportConversation();
-      allow delete: if isAdminUser();
+      allow update: if isPlatformSupportAdmin() ||
+        providerCanUpdateSupportConversation() ||
+        customerCanSendSupportMessageUpdate() ||
+        customerCanUpdateActiveSupportConversation() ||
+        customerCanReopenSupportConversation() ||
+        customerCanMarkSupportConversationRead();
+      allow delete: if isPlatformSupportAdmin();
 
       match /messages/{messageId} {
-        function parentConversation() {
+        function parentSupportConversationExists() {
+          return exists(/databases/$(database)/documents/supportConversations/$(conversationId));
+        }
+
+        function parentSupportConversation() {
           return get(/databases/$(database)/documents/supportConversations/$(conversationId)).data;
         }
 
-        function canReadSupportMessage() {
-          return request.auth != null && (
-            isAdminUser() ||
-            (parentConversation().userId == request.auth.uid && parentConversation().hiddenForUser != true)
+        function canAccessSupportConversation() {
+          return parentSupportConversationExists() && request.auth != null && (
+            isPlatformSupportAdmin() ||
+            (request.auth.uid == parentSupportConversation().userId &&
+              parentSupportConversation().hiddenForUser != true)
           );
         }
 
-        allow read: if canReadSupportMessage();
-        allow create: if request.auth != null && (
-          isAdminUser() ||
+        function supportConversationAcceptsMessages() {
+          return parentSupportConversation().status in ['open', 'pending'];
+        }
+
+        allow read: if canAccessSupportConversation();
+        allow create: if canAccessSupportConversation() &&
+          request.resource.data.senderId == request.auth.uid &&
           (
-            parentConversation().userId == request.auth.uid &&
-            parentConversation().hiddenForUser != true &&
+            request.resource.data.senderRole == 'admin' ||
             (
+              supportConversationAcceptsMessages() &&
               (
-                parentConversation().sourceApp == 'provider' &&
-                (parentConversation().status == 'open' || parentConversation().status == 'pending') &&
-                request.resource.data.senderId == request.auth.uid &&
-                request.resource.data.senderRole == 'provider'
-              ) ||
-              (
-                parentConversation().sourceApp == 'customer' &&
-                (parentConversation().status == 'open' || parentConversation().status == 'pending') &&
-                request.resource.data.senderId == request.auth.uid &&
-                request.resource.data.senderRole == 'customer'
+                (
+                  parentSupportConversation().sourceApp == 'customer' &&
+                  request.resource.data.senderRole == 'customer'
+                ) ||
+                (
+                  parentSupportConversation().sourceApp == 'provider' &&
+                  request.resource.data.senderRole == 'provider'
+                )
               )
             )
-          )
-        );
-        allow update: if isAdminUser();
+          );
+        allow update: if false;
         allow delete: if false;
       }
     }
 
-    match /{document=**} {
-      allow read: if true;
-      allow write: if request.auth != null;
+    function isValidProviderApplicationCreate(applicationId) {
+      let data = request.resource.data;
+      let hasValidReferral = !('referralCode' in data) ||
+        (
+          data.referralCode is string &&
+          data.referralCode.size() >= 4 &&
+          data.referralCode.size() <= 20 &&
+          data.referralCode.matches('^[A-Z0-9]+$') &&
+          (
+            !('referrerStylistId' in data) ||
+            (data.referrerStylistId is string && data.referrerStylistId.size() > 0)
+          )
+        );
+      return applicationId.matches('^9665[0-9]{8}$') &&
+        data.phone == ('+' + applicationId) &&
+        data.keys().hasAll(['phone', 'status', 'source', 'createdAt', 'updatedAt']) &&
+        data.phone is string &&
+        data.phone.matches('^\\+9665[0-9]{8}$') &&
+        data.status == 'pending_contact' &&
+        data.source == 'provider_app' &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time &&
+        hasValidReferral;
+    }
+
+    function isPendingApplicationRefresh(applicationId) {
+      return exists(/databases/$(database)/documents/providerApplications/$(applicationId)) &&
+        resource.data.status == 'pending_contact' &&
+        resource.data.phone == ('+' + applicationId) &&
+        request.resource.data.phone == resource.data.phone &&
+        request.resource.data.status == 'pending_contact' &&
+        request.resource.data.source == 'provider_app' &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt == request.time;
+    }
+
+    match /legalUploadLinks/{token} {
+      allow read: if isPlatformAdmin();
+      allow write: if false;
+    }
+
+    match /providerApplications/{applicationId} {
+      allow create: if isValidProviderApplicationCreate(applicationId) &&
+        !exists(/databases/$(database)/documents/providerApplications/$(applicationId)) &&
+        !platformFlagTrue('disableProviderRegistration');
+      allow update: if isPlatformAdmin() || isPendingApplicationRefresh(applicationId);
+      allow read, delete: if isPlatformAdmin();
+    }
+
+    match /orderPayments/{paymentId} {
+      function paymentOrder() {
+        return get(/databases/$(database)/documents/orders/$(resource.data.orderId)).data;
+      }
+
+      function createPaymentOrder() {
+        return get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data;
+      }
+
+      allow read: if resource.data.orderId is string &&
+        exists(/databases/$(database)/documents/orders/$(resource.data.orderId)) &&
+        orderDataAccessible(paymentOrder());
+      allow create: if request.resource.data.orderId is string &&
+        exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId)) &&
+        orderDataAccessible(createPaymentOrder());
+      allow update, delete: if false;
+    }
+
+    match /employees/{employeeId} {
+      allow read, write: if isPlatformAdmin() || isSalonStaffMember();
+
+      match /workingHours/{hoursDocId} {
+        allow read, write: if isPlatformAdmin() || isSalonStaffMember();
+      }
+    }
+
+    // --- Stylist subscription billing (separate from customer Tap order payments) ---
+    match /billingPlans/{planId} {
+      allow read: if request.auth != null && (isProviderAppSession() || isBillingOperator());
+      allow write: if false; // Admin SDK / seed scripts only
+    }
+
+    match /stylistSubscriptions/{stylistId} {
+      allow read: if canReadStylistBillingDoc(stylistId);
+      allow write: if false;
+    }
+
+    match /stylistBillingPayments/{paymentId} {
+      allow read: if resource.data.stylistId is string &&
+        canReadStylistBillingDoc(resource.data.stylistId);
+      allow write: if false;
+    }
+
+    match /billingPaymentMethods/{methodId} {
+      allow read: if resource.data.stylistId is string &&
+        canReadStylistBillingDoc(resource.data.stylistId);
+      allow write: if false;
+    }
+
+    match /stylistBillingPaymentAttempts/{attemptId} {
+      allow read: if isBillingOperator();
+      allow write: if false;
+    }
+
+    match /stylistBillingRenewalRuns/{runId} {
+      allow read: if isBillingOperator();
+      allow write: if false;
+    }
+
+    match /platformSecurityEvents/{eventId} {
+      allow read, update: if isPlatformAdmin();
+      allow create: if isPlatformAdmin();
+      allow delete: if false;
+    }
+
+    match /platformAuditLogs/{logId} {
+      allow read, create: if isPlatformAdmin();
+      allow update, delete: if false;
+    }
+
+    match /platformSettings/{docId} {
+      allow read: if docId == 'global';
+      allow write: if isPlatformAdmin();
     }
   }
 }

@@ -18,13 +18,11 @@ export { createEmployee } from './createEmployee';
 export { updateEmployeePassword } from './updateEmployeePassword';
 export { reconcileOrderOnBookingPrice } from './reconcileOrderOnBookingPrice';
 export { syncBookingChatMessage } from './syncBookingChatMessage';
-export { sendChatPushNotification } from './sendChatPushNotification';
-export { getStudioLocationForBooking } from './getStudioLocationForBooking';
+// sendChatPushNotification is deployed from my-app/functions-chat (codebase "chat")
+// getStudioLocationForBooking is deployed from my-app/functions (codebase "default")
 export { sendBookingPushOnCreate, sendBookingPushOnOrderLink } from './sendBookingPushOnCreate';
 export { syncSalonPushToken } from './syncSalonPushToken';
 export { registerSalonPushToken } from './registerSalonPushToken';
 
-// Admin Wallet Functions
-// Uncomment these to enable automatic commission calculation from payments
-// Note: You need to configure the adminId logic in adminWallet.ts based on your payment structure
-// export { onPaymentWriteForWallet, onPaymentRefundForWallet } from './adminWallet';
+// OTP callables (sendUserOtp / verifyUserOtp; legacy sendProviderOtp / verifyProviderOtp aliases)
+// are deployed from my-app/functions only (codebase "default"). Do not add authenticaOtp here.

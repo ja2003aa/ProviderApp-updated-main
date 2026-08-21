@@ -6,6 +6,7 @@ import { DesignSystem } from '../../utils/designSystem';
 import { getTimeString, getTypeName } from '../../lib/calendar/manualBookingHelpers';
 import type { CalendarEvent, Employee } from '../../types/calendar';
 import { ClientNameWithAvatarFromEvent } from '../clients/ClientNameWithAvatar';
+import { formatGregorianDateLong } from '../../lib/utils';
 
 interface MonthDayEventsModalProps {
   visible: boolean;
@@ -58,7 +59,7 @@ export function MonthDayEventsModal({
         {/* Header */}
         <View style={styles.header}>
           <Text style={styles.title}>
-            مواعيد {selectedDate.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long', day: 'numeric', month: 'long' })}
+            مواعيد {formatGregorianDateLong(selectedDate)}
           </Text>
           <TouchableOpacity onPress={onClose} style={styles.closeButton}>
             <Ionicons name="close" size={24} color="#666" />
@@ -183,7 +184,7 @@ const styles = StyleSheet.create({
   eventTimeBlock: {
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(152, 132, 180, 0.08)',
+    backgroundColor: 'rgba(0, 0, 0, 0.04)',
     borderRadius: 12,
     paddingVertical: 8,
     paddingHorizontal: 12,

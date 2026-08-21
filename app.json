@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "provider-app-clean",
+    "name": "Zaina Business",
     "slug": "provider-app-clean",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -8,14 +8,16 @@
     "userInterfaceStyle": "light",
     "scheme": "provider-app",
     "splash": {
-      "image": "./assets/blank-splash.png",
+      "image": "./assets/icon.png",
       "resizeMode": "contain",
       "backgroundColor": "#ffffff"
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.lamaibrahim.providerappclean",
+      "bundleIdentifier": "com.corebit.provider",
+      "googleServicesFile": "./GoogleService-Info.plist",
       "infoPlist": {
+        "CFBundleDisplayName": "Zaina Business",
         "NSLocationWhenInUseUsageDescription": "نحتاج إلى إذن الموقع لتحديد موقعك على الخريطة",
         "NSLocationAlwaysUsageDescription": "نحتاج إلى إذن الموقع لتحديد موقعك على الخريطة",
         "NSMicrophoneUsageDescription": "نحتاج الميكروفون لإرسال رسائل صوتية في المحادثة مع العميلات.",
@@ -32,7 +34,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
+        "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#ffffff"
       },
       "edgeToEdgeEnabled": true,
@@ -43,7 +45,8 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.RECORD_AUDIO"
       ],
-      "package": "com.lamaibrahim.providerappclean"
+      "package": "com.corebit.provider",
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -75,8 +78,14 @@
         "expo-localization",
         {
           "supportedLocales": {
-            "ios": ["ar", "en"],
-            "android": ["ar", "en"]
+            "ios": [
+              "ar",
+              "en"
+            ],
+            "android": [
+              "ar",
+              "en"
+            ]
           },
           "supportsRTL": true,
           "forcesRTL": true
@@ -92,7 +101,12 @@
       "support": {
         "whatsappNumber": "+966500000000"
       },
-      "bookingWebBaseUrl": "https://book.zaina-app.com"
+      "billingPortalUrl": "https://zaina-portal.web.app/login?redirect=/billing",
+      "bookingWebBaseUrl": "https://book.zaina-app.com",
+      "customerApp": {
+        "schemeUrl": "zaina://",
+        "webUrl": "https://book.zaina-app.com"
+      }
     }
   }
 }

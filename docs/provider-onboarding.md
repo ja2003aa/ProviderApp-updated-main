@@ -20,14 +20,15 @@ Welcome
 - `app/welcome.tsx`
 - Two paths: **Sign in** (existing business) or **Register new business**.
 
-### 2. Firebase Phone Auth (JS SDK)
-- `lib/firebase.ts` — initializes Firebase JS app, `firebaseWebConfig` shared with reCAPTCHA, AsyncStorage persistence.
-- `context/PhoneRecaptchaContext.tsx` — mounts one `FirebaseRecaptchaVerifierModal` at the root, exposes a ref via `usePhoneRecaptchaRef()`. Invisible captcha + dev testing flag.
-- `lib/auth/provider-phone-auth.ts` — `startProviderPhoneSignIn(phoneE164, verifier)` wraps `signInWithPhoneNumber` and translates errors to Arabic.
+### 2. Authentica OTP (via Cloud Functions)
+- Same stack as the customer app: `sendUserOtp` / `verifyUserOtp` in `my-app/functions`.
+- `lib/auth/authentica-phone-auth.ts` — `sendAuthenticaOtp` / `verifyAuthenticaOtpAndSignIn` with `app: 'provider'`.
+- No Firebase Phone Auth and no reCAPTCHA.
 
 ### 3. Sign-in screen
 - `app/provider-sign-in.tsx`
-- Phone → OTP → look up `users/{uid}`; if missing, fall back to stylist resolver, otherwise show **"no business linked"** with a link to register.
+- Existing stylist phone → Authentica OTP → bridge `users/{uid}` → `/home`.
+- Unknown phone → `providerApplications` (no OTP) → "application sent".
 
 ### 4. Register screen
 - `app/provider-register.tsx`
@@ -36,7 +37,7 @@ Welcome
 
 ### 5. Stylist resolver + user bridge
 - `lib/provider/provider-stylist-auth.ts`
-  - `findStylistForProviderAuth` lookup chain: `stylists/{uid}` → `linkedPhoneUid` → `authPhoneNumber`.
+  - `findStylistForProviderAuth` lookup chain: `stylists/{uid}` → `linkedPhoneUid` → `authPhoneNumber` / `phone`.
   - `ensureProviderUserBridge` creates/merges `users/{uid}` with `stylistId`, role `admin`, `accountStatus`.
   - `createStylistForNewRegistration` writes a fresh `stylists/{uid}` with `accountStatus: "waiting_documents"`, `isLive: false`, plus `legal` and `billing` skeletons.
   - `markStylistWhatsappOpened` stamps `legal.whatsappOpenedAt = serverTimestamp()`.
@@ -72,8 +73,6 @@ Welcome
 - `app/welcome.tsx`
 - `app/provider-sign-in.tsx`
 - `app/provider-register.tsx`
-- `context/PhoneRecaptchaContext.tsx`
-- `lib/auth/provider-phone-auth.ts`
 - `lib/provider/provider-stylist-auth.ts`
 - `lib/config/support.ts`
 - `components/onboarding/AccountActivationModal.tsx`
@@ -81,14 +80,13 @@ Welcome
 - `app/(tabs)/_layout.tsx` + `app/(tabs)/home.tsx` (and the rest of the moved tab screens)
 
 **Updated**
-- `app/_layout.tsx` — auth-aware routing, mounts reCAPTCHA + AuthProvider.
+- `app/_layout.tsx` — auth-aware routing + AuthProvider.
 - `app/index.tsx` — redirects `/` → `/welcome`.
 - `context/AuthContext.tsx` — adds `providerRegistrationInProgress`, removes the `setLoading(true)` that caused the OTP to be asked twice.
 - `lib/auth/firebase-auth.ts` — bridges phone-auth users to stylists.
 - `lib/auth/types.ts` — adds `accountStatus` to `User`.
 - `lib/stylist/types.ts` — adds `ownerUid`, `accountStatus`, `isLive`, `legal`, `billing`, `linkedPhoneUid`, `authPhoneNumber`.
 - `lib/firebase.ts` — exports `firebaseWebConfig`.
-- `ios/Podfile` — `use_modular_headers!` for Firebase + GoogleUtilities (needed by `expo-firebase-recaptcha`).
 - `app.json` — adds `extra.support.whatsappNumber`.
 
 ---
@@ -109,5 +107,9 @@ Welcome
 
 - Admin verification of the WhatsApp documents.
 - Payment / subscription portal.
++ Stylist subscription billing engine (phase 1 dummy): see `my-app/docs/schemas/stylist-billing.md`.
+  Collections `billingPlans`, `stylistSubscriptions`, `stylistBillingPayments`, `billingPaymentMethods`.
+  Callables `adminAssignStylistBillingPlan` / `adminRunStylistBillingAction` (no Tap yet).
+  `stylists/{id}.billing` remains a lightweight summary; missing → `not_started`.
 - Unlocking the dashboard once `accountStatus` advances past `waiting_documents`.
 - Production phone-auth hardening (turn off `appVerificationDisabledForTesting` outside dev).

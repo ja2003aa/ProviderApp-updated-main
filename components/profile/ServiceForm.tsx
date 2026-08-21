@@ -27,6 +27,7 @@ import { functions } from "../../lib/firebase";
 import type { ProviderProfile, ServiceWithDuration } from "../../lib/provider/types";
 import { normalizeArabicDigits as normArDigits } from "../../lib/arabicDigits";
 import { SAR_IN_PARENS } from "../../lib/currency/sar";
+import { formatGregorianDate } from "../../lib/utils";
 import { AppHeader } from "../../components/ui";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { DesignSystem } from "../../utils/designSystem";
@@ -588,7 +589,7 @@ export function ServiceForm({
               <Ionicons name="calendar-outline" size={20} color={ACCENT} />
               <Text style={styles.dateButtonText}>
                 {discountStartDate
-                  ? discountStartDate.toLocaleDateString('ar-SA-u-nu-latn')
+                  ? formatGregorianDate(discountStartDate)
                   : 'اختاري التاريخ'}
               </Text>
             </TouchableOpacity>
@@ -616,7 +617,7 @@ export function ServiceForm({
               <Ionicons name="calendar-outline" size={20} color={ACCENT} />
               <Text style={styles.dateButtonText}>
                 {discountEndDate
-                  ? discountEndDate.toLocaleDateString('ar-SA-u-nu-latn')
+                  ? formatGregorianDate(discountEndDate)
                   : 'اختاري التاريخ'}
               </Text>
             </TouchableOpacity>

@@ -35,11 +35,11 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.syncBookingChatMessage = void 0;
 const admin = __importStar(require("firebase-admin"));
-const firestore_1 = require("firebase-functions/v2/firestore");
-const firestore_2 = require("firebase-admin/firestore");
+const firestore_1 = require("firebase-admin/firestore");
+const functions = __importStar(require("firebase-functions/v1"));
 const chatPush_1 = require("./chatPush");
 const BOOKING_CHATS = 'bookingChats';
-const OPEN_UNTIL = firestore_2.Timestamp.fromDate(new Date('2099-12-31T23:59:59.000Z'));
+const OPEN_UNTIL = firestore_1.Timestamp.fromDate(new Date('2099-12-31T23:59:59.000Z'));
 function buildClientChatId(stylistId, userId) {
     return `client_${stylistId}_${userId}`;
 }
@@ -50,10 +50,17 @@ function previewForMessage(type, text) {
         return 'رسالة صوتية';
     return (text || '').slice(0, 120);
 }
-exports.syncBookingChatMessage = (0, firestore_1.onDocumentCreated)(`${BOOKING_CHATS}/{chatId}/messages/{messageId}`, async (event) => {
-    const chatId = event.params.chatId;
-    const messageId = event.params.messageId;
-    const message = event.data?.data();
+/**
+ * Gen 1 Firestore trigger — Firestore is me-central2 but Cloud Functions Gen2
+ * cannot deploy there; Gen1 + us-central1 works (same as recordPromoCodeUsageOnOrderCreate).
+ */
+exports.syncBookingChatMessage = functions
+    .region('us-central1')
+    .firestore.document(`${BOOKING_CHATS}/{chatId}/messages/{messageId}`)
+    .onCreate(async (snap, context) => {
+    const chatId = context.params.chatId;
+    const messageId = context.params.messageId;
+    const message = snap.data();
     if (!message)
         return;
     const db = admin.firestore();
@@ -81,7 +88,7 @@ exports.syncBookingChatMessage = (0, firestore_1.onDocumentCreated)(`${BOOKING_C
         if (targetId === chatId) {
             const sourcePatch = {
                 expiresAt: OPEN_UNTIL,
-                updatedAt: firestore_2.FieldValue.serverTimestamp(),
+                updatedAt: firestore_1.FieldValue.serverTimestamp(),
                 ...(targetId === canonicalId ? {} : { mergedIntoChatId: canonicalId }),
             };
             if (message.senderRole === 'client') {
@@ -106,19 +113,19 @@ exports.syncBookingChatMessage = (0, firestore_1.onDocumentCreated)(`${BOOKING_C
         const unreadPatch = {
             lastMessageText: previewForMessage(String(message.type || 'text'), message.text || null),
             lastMessageType: message.type || 'text',
-            lastMessageAt: message.createdAt || firestore_2.FieldValue.serverTimestamp(),
+            lastMessageAt: message.createdAt || firestore_1.FieldValue.serverTimestamp(),
             lastMessageSenderRole: message.senderRole || null,
-            updatedAt: firestore_2.FieldValue.serverTimestamp(),
+            updatedAt: firestore_1.FieldValue.serverTimestamp(),
             expiresAt: OPEN_UNTIL,
             mergedIntoChatId: canonicalId,
         };
         if (message.senderRole === 'client') {
-            unreadPatch.unreadForAdmin = firestore_2.FieldValue.increment(1);
+            unreadPatch.unreadForAdmin = firestore_1.FieldValue.increment(1);
             unreadPatch.hiddenForAdmin = false;
             unreadPatch.hiddenForUser = false;
         }
         else if (message.senderRole === 'admin') {
-            unreadPatch.unreadForUser = firestore_2.FieldValue.increment(1);
+            unreadPatch.unreadForUser = firestore_1.FieldValue.increment(1);
             unreadPatch.hiddenForUser = false;
         }
         batch.set(db.collection(BOOKING_CHATS).doc(targetId), unreadPatch, { merge: true });

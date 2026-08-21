@@ -44,3 +44,17 @@ scripts/serviceAccountKey.json
 
 # pip vendor for local banner script (see scripts/generate_roll_up_banner.py)
 scripts/banner_deps/
+
+# Stale tsc output next to .ts/.tsx sources (Metro bundles .ts/.tsx directly).
+# Keep hand-written JS: app.config.js, plugins/, screens/, check/migrate scripts.
+lib/**/*.js
+hooks/**/*.js
+components/**/*.js
+context/**/*.js
+types/**/*.js
+utils/**/*.js
+functions/src/**/*.js
+scripts/**/*.js
+!scripts/check-firestore-*.js
+!scripts/migrate-*.js
+!scripts/diagnose_*.js

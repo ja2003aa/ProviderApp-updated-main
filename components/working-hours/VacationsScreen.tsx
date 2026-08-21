@@ -38,8 +38,14 @@ import {
   isBefore,
   startOfDay,
 } from 'date-fns';
-import { ar } from 'date-fns/locale';
 import { DesignSystem } from '../../utils/designSystem';
+import {
+  formatGregorianDate,
+  formatGregorianDateLong,
+  formatGregorianDayMonth,
+  formatGregorianMonthYear,
+  toWesternDigits,
+} from '../../lib/utils';
 import { Rtl } from '../../lib/setupRTL';
 import { useTabScreenBottomPadding } from '../../hooks/useTabScreenBottomPadding';
 
@@ -50,7 +56,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 const DS = DesignSystem.colors;
 const ACCENT = DS.primary;
 const CARD_BORDER = '#eceaf3';
-const SUBTLE_FILL = 'rgba(152, 132, 180, 0.08)';
+const SUBTLE_FILL = 'rgba(0, 0, 0, 0.04)';
 /** صف أسهم الشهر LTR حتى لا تنعكس الأيقونات تحت forceRTL */
 const CALENDAR_LTR = { direction: 'ltr' as const };
 
@@ -213,7 +219,7 @@ export default function VacationsScreen({
             <Ionicons name="chevron-back" size={22} color={DS.textPrimary} />
           </TouchableOpacity>
           <Text style={styles.calendarMonthText}>
-            {format(currentMonth, 'MMMM yyyy', { locale: ar })}
+            {formatGregorianMonthYear(currentMonth)}
           </Text>
           <TouchableOpacity
             onPress={() => setCurrentMonth(addMonths(currentMonth, 1))}
@@ -271,7 +277,7 @@ export default function VacationsScreen({
                       styles.calendarDayTextSelected,
                   ]}
                 >
-                  {format(date, 'd')}
+                  {toWesternDigits(format(date, 'd'))}
                 </Text>
               </TouchableOpacity>
             );
@@ -315,9 +321,9 @@ export default function VacationsScreen({
     const start = new Date(startDate + 'T12:00:00');
     const end = new Date(endDate + 'T12:00:00');
     if (days === 1) {
-      return format(start, 'EEEE، d MMMM yyyy', { locale: ar });
+      return formatGregorianDateLong(start);
     }
-    return `${format(start, 'd MMMM', { locale: ar })} — ${format(end, 'd MMMM yyyy', { locale: ar })}`;
+    return `${formatGregorianDayMonth(start)} — ${formatGregorianDate(end)}`;
   };
 
   const dayCountLabel = (days: number): string => {
@@ -460,7 +466,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: 'rgba(152, 132, 180, 0.3)',
     borderStyle: 'dashed',
-    backgroundColor: 'rgba(152, 132, 180, 0.04)',
+    backgroundColor: 'rgba(0, 0, 0, 0.02)',
     marginBottom: 16,
   },
   addBtnActive: {
@@ -530,7 +536,7 @@ const styles = StyleSheet.create({
     opacity: 0.3,
   },
   calendarDayVacation: {
-    backgroundColor: 'rgba(152, 132, 180, 0.12)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
   },
   calendarDayToday: {
     borderWidth: 1,
@@ -551,7 +557,7 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 0,
   },
   calendarDayRangeMid: {
-    backgroundColor: 'rgba(152, 132, 180, 0.2)',
+    backgroundColor: 'rgba(0, 0, 0, 0.08)',
     borderRadius: 0,
   },
   calendarDayText: {
@@ -589,7 +595,7 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: 10,
     borderRadius: 10,
-    backgroundColor: '#f3f3f8',
+    backgroundColor: '#f2f2f7',
     alignItems: 'center',
   },
   cancelRangeText: {

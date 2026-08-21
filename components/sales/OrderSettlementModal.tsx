@@ -32,6 +32,7 @@ import {
   normalizeArabicDigits,
   sanitizeDecimalPriceInput,
 } from '../../lib/arabicDigits';
+import { Rtl } from '../../lib/setupRTL';
 
 const ACCENT = DesignSystem.colors.primary;
 
@@ -124,6 +125,9 @@ export function OrderSettlementModal({ visible, sale, onClose, onCompleted }: Pr
     }
     if (reasonCodes.includes('delivery_fee_cancel')) {
       return `مثال: أُلغي التوصيل — العميلة ستأتي ${ARTIST_STUDIO_LOCATION_TO_LABEL}`;
+    }
+    if (reasonCodes.includes('discount')) {
+      return 'مثال: تخفيض متفق عليه مع العميلة';
     }
     return 'اكتبي تفاصيل التسوية (مطلوبة)';
   }, [reasonCodes]);
@@ -333,7 +337,9 @@ export function OrderSettlementModal({ visible, sale, onClose, onCompleted }: Pr
             <Text style={styles.sectionHint}>المتبقي لم يتغيّر — يكفي إدخال التفاصيل أدناه.</Text>
           ) : null}
 
-          <Text style={styles.inputLabel}>تفاصيل التسوية *</Text>
+          <View style={[styles.detailsLabelRow, Rtl.rowLtr]}>
+            <Text style={[styles.inputLabel, styles.detailsLabel]}>تفاصيل التسوية *</Text>
+          </View>
           <TextInput
             style={[styles.input, styles.reasonInput, needsRangeStep && styles.inputDisabled]}
             value={reasonDetails}
@@ -342,7 +348,7 @@ export function OrderSettlementModal({ visible, sale, onClose, onCompleted }: Pr
             editable={!needsRangeStep}
             placeholderTextColor={DesignSystem.colors.textTertiary}
             multiline
-            textAlign="left"
+            textAlign="right"
           />
 
           {direction === 'increase' ? (
@@ -491,7 +497,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: 'rgba(152,132,180,0.08)',
+    backgroundColor: 'rgba(0, 0, 0, 0.04)',
     borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -515,6 +521,16 @@ const styles = StyleSheet.create({
     ...MODAL_TEXT,
     marginTop: 4,
   },
+  detailsLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    width: '100%',
+    marginTop: 4,
+  },
+  detailsLabel: {
+    marginTop: 0,
+  },
   input: {
     borderWidth: 1,
     borderColor: 'rgba(152,132,180,0.25)',
@@ -533,10 +549,13 @@ const styles = StyleSheet.create({
   reasonInput: {
     minHeight: 72,
     textAlignVertical: 'top',
+    direction: 'ltr',
+    textAlign: 'right',
+    writingDirection: 'rtl',
   },
   directionChip: {
     alignSelf: 'flex-start',
-    backgroundColor: 'rgba(152,132,180,0.12)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
     borderRadius: 16,
     paddingHorizontal: 10,
     paddingVertical: 4,
@@ -569,7 +588,7 @@ const styles = StyleSheet.create({
   },
   reasonChipSelected: {
     borderColor: ACCENT,
-    backgroundColor: 'rgba(152,132,180,0.14)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
   },
   reasonChipText: {
     fontFamily: DesignSystem.typography.fontFamily.medium,

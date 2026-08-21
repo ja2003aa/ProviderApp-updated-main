@@ -5,7 +5,7 @@ import { getStorage } from 'firebase/storage';
 import { getFunctions } from 'firebase/functions';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-/** Same object used by `expo-firebase-recaptcha` (must match the Firebase project). */
+/** Firebase web config shared across Auth / Functions clients. */
 export const firebaseWebConfig: FirebaseOptions = {
   apiKey: 'AIzaSyAY03nMGyJn2jZM8hbmNjMWFXzI5j6BBS0',
   authDomain: 'jana-algurashi.firebaseapp.com',
@@ -30,11 +30,8 @@ export const auth = initializeAuth(app, {
 // Explicitly set the bucket URL to ensure it's correctly initialized
 export const storage = getStorage(app);
 
-// Initialize Firebase Functions
-export const functions = getFunctions(app);
+// OTP + billing callables are deployed in us-central1 (my-app/functions).
+export const functions = getFunctions(app, 'us-central1');
 
 // Export getFunctions and httpsCallable for dynamic imports
 export { getFunctions, httpsCallable } from 'firebase/functions';
-
-console.log("projectId:", app.options.projectId);
-console.log("storageBucket:", app.options.storageBucket);

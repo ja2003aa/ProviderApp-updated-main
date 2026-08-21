@@ -66,31 +66,35 @@ export async function enrichSalonChatsWithClientPhones(
 export async function findChatIdsMatchingMessageHistory(
   chatIds: string[],
   normalizedQuery: string,
-  maxMessagesPerChat = 250
+  maxMessagesPerChat = 250,
+  batchSize = 5
 ): Promise<Set<string>> {
   const matches = new Set<string>();
   if (!normalizedQuery || chatIds.length === 0) return matches;
 
-  await Promise.all(
-    chatIds.map(async (chatId) => {
-      try {
-        const snap = await getDocs(
-          query(
-            collection(db, BOOKING_CHATS_COLLECTION, chatId, 'messages'),
-            limit(maxMessagesPerChat)
-          )
-        );
-        const found = snap.docs.some((docSnap) => {
-          const data = docSnap.data() as { type?: string; text?: string | null };
-          if (data.type !== 'text') return false;
-          return arabicSearchIncludes(String(data.text || ''), normalizedQuery);
-        });
-        if (found) matches.add(chatId);
-      } catch {
-        // ignore per-chat search failures
-      }
-    })
-  );
+  for (let index = 0; index < chatIds.length; index += batchSize) {
+    const batch = chatIds.slice(index, index + batchSize);
+    await Promise.all(
+      batch.map(async (chatId) => {
+        try {
+          const snap = await getDocs(
+            query(
+              collection(db, BOOKING_CHATS_COLLECTION, chatId, 'messages'),
+              limit(maxMessagesPerChat)
+            )
+          );
+          const found = snap.docs.some((docSnap) => {
+            const data = docSnap.data() as { type?: string; text?: string | null };
+            if (data.type !== 'text') return false;
+            return arabicSearchIncludes(String(data.text || ''), normalizedQuery);
+          });
+          if (found) matches.add(chatId);
+        } catch {
+          // ignore per-chat search failures
+        }
+      })
+    );
+  }
 
   return matches;
 }

@@ -16,10 +16,16 @@ import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { User } from './types';
 import { stylistFirebaseService } from '../stylist/firebase-service';
+import { hasProviderAppAccount } from '../provider/provider-app-profile';
 import {
   ensureProviderUserBridge,
   findStylistForProviderAuth,
 } from '../provider/provider-stylist-auth';
+import {
+  buildProviderProfileWrite,
+  providerProfileToSessionUser,
+  readProviderProfile,
+} from '../user/userProfileSchema';
 
 const USERS_COLLECTION = 'users';
 
@@ -121,37 +127,41 @@ export const firebaseAuthApi = {
           throw new Error('ACCOUNT_DISABLED');
         }
 
-        const resolvedStylist = await findStylistForProviderAuth(
-          userId,
-          authUser.phoneNumber || null
-        );
+        const authPhone = authUser.phoneNumber || null;
+        const resolvedStylist = await findStylistForProviderAuth(userId, authPhone);
 
         if (resolvedStylist) {
-          await ensureProviderUserBridge(
+          await ensureProviderUserBridge(userId, resolvedStylist, authPhone);
+          return providerProfileToSessionUser(
             userId,
-            resolvedStylist,
-            authUser.phoneNumber || null
+            {
+              stylistId: resolvedStylist.stylistId,
+              role: 'admin',
+              name: resolvedStylist.ownerName || resolvedStylist.name || '',
+              email: resolvedStylist.email || authUser.email || '',
+              phone: authPhone || resolvedStylist.phone || '',
+              mustChangePassword: false,
+              isActive: true,
+              accountStatus: resolvedStylist.accountStatus,
+              providerApp: { stylistId: resolvedStylist.stylistId },
+            },
+            authPhone
           );
-          return {
-            id: userId,
-            name: resolvedStylist.ownerName || resolvedStylist.name || '',
-            email: resolvedStylist.email || authUser.email || '',
-            phone: authUser.phoneNumber || resolvedStylist.phone || '',
-            role: 'admin',
-            employeeRole: undefined,
-            teamMemberId: undefined,
-            stylistId: resolvedStylist.stylistId,
-            employeeId: undefined,
-            mustChangePassword: false,
-            isActive: true,
-            createdAt: new Date().toISOString(),
-            accountStatus: resolvedStylist.accountStatus,
-          };
         }
 
-        // Phone sign-in without a linked stylist (or mid-registration before stylist exists)
-        if (authUser.phoneNumber) {
+        // Authentica / phone sign-in without a linked stylist
+        if (authPhone || authUser.providerData?.some((p) => p.providerId === 'phone')) {
           return null;
+        }
+        // Custom-token phone users always have phoneNumber when created via Authentica;
+        // if claim app=provider but no stylist yet, treat as unlinked.
+        try {
+          const token = await authUser.getIdTokenResult();
+          if (token?.claims?.app === 'provider') {
+            return null;
+          }
+        } catch {
+          /* ignore */
         }
 
         // Legacy email/password admin with no users doc
@@ -177,92 +187,96 @@ export const firebaseAuthApi = {
         return null;
       }
       
-      const data = userSnap.data();
-      
-      // Check if account is disabled
-      if (data.isActive === false) {
+      let data = userSnap.data();
+
+      if (data.isActive === false || readProviderProfile(data)?.isActive === false) {
         throw new Error('ACCOUNT_DISABLED');
       }
-      
+
+      const authUser = this.getCurrentAuthUser();
+      if (authUser?.phoneNumber && !hasProviderAppAccount(data)) {
+        const resolvedStylist = await findStylistForProviderAuth(
+          userId,
+          authUser.phoneNumber || null
+        );
+        if (resolvedStylist) {
+          await ensureProviderUserBridge(
+            userId,
+            resolvedStylist,
+            authUser.phoneNumber || null
+          );
+          const refreshed = await getDoc(userRef);
+          if (refreshed.exists()) {
+            data = refreshed.data();
+          }
+        } else {
+          return null;
+        }
+      }
+
+      const provider = readProviderProfile(data);
+      if (!provider) {
+        return null;
+      }
+
+      if (provider.isActive === false) {
+        throw new Error('ACCOUNT_DISABLED');
+      }
+
       // Determine role based on employeeRole
-      let role: "admin" | "expert" = data.role || 'expert';
-      if (data.employeeRole === 'admin') {
+      let role: "admin" | "expert" = provider.role === 'expert' ? 'expert' : 'admin';
+      if (provider.employeeRole === 'admin') {
         role = 'admin';
-      } else if (data.employeeRole === 'employee') {
-        role = 'expert'; // Employees are treated as experts in the app
+      } else if (provider.employeeRole === 'employee') {
+        role = 'expert';
       }
       
       // For employees, fetch the actual name from team member data
-      let employeeName = data.name || '';
-      if (data.employeeRole === 'employee' && data.stylistId && data.teamMemberId) {
+      let employeeName = provider.name || '';
+      if (provider.employeeRole === 'employee' && provider.stylistId && provider.teamMemberId) {
         try {
           const teamMemberData = await stylistFirebaseService.getEmployeeTeamMemberData(
-            data.stylistId,
-            data.teamMemberId
+            provider.stylistId,
+            provider.teamMemberId
           );
           if (teamMemberData?.name) {
             employeeName = teamMemberData.name;
           } else {
-            console.warn(`Team member ${data.teamMemberId} not found in stylist ${data.stylistId}`);
-            // Fall back to name from users document
+            console.warn(`Team member ${provider.teamMemberId} not found in stylist ${provider.stylistId}`);
           }
         } catch (error: any) {
           console.warn('Could not fetch team member data for employee name:', error);
-          // Fall back to name from users document - don't throw error
-          // This allows employees to log in even if team member data is missing
         }
       }
       
-      // Check if mustChangePassword field exists, default to true for employees if missing
-      let mustChangePassword = data.mustChangePassword === true;
+      let mustChangePassword = provider.mustChangePassword === true;
       
-      // If field is missing/null and user is an employee, set it to true (for backward compatibility)
-      // This handles employees created before mustChangePassword was added
-      if ((data.mustChangePassword === undefined || data.mustChangePassword === null) && data.employeeRole === 'employee') {
-        console.log('⚠️ mustChangePassword field missing/null for employee - setting to true');
-        console.log('⚠️ Employee details:', {
-          userId,
-          email: data.email,
-          employeeRole: data.employeeRole,
-          mustChangePasswordValue: data.mustChangePassword,
-        });
+      if (
+        provider.mustChangePassword === undefined &&
+        provider.employeeRole === 'employee'
+      ) {
         mustChangePassword = true;
-        // Update Firestore to add the missing field
         try {
           const userRef = doc(db, USERS_COLLECTION, userId);
-          await updateDoc(userRef, {
+          await updateDoc(userRef, buildProviderProfileWrite({
+            ...provider,
             mustChangePassword: true,
-          });
-          console.log('✅ Updated Firestore with mustChangePassword: true');
+          }) as Record<string, unknown>);
         } catch (updateError) {
           console.error('❌ Failed to update mustChangePassword in Firestore:', updateError);
         }
       }
       
-      console.log('📋 User data loaded:', {
+      return providerProfileToSessionUser(
         userId,
-        email: data.email,
-        employeeRole: data.employeeRole,
-        mustChangePassword: data.mustChangePassword,
-        mustChangePasswordType: typeof data.mustChangePassword,
-        mustChangePasswordValue: mustChangePassword,
-      });
-      
-      return {
-        id: userId,
-        name: employeeName || data.name || '',
-        email: data.email || '',
-        phone: data.phone || '',
-        role: role,
-        employeeRole: data.employeeRole || undefined, // NEW
-        teamMemberId: data.teamMemberId || undefined, // NEW
-        stylistId: data.stylistId || undefined, // NEW
-        employeeId: data.employeeId || undefined,
-        mustChangePassword: mustChangePassword, // NEW - explicitly check for true
-        isActive: data.isActive !== false,
-        createdAt: data.createdAt || new Date().toISOString(),
-        accountStatus: data.accountStatus,
-      };
+        {
+          ...provider,
+          name: employeeName || provider.name || '',
+          role,
+          mustChangePassword,
+        },
+        data.phone as string | undefined
+      );
     } catch (error: any) {
       console.error('Error getting user data:', error);
       
@@ -294,7 +308,6 @@ export const firebaseAuthApi = {
       const result = await updatePasswordFunction({ newPassword });
 
       if (result.data && (result.data as any).success) {
-        console.log('Password updated successfully via Cloud Function');
       } else {
         throw new Error('فشل تحديث كلمة المرور');
       }

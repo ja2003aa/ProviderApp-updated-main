@@ -30,14 +30,14 @@ import {
 import { formatChatInboxTime, timestampMs } from '../../../lib/chat/saudiTime';
 import { useAuth } from '../../../context/AuthContext';
 import { usePermissions } from '../../../hooks/usePermissions';
+import { useChatNotifications } from '../../../context/ChatNotificationContext';
 import { useTabScreenBottomPadding } from '../../../hooks/useTabScreenBottomPadding';
 import {
   hideBookingChatForAdmin,
-  enrichSalonChatsForAdmin,
   getAdminChatPreview,
   getAdminUnreadCount,
-  subscribeSalonBookingChats,
 } from '../../../lib/chat/bookingChatService';
+import { isShowcaseId } from '../../../lib/demo/showcaseSalon';
 import { isBookingChatExpired } from '../../../lib/chat/bookingChatExpiry';
 import { DesignSystem } from '../../../utils/designSystem';
 
@@ -182,9 +182,8 @@ export default function MessagesScreen() {
   const tabBottomPadding = useTabScreenBottomPadding(8);
   const { user } = useAuth();
   const { isAdmin } = usePermissions();
+  const { chats, chatsLoading: loading } = useChatNotifications();
   const footerBottomInset = tabBottomPadding;
-  const [chats, setChats] = useState<Record<string, unknown>[]>([]);
-  const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchLoading, setSearchLoading] = useState(false);
   const [deepMatchIds, setDeepMatchIds] = useState<Set<string> | null>(null);
@@ -241,40 +240,6 @@ export default function MessagesScreen() {
     () => chats.filter((chat) => getAdminUnreadCount(chat) > 0).length,
     [chats]
   );
-
-  useEffect(() => {
-    if (!isAdmin || !user?.stylistId) {
-      setLoading(false);
-      return undefined;
-    }
-    let cancelled = false;
-    const unsub = subscribeSalonBookingChats(
-      user.stylistId,
-      (rows) => {
-        enrichSalonChatsForAdmin(rows)
-          .then((enriched) => enrichSalonChatsWithClientPhones(user.stylistId!, enriched))
-          .then((enriched) => {
-            if (!cancelled) {
-              setChats(enriched);
-              setLoading(false);
-            }
-          })
-          .catch(() => {
-            if (!cancelled) {
-              setChats(rows);
-              setLoading(false);
-            }
-          });
-      },
-      () => {
-        if (!cancelled) setLoading(false);
-      }
-    );
-    return () => {
-      cancelled = true;
-      unsub();
-    };
-  }, [isAdmin, user?.stylistId]);
 
   const handleDeleteChat = async (chatId: string) => {
     try {
@@ -368,7 +333,10 @@ export default function MessagesScreen() {
             renderItem={({ item }) => (
               <SwipeableChatRow
                 item={item}
-                onPress={(chatId) => router.push(`/chat/${chatId}`)}
+                onPress={(chatId) => {
+                  if (isShowcaseId(chatId)) return;
+                  router.push(`/chat/${chatId}`);
+                }}
                 onDelete={handleDeleteChat}
               />
             )}

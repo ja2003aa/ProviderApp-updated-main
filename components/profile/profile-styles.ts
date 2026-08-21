@@ -200,7 +200,7 @@ export const styles = StyleSheet.create({
   },
   depositModeChipSelected: {
     borderColor: ACCENT,
-    backgroundColor: "rgba(152, 132, 180, 0.12)",
+    backgroundColor: "rgba(0, 0, 0, 0.06)",
   },
   depositModeChipText: {
     fontFamily: "NotoNaskhArabic_500Medium",

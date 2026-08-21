@@ -5,8 +5,15 @@ import {
   loadExpoAv,
   type ChatRecording,
 } from '../lib/chat/loadExpoAv';
+import { cacheRecordingUri, assertValidVoiceRecordingFile } from '../lib/chat/readLocalMediaUri';
+import { getChatVoiceRecordingOptionsFromAudio } from '../lib/chat/chatVoiceRecordingOptions';
 
 type SendAudioPayload = { localUri: string; durationMs: number };
+type ExpoAudio = Awaited<ReturnType<typeof loadExpoAv>> extends infer M
+  ? M extends { Audio: infer A }
+    ? A
+    : never
+  : never;
 
 export function useBookingChatRecorder({
   disabled,
@@ -17,6 +24,7 @@ export function useBookingChatRecorder({
 }) {
   const recordingRef = useRef<ChatRecording | null>(null);
   const startingRef = useRef(false);
+  const sessionRef = useRef(0);
   const [isRecording, setIsRecording] = useState(false);
   const [micAvailable, setMicAvailable] = useState<boolean | null>(null);
 
@@ -30,30 +38,61 @@ export function useBookingChatRecorder({
     };
   }, []);
 
-  const releaseRecording = useCallback(async () => {
+  const releaseRecording = useCallback(async (Audio?: ExpoAudio | null) => {
     const rec = recordingRef.current;
-    if (!rec) {
-      setIsRecording(false);
-      return;
-    }
-    try {
-      await rec.stopAndUnloadAsync();
-    } catch (_) {
-      /* already unloaded */
-    }
     recordingRef.current = null;
     setIsRecording(false);
+
+    if (!rec) return;
+
+    try {
+      const status = await rec.getStatusAsync();
+      if (status?.isRecording || status?.canRecord) {
+        await rec.stopAndUnloadAsync();
+      } else {
+        await rec.stopAndUnloadAsync();
+      }
+    } catch {
+      /* already unloaded */
+    }
+
+    if (Audio) {
+      try {
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          playsInSilentModeIOS: true,
+        });
+      } catch {
+        /* ignore */
+      }
+    }
   }, []);
 
   useEffect(() => {
     return () => {
-      releaseRecording().catch(() => {});
+      loadExpoAv()
+        .then((mod) => releaseRecording(mod?.Audio ?? null))
+        .catch(() => releaseRecording());
     };
   }, [releaseRecording]);
 
+  const resetAudioModeForRecording = useCallback(async (Audio: ExpoAudio) => {
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: false,
+      playsInSilentModeIOS: true,
+    });
+    await Audio.setAudioModeAsync({
+      allowsRecordingIOS: true,
+      playsInSilentModeIOS: true,
+    });
+  }, []);
+
   const startRecording = useCallback(async () => {
-    if (disabled || isRecording || startingRef.current) return;
+    if (disabled || startingRef.current || recordingRef.current) return;
+
     startingRef.current = true;
+    const session = ++sessionRef.current;
+
     try {
       const av = await loadExpoAv();
       if (!av) {
@@ -61,47 +100,72 @@ export function useBookingChatRecorder({
         return;
       }
       const { Audio } = av;
+
       const perm = await Audio.requestPermissionsAsync();
       if (!perm.granted) {
         Alert.alert('الإذن مطلوب', 'فعّلي الميكروفون من الإعدادات.');
         return;
       }
-      await releaseRecording();
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-      });
-      const { recording } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
+
+      await releaseRecording(Audio);
+      if (session !== sessionRef.current) return;
+
+      await resetAudioModeForRecording(Audio);
+      if (session !== sessionRef.current) return;
+
+      const recording = new Audio.Recording();
+      await recording.prepareToRecordAsync(getChatVoiceRecordingOptionsFromAudio(Audio));
+      if (session !== sessionRef.current) {
+        await recording.stopAndUnloadAsync().catch(() => {});
+        return;
+      }
+
+      await recording.startAsync();
+      if (session !== sessionRef.current) {
+        await recording.stopAndUnloadAsync().catch(() => {});
+        return;
+      }
+
       recordingRef.current = recording;
       setIsRecording(true);
     } catch (e) {
       console.error('[chat recorder]', e);
-      await releaseRecording();
+      const av = await loadExpoAv();
+      await releaseRecording(av?.Audio ?? null);
       Alert.alert('تعذر التسجيل', 'حاولي مرة أخرى بعد لحظة.');
     } finally {
       startingRef.current = false;
     }
-  }, [disabled, isRecording, releaseRecording]);
+  }, [disabled, releaseRecording, resetAudioModeForRecording]);
 
   const stopRecordingAndSend = useCallback(async () => {
+    if (startingRef.current) {
+      sessionRef.current += 1;
+      startingRef.current = false;
+      const av = await loadExpoAv();
+      await releaseRecording(av?.Audio ?? null);
+      return;
+    }
+
     const rec = recordingRef.current;
-    if (!rec || !isRecording) return;
+    if (!rec) return;
+
+    recordingRef.current = null;
     setIsRecording(false);
+
     try {
       const status = await rec.getStatusAsync();
-      const uri = rec.getURI();
       const durationMs = status?.durationMillis || 0;
       await rec.stopAndUnloadAsync();
-      recordingRef.current = null;
+      const uri = rec.getURI();
       if (!uri || durationMs < 400) return;
-      await onSendAudio({ localUri: uri, durationMs });
+      const cachedUri = await cacheRecordingUri(uri);
+      await assertValidVoiceRecordingFile(cachedUri);
+      await onSendAudio({ localUri: cachedUri, durationMs });
     } catch (e) {
       console.error('[chat recorder stop]', e);
       Alert.alert('تعذر إرسال التسجيل', e instanceof Error ? e.message : '');
     } finally {
-      recordingRef.current = null;
       startingRef.current = false;
       try {
         const av = await loadExpoAv();
@@ -111,11 +175,11 @@ export function useBookingChatRecorder({
             playsInSilentModeIOS: true,
           });
         }
-      } catch (_) {
+      } catch {
         /* ignore */
       }
     }
-  }, [isRecording, onSendAudio]);
+  }, [onSendAudio, releaseRecording]);
 
   const micPressableProps = {
     onLongPress: startRecording,

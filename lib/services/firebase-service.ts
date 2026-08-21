@@ -191,13 +191,8 @@ export async function createService(serviceInput: Omit<ServiceInput, 'id'>): Pro
   }
   
   // Add to Firestore SUBCOLLECTION: /stylists/{userId}/services/{serviceId}
-  console.log('📝 Adding service to Firestore subcollection: /stylists/' + userId + '/services');
-  console.log('📝 Service data:', serviceData);
   const servicesCollection = collection(db, 'stylists', userId, 'services');
-  console.log('📝 Collection reference created, adding document...');
   const docRef = await addDoc(servicesCollection, serviceData);
-  console.log('✅ Service document created with ID:', docRef.id);
-  console.log('✅ Full document path:', `/stylists/${userId}/services/${docRef.id}`);
   
   // Fetch and return the created service
   const createdDoc = await getDoc(docRef);
@@ -205,19 +200,13 @@ export async function createService(serviceInput: Omit<ServiceInput, 'id'>): Pro
     throw new Error(`Service document ${docRef.id} was not found after creation!`);
   }
   const docData = createdDoc.data();
-  console.log('✅ Document exists:', createdDoc.exists());
-  console.log('✅ Document path:', createdDoc.ref.path);
-  console.log('✅ Document data:', docData);
   const service = firestoreToService(createdDoc.id, docData);
-  console.log('✅ Service fetched and converted:', service);
   
   // Verify by querying the subcollection
   try {
     const verifyCollection = collection(db, 'stylists', userId, 'services');
     const verifySnapshot = await getDocs(verifyCollection);
-    console.log(`✅ Verification: Found ${verifySnapshot.size} service(s) for user ${userId} in subcollection '/stylists/${userId}/services'`);
     verifySnapshot.forEach((doc) => {
-      console.log(`  - Service ID: ${doc.id}, Name: ${doc.data().name}`);
     });
   } catch (verifyError) {
     console.warn('⚠️ Verification query failed (non-critical):', verifyError);

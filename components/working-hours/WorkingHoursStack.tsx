@@ -24,7 +24,7 @@ import { useWorkingHours } from './WorkingHoursContext';
 const ACCENT = DesignSystem.colors.primary;
 const DS = DesignSystem.colors;
 const CARD_BORDER = '#eceaf3';
-const SUBTLE_FILL = 'rgba(152, 132, 180, 0.12)';
+const SUBTLE_FILL = 'rgba(0, 0, 0, 0.06)';
 const HUB_CHEVRON = '#8E8E93';
 
 export type WorkingHoursStackParamList = {
@@ -390,7 +390,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   selectTriggerMuted: {
-    backgroundColor: '#f3f3f8',
+    backgroundColor: '#f2f2f7',
   },
   selectTriggerText: {
     flex: 1,
@@ -503,13 +503,13 @@ const styles = StyleSheet.create({
     marginTop: 12,
     paddingTop: 12,
     borderTopWidth: 1,
-    borderTopColor: '#f0eff7',
+    borderTopColor: '#e5e5ea',
   },
   hubCardBadge: {
     paddingVertical: 4,
     paddingHorizontal: 10,
     borderRadius: 8,
-    backgroundColor: 'rgba(152, 132, 180, 0.1)',
+    backgroundColor: 'rgba(0, 0, 0, 0.05)',
   },
   hubCardBadgeText: {
     fontSize: 12,

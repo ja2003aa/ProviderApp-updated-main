@@ -36,6 +36,11 @@ export type ProviderProfile = {
    */
   homeServiceMinClients?: number | null;
   /**
+   * Minimum clients required per travel booking (outside local home-service radius).
+   * Firestore: travelMinClients on stylists/{id}. Default 1 when unset.
+   */
+  travelMinClients?: number | null;
+  /**
    * Finance settings
    * prepaymentOnly: If true, requires full prepayment (saved as prepaymentOnly in Firestore)
    * depositPercent: Used when depositMode is "percent" (0-100)
@@ -88,7 +93,7 @@ export type ProviderProfile = {
   specialties?: string[]; // ["bridal", "evening", etc.]
   experienceYears?: number | null;
   certifications?: string[];
-  portfolioImages?: string[];
+  portfolioImages?: Array<string | import('../portfolio/portfolioImage').PortfolioImageEntry>;
   workingHours?: {
     [key: string]: { start: string; end: string; available: boolean }; // "monday": { start: "09:00", end: "18:00", available: true }
   };

@@ -17,8 +17,9 @@ import type { CalendarEvent, Employee } from '../../types/calendar';
 import { GlassModal } from '../ui';
 import { SarAmount } from '../ui/SarAmount';
 import { DesignSystem } from '../../utils/designSystem';
-import { SAR_SYMBOL } from '../../lib/currency/sar';
+import { SAR_IN_PARENS, SAR_TEXT_SYMBOL } from '../../lib/currency/sar';
 import { sanitizeDecimalPriceInput } from '../../lib/arabicDigits';
+import { getArabicWeekdayName, getGregorianMonthName } from '../../lib/utils';
 import { ClientNameWithAvatarFromEvent } from '../clients/ClientNameWithAvatar';
 import { db } from '../../lib/firebase';
 import {
@@ -32,12 +33,14 @@ import {
   travelBookingCallableErrorMessage,
 } from '../../lib/booking/travelBookingApi';
 import { useAuth } from '../../context/AuthContext';
+import { useSubscriptionAccess } from '../../context/SubscriptionAccessContext';
+import { NEW_BOOKING_BLOCKED_MESSAGE } from '../../lib/billing/subscriptionAccess';
 import { useChatNotifications } from '../../context/ChatNotificationContext';
 import { getEventBookingChatId } from '../../lib/chat/providerBookingChatAccess';
 import { CLIENT_HOME_SERVICE_LABEL } from '../../lib/calendar/serviceLocation';
 
 const DETAILS_SURFACE_BG = 'rgba(255,255,255,0.72)';
-const DETAILS_SURFACE_BORDER = 'rgba(152,132,180,0.12)';
+const DETAILS_SURFACE_BORDER = 'rgba(0, 0, 0, 0.06)';
 const DETAILS_MODAL_FROST_OPACITY = 0.34;
 
 const ACTION_NEUTRAL = {
@@ -72,10 +75,7 @@ function defaultFormatTime(d: Date) {
 }
 
 function defaultFormatEventDate(date: Date) {
-  const dayName = date.toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long' });
-  const dayNumber = date.getDate();
-  const monthName = date.toLocaleDateString('ar-SA-u-nu-latn', { month: 'long' });
-  return `${dayName} ${dayNumber} ${monthName}`;
+  return `${getArabicWeekdayName(date)} ${date.getDate()} ${getGregorianMonthName(date)}`;
 }
 
 function defaultFormatTimeRange(start: Date, end: Date) {
@@ -247,6 +247,7 @@ export function TravelBookingApprovalModal({
   formatTimeRange = defaultFormatTimeRange,
 }: TravelBookingApprovalModalProps) {
   const { user } = useAuth();
+  const { canCreateNewBookings } = useSubscriptionAccess();
   const { unreadMap } = useChatNotifications();
   const stylistId = user?.stylistId;
   const [travelFeeInput, setTravelFeeInput] = useState('');
@@ -398,6 +399,10 @@ export function TravelBookingApprovalModal({
   };
 
   const handleApprove = () => {
+    if (!canCreateNewBookings) {
+      Alert.alert('الاشتراك منتهي', NEW_BOOKING_BLOCKED_MESSAGE);
+      return;
+    }
     if (!orderId) {
       Alert.alert('خطأ', 'معرّف الطلب غير موجود على هذا الحجز');
       return;
@@ -419,14 +424,14 @@ export function TravelBookingApprovalModal({
     if (total > 0 && deposit > total) {
       Alert.alert(
         'تنبيه',
-        `العربون (${deposit} ${SAR_SYMBOL}) أكبر من الإجمالي (${total} ${SAR_SYMBOL}).`
+        `العربون (${deposit} ${SAR_TEXT_SYMBOL}) أكبر من الإجمالي (${total} ${SAR_TEXT_SYMBOL}).`
       );
       return;
     }
 
     Alert.alert(
       'تأكيد العرض',
-      `الخدمات: ${servicesTotal} ${SAR_SYMBOL}\nرسوم السفر: ${fee} ${SAR_SYMBOL}\nالإجمالي: ${total} ${SAR_SYMBOL}\nالعربون: ${deposit} ${SAR_SYMBOL}`,
+      `الخدمات: ${servicesTotal} ${SAR_TEXT_SYMBOL}\nرسوم السفر: ${fee} ${SAR_TEXT_SYMBOL}\nالإجمالي: ${total} ${SAR_TEXT_SYMBOL}\nالعربون: ${deposit} ${SAR_TEXT_SYMBOL}`,
       [
         { text: 'رجوع', style: 'cancel' },
         {
@@ -537,7 +542,7 @@ export function TravelBookingApprovalModal({
 
             <View style={styles.sectionCard}>
               <View style={styles.fieldGroup}>
-                <Text style={styles.fieldLabel}>رسوم السفر ({SAR_SYMBOL})</Text>
+                <Text style={styles.fieldLabel}>رسوم السفر {SAR_IN_PARENS}</Text>
                 <MoneyTextInput
                   value={travelFeeInput}
                   onChangeText={setTravelFeeInput}
@@ -548,7 +553,7 @@ export function TravelBookingApprovalModal({
               </View>
 
               <View style={[styles.fieldGroup, styles.fieldGroupSpaced]}>
-                <Text style={styles.fieldLabel}>مبلغ العربون ({SAR_SYMBOL})</Text>
+                <Text style={styles.fieldLabel}>مبلغ العربون {SAR_IN_PARENS}</Text>
                 <MoneyTextInput
                   value={depositInput}
                   onChangeText={setDepositInput}
@@ -856,7 +861,7 @@ const styles = StyleSheet.create({
     writingDirection: 'ltr',
   },
   previewCard: {
-    backgroundColor: 'rgba(152,132,180,0.08)',
+    backgroundColor: 'rgba(0, 0, 0, 0.04)',
     borderRadius: 14,
     padding: 14,
     gap: 8,

@@ -2,7 +2,7 @@
  * Script to populate admin stylist document with correct schema structure
  * 
  * This script updates the existing stylist document (bhpMweuj3KQlVIyX8J97TLzZvkn1)
- * with the correct schema structure based on STYLIST_SCHEMA.md
+ * with the correct schema structure (see my-app/docs/schemas/stylist-schema.md)
  * 
  * Run from Firebase Console manually or use this as reference
  */

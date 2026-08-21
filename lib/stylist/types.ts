@@ -1,6 +1,6 @@
 /**
  * Stylist Schema Types - matches Firestore stylists collection structure
- * Based on STYLIST_SCHEMA.md
+ * Based on my-app/docs/schemas/stylist-schema.md
  */
 
 export interface StylistCoords {
@@ -81,7 +81,7 @@ export interface StylistDocument {
   category?: string; // "شعر", "مكياج", "أظافر", etc.
   image?: string; // Main salon image URL (first gallery image for legacy clients)
   logo?: string; // Logo image URL
-  portfolioImages?: string[]; // Gallery images (up to 5)
+  portfolioImages?: Array<string | import('../portfolio/portfolioImage').PortfolioImageEntry>; // Gallery (up to 5); string or {url,scale,focalX,focalY}
   coords?: StylistCoords;
   serviceType?: "both" | "location" | "home"; // saved in Firestore as "both" | "location" | "home"
   
@@ -91,6 +91,8 @@ export interface StylistDocument {
   ratePerKm?: number; // Delivery fee per kilometer (saved as ratePerKm in Firestore)
   /** Minimum clients per home-service booking; studio visits unaffected */
   homeServiceMinClients?: number;
+  /** Minimum clients per travel booking; local home and studio visits unaffected */
+  travelMinClients?: number;
   prepaymentOnly?: boolean; // If true, requires full prepayment (saved as prepaymentOnly in Firestore)
   /** percent | fixed_order (SAR once per order) | per_service (SAR × number of services) */
   depositMode?: "percent" | "fixed_order" | "per_service";
@@ -122,7 +124,48 @@ export interface StylistDocument {
   accountStatus?: string;
   isLive?: boolean;
   legal?: Record<string, unknown>;
-  billing?: Record<string, unknown>;
+  /**
+   * Lightweight denormalized subscription summary (server-owned).
+   * Missing on legacy stylists → treat as not_started.
+   * Full records live in stylistSubscriptions / stylistBillingPayments / billingPlans.
+   */
+  billing?: {
+    status?:
+      | 'not_started'
+      | 'active'
+      | 'past_due'
+      | 'grace_period'
+      | 'suspended'
+      | 'cancelled'
+      | string;
+    planId?: string | null;
+    subscriptionId?: string | null;
+    paymentMethodStatus?: string;
+    defaultPaymentMethodId?: string | null;
+    paidAt?: unknown;
+    subscriptionStartsOn?: string;
+    currentPeriodStartAt?: unknown;
+    currentPeriodEndAt?: unknown;
+    nextBillingAt?: unknown;
+    gracePeriodEndsAt?: unknown;
+    lastPaymentId?: string | null;
+    billingMode?: 'standard' | 'custom' | 'exempt' | string;
+    autoRenew?: boolean;
+    cancelAtPeriodEnd?: boolean;
+    cancelledAt?: unknown;
+    retryCount?: number;
+    [key: string]: unknown;
+  };
+
+  /** Unique artist-to-artist referral code */
+  referralCode?: string;
+  referredByStylistId?: string;
+  referralStats?: {
+    total?: number;
+    pending?: number;
+    rewarded?: number;
+    creditMonths?: number;
+  };
 
   // Auth mapping fields
   userId?: string;

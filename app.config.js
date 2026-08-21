@@ -20,6 +20,11 @@ module.exports = () => {
   return {
     expo: {
       ...expo,
+      runtimeVersion: expo.runtimeVersion || '1.0.0',
+      updates: {
+        url: 'https://u.expo.dev/e6215d6e-5ae4-4e4e-bad7-42f6ac9b6531',
+        ...(expo.updates || {}),
+      },
       plugins,
       ios: {
         ...expo.ios,

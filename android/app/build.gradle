@@ -87,9 +87,9 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    namespace 'com.lamaibrahim.providerappclean'
+    namespace 'com.corebit.provider'
     defaultConfig {
-        applicationId 'com.lamaibrahim.providerappclean'
+        applicationId 'com.corebit.provider'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

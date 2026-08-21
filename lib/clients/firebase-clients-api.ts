@@ -30,8 +30,43 @@ import {
   hydrateClientAvatarColors,
 } from '../avatar/clientAvatarFirestore';
 import { hydrateClientAvatarUrls } from '../avatar/clientAvatarService';
+import { mergeShowcaseClients, getShowcaseClientById, isShowcaseId } from '../demo/showcaseSalon';
 import { normalizeAvatarColorIndex, pickRandomAvatarColorIndex } from '../avatar/personAvatar';
 import { buildClientChatId } from '../chat/bookingChatService';
+import { resolveClientDisplayName, resolveClientPhone } from '../user/userProfileSchema';
+
+/**
+ * Refresh stale clients.nameSnapshot from users/{uid}.clientProfile.name
+ * (fixes dual-role phones that previously cached salon/provider root name).
+ */
+async function refreshRegisteredClientNames(
+  clients: ClientProfile[]
+): Promise<ClientProfile[]> {
+  const updated = await Promise.all(
+    clients.map(async (profile) => {
+      if (!profile.userId) return profile;
+      try {
+        const userSnap = await getDoc(doc(db, 'users', profile.userId));
+        if (!userSnap.exists()) return profile;
+        const raw = userSnap.data() as Record<string, unknown>;
+        const liveName = resolveClientDisplayName(raw, null);
+        if (!liveName || liveName === 'عميلة' || liveName === profile.name) {
+          return profile;
+        }
+        const clientRef = doc(db, 'clients', profile.id);
+        await updateDoc(clientRef, {
+          nameSnapshot: liveName,
+          updatedAt: serverTimestamp(),
+        });
+        return { ...profile, name: liveName };
+      } catch (error) {
+        console.warn('Could not refresh client name for', profile.id, error);
+        return profile;
+      }
+    })
+  );
+  return updated;
+}
 
 /**
  * Client document structure in Firestore
@@ -209,37 +244,21 @@ export const clientsFirebaseApi = {
       }
 
       const clientsRef = collection(db, 'clients');
-      console.log('👤 listClients(): loading clients for stylistId:', stylistId);
 
       // Primary query: by stylistId field (new schema) WITHOUT orderBy to avoid composite index
-      let snapshot = await getDocs(
+      const snapshot = await getDocs(
         query(
           clientsRef,
           where('stylistId', '==', stylistId)
         )
       );
 
-      // Fallback: if no documents found (old data created before stylistId field was added),
-      // load all clients and filter by ID prefix `${stylistId}_`
       if (snapshot.empty) {
-        console.warn('⚠️ listClients(): no clients found with stylistId field. Falling back to ID-prefix scan.');
-        const allSnapshot = await getDocs(clientsRef);
-        const docsForStylist = allSnapshot.docs.filter((docSnap) =>
-          docSnap.id.startsWith(`${stylistId}_`)
-        );
-        console.log('🔍 Fallback found', docsForStylist.length, 'clients by ID prefix');
-
-        let clients: ClientProfile[] = [];
-        docsForStylist.forEach((docSnap: any) => {
-          const data = docSnap.data() as ClientDocument;
-          clients.push(clientDocToProfile(docSnap.id, data));
-        });
-
-        // Sort by nameSnapshot in memory
-        clients.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
-        console.log('✅ listClients(): returning', clients.length, 'clients (fallback path)');
+        console.warn('⚠️ listClients(): no clients found for stylistId:', stylistId);
         return hydrateClientAvatarUrls(
-          await hydrateClientAvatarColors(applyClientListFilters(clients, queryParams))
+          await hydrateClientAvatarColors(
+            applyClientListFilters(mergeShowcaseClients([]), queryParams)
+          )
         );
       }
       
@@ -251,7 +270,9 @@ export const clientsFirebaseApi = {
 
       clients.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
       return hydrateClientAvatarUrls(
-        await hydrateClientAvatarColors(applyClientListFilters(clients, queryParams))
+        await hydrateClientAvatarColors(
+          applyClientListFilters(mergeShowcaseClients(clients), queryParams)
+        )
       );
     } catch (error) {
       console.error('Error listing clients:', error);
@@ -260,8 +281,9 @@ export const clientsFirebaseApi = {
   },
 
   /**
-   * List clients who booked via the customer app (Firestore `bookings.userId` = auth uid).
-   * Excludes provider manual bookings and demo/manual `clients` rows without app bookings.
+   * List clients who booked via the customer app.
+   * Reads from `clients` first, then backfills missing rows from booking snapshots
+   * (never reads `users` — that is server-side via syncUserToClient).
    */
   async listClientsFromClientAppBookings(
     stylistId: string,
@@ -271,16 +293,42 @@ export const clientsFirebaseApi = {
       throw new Error('stylistId is required');
     }
 
+    const profilesById = new Map<string, ClientProfile>();
+    const profilesByUserId = new Map<string, ClientProfile>();
+
+    const existingClients = await this.listClients(stylistId, { query: '' });
+    const refreshedClients = await refreshRegisteredClientNames(existingClients);
+    refreshedClients.forEach((profile) => {
+      profilesById.set(profile.id, profile);
+      if (profile.userId) {
+        profilesByUserId.set(profile.userId, profile);
+      }
+    });
+
     const bookingsRef = collection(db, 'bookings');
     const snapshot = await getDocs(
       query(bookingsRef, where('stylistId', '==', stylistId))
     );
 
-    const userIds = new Set<string>();
+    type BookingClientSnapshot = {
+      phone: string;
+      name: string;
+      email: string | null;
+      city: string | null;
+      district: string | null;
+    };
+
+    const pendingByUserId = new Map<string, BookingClientSnapshot>();
+
     snapshot.forEach((docSnap) => {
       const data = docSnap.data() as {
         userId?: string;
         bookingStatus?: string;
+        clientPhoneSnapshot?: string;
+        clientNameSnapshot?: string;
+        clientEmailSnapshot?: string;
+        citySnapshot?: string;
+        districtSnapshot?: string;
       };
       const uid = (data.userId || '').trim();
       if (!uid || isProviderManualBookingUserId(uid, stylistId)) {
@@ -289,55 +337,60 @@ export const clientsFirebaseApi = {
       if (data.bookingStatus && CANCELLED_BOOKING_STATUSES.has(data.bookingStatus)) {
         return;
       }
-      userIds.add(uid);
+      if (profilesByUserId.has(uid)) {
+        return;
+      }
+
+      const phone = String(data.clientPhoneSnapshot || '').trim();
+      const name = String(data.clientNameSnapshot || '').trim() || 'عميلة';
+      const existing = pendingByUserId.get(uid);
+
+      if (!existing) {
+        pendingByUserId.set(uid, {
+          phone,
+          name,
+          email: data.clientEmailSnapshot ?? null,
+          city: data.citySnapshot ?? null,
+          district: data.districtSnapshot ?? null,
+        });
+        return;
+      }
+
+      if (!existing.phone && phone) existing.phone = phone;
+      if ((!existing.name || existing.name === 'عميلة') && name && name !== 'عميلة') {
+        existing.name = name;
+      }
     });
 
-    console.log(
-      '👤 listClientsFromClientAppBookings():',
-      userIds.size,
-      'unique app users for stylistId',
-      stylistId
-    );
 
-    const profiles: ClientProfile[] = [];
+    for (const [userId, snap] of pendingByUserId.entries()) {
+      if (!snap.phone) {
+        console.warn('⚠️ Booking missing clientPhoneSnapshot for user:', userId);
+        continue;
+      }
 
-    for (const userId of userIds) {
       try {
-        const userRef = doc(db, 'users', userId);
-        const userSnap = await getDoc(userRef);
-        if (!userSnap.exists()) {
-          console.warn('⚠️ Booking userId not in users collection:', userId);
-          continue;
-        }
-        const userData = userSnap.data();
-        const phone = String(userData.phone || userData.phoneNumber || '').trim();
-        if (!phone) {
-          console.warn('⚠️ App user missing phone:', userId);
-          continue;
-        }
-
         const profile = await this.upsertClient(
           stylistId,
-          phone,
+          snap.phone,
           {
-            name:
-              userData.name ||
-              userData.displayName ||
-              'عميلة',
-            phone,
-            email: userData.email || null,
-            city: userData.city || null,
-            district: userData.district || userData.area || null,
+            name: snap.name,
+            phone: snap.phone,
+            email: snap.email,
+            city: snap.city,
+            district: snap.district,
           },
           userId,
           'registered'
         );
-        profiles.push(profile);
+        profilesById.set(profile.id, profile);
+        profilesByUserId.set(userId, profile);
       } catch (err) {
-        console.warn('⚠️ Could not resolve client for booking user:', userId, err);
+        console.warn('⚠️ Could not backfill client from booking snapshot:', userId, err);
       }
     }
 
+    const profiles = mergeShowcaseClients(Array.from(profilesById.values()));
     profiles.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ar'));
     return hydrateClientAvatarUrls(
       await hydrateClientAvatarColors(applyClientListFilters(profiles, queryParams))
@@ -348,6 +401,9 @@ export const clientsFirebaseApi = {
    * Get a single client by ID (deterministic ID)
    */
   async getClient(clientId: string): Promise<ClientProfile | null> {
+    if (isShowcaseId(clientId)) {
+      return getShowcaseClientById(clientId);
+    }
     try {
       const clientRef = doc(db, 'clients', clientId);
       const clientSnap = await getDoc(clientRef);
@@ -367,7 +423,7 @@ export const clientsFirebaseApi = {
   /**
    * Upsert a client (create or update)
    * When salon adds client manually: userId=null, source="manual"
-   * When registered user books: userId=auth.uid, source="registered", update nameSnapshot from users doc
+   * When registered user books: userId set, source="registered", name from caller or existing doc
    * 
    * @param stylistId - Provider/salon ID
    * @param phone - Phone number (will be normalized to E164)
@@ -394,14 +450,6 @@ export const clientsFirebaseApi = {
       const clientId = getClientId(stylistId, phone);
       const clientRef = doc(db, 'clients', clientId);
       
-      console.log('🔄 Upserting client:', {
-        clientId,
-        stylistId,
-        phoneE164,
-        phone,
-        userId,
-        source,
-      });
 
       // Check if client already exists
       const existing = await getDoc(clientRef);
@@ -429,28 +477,15 @@ export const clientsFirebaseApi = {
           ? await ensureClientAvatarColorIndex(clientId)
           : pickRandomAvatarColorIndex());
 
-      // Determine nameSnapshot
-      let nameSnapshot = clientData.name || '';
-      
-      // If registered user and we have userId, try to get name from users collection
-      if (userId && source === 'registered') {
-        try {
-          const userRef = doc(db, 'users', userId);
-          const userSnap = await getDoc(userRef);
-          if (userSnap.exists()) {
-            const userData = userSnap.data();
-            nameSnapshot = userData.name || userData.displayName || nameSnapshot || '';
-          }
-        } catch (error) {
-          console.warn('Could not fetch user name from users collection:', error);
-        }
-      }
+      const nameSnapshot =
+        (clientData.name || '').trim() ||
+        existingData?.nameSnapshot ||
+        'عميلة';
 
-      // If client exists, merge data; otherwise create new
       const docData: Partial<ClientDocument> = {
         stylistId,
         phoneE164,
-        nameSnapshot: nameSnapshot || (existingData?.nameSnapshot || ''),
+        nameSnapshot,
         userId: userId || existingData?.userId || null,
         source: source || existingData?.source || 'manual',
         email: clientData.email ?? existingData?.email ?? null,
@@ -487,24 +522,11 @@ export const clientsFirebaseApi = {
       }
 
       await setDoc(clientRef, docData, { merge: true });
-      console.log('✅ Client upserted to Firestore:', {
-        clientId,
-        stylistId,
-        phoneE164,
-        nameSnapshot: docData.nameSnapshot,
-        userId: docData.userId,
-        source: docData.source,
-      });
 
       // Return the upserted client
       const updated = await getDoc(clientRef);
       const data = updated.data() as ClientDocument;
       const profile = clientDocToProfile(updated.id, data);
-      console.log('📋 Returning client profile:', {
-        id: profile.id,
-        name: profile.name,
-        phone: profile.phone,
-      });
       return profile;
     } catch (error) {
       console.error('Error upserting client:', error);

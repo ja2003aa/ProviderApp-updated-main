@@ -3,7 +3,8 @@ export type SettlementReasonCode =
   | 'cancelled_service'
   | 'client_count_change'
   | 'delivery_fee_increase'
-  | 'delivery_fee_cancel';
+  | 'delivery_fee_cancel'
+  | 'discount';
 
 export type SettlementReasonOption = {
   code: SettlementReasonCode;
@@ -20,6 +21,7 @@ export const SETTLEMENT_DECREASE_REASONS: SettlementReasonOption[] = [
   { code: 'cancelled_service', label: 'إلغاء خدمة' },
   { code: 'client_count_change', label: 'تغيير عدد العميلات' },
   { code: 'delivery_fee_cancel', label: 'إلغاء سعر التوصيل' },
+  { code: 'discount', label: 'تخفيض' },
 ];
 
 export function settlementReasonLabelAr(code: string | null | undefined): string {

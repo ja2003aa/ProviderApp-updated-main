@@ -119,7 +119,7 @@ const styles = StyleSheet.create({
     left: 3,
     width: 38,
     height: 36,
-    backgroundColor: 'rgba(152, 132, 180, 0.15)',
+    backgroundColor: 'rgba(0, 0, 0, 0.06)',
     borderRadius: 18,
     zIndex: 0,
   },

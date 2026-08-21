@@ -2,7 +2,7 @@ import { Platform, StyleSheet } from 'react-native';
 import { DesignSystem } from '../../utils/designSystem';
 
 export const DETAILS_SURFACE_BG = 'rgba(255,255,255,0.72)';
-export const DETAILS_SURFACE_BORDER = 'rgba(152,132,180,0.12)';
+export const DETAILS_SURFACE_BORDER = 'rgba(0, 0, 0, 0.06)';
 export const DETAILS_MODAL_FROST_OPACITY = 0.34;
 
 export const eventDetailsModalStyles = StyleSheet.create({
@@ -245,7 +245,7 @@ export const eventDetailsModalStyles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: 'rgba(152, 132, 180, 0.95)',
+    backgroundColor: '#636366',
     borderWidth: 0,
     paddingVertical: 11,
     borderRadius: 12,

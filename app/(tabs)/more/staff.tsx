@@ -388,7 +388,7 @@ const styles = StyleSheet.create({
     width: "100%",
   },
   ownerBadge: {
-    backgroundColor: "rgba(152, 132, 180, 0.2)",
+    backgroundColor: "rgba(0, 0, 0, 0.08)",
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 10,

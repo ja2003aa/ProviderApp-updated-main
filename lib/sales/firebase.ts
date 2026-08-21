@@ -3,7 +3,6 @@ import {
   query, 
   where, 
   getDocs, 
-  orderBy,
   addDoc,
   Timestamp,
   serverTimestamp,
@@ -16,9 +15,12 @@ import {
   arrayUnion,
   writeBatch,
   runTransaction,
+  limit,
   type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { STYLIST_ID_QUERY_FIELDS } from '../resolveStylistId';
+import { mergeShowcaseSales, isShowcaseId } from '../demo/showcaseSalon';
 import {
   loadClientAvatar,
   primeClientAvatarCache,
@@ -67,6 +69,10 @@ import {
   resolveCancelledOrderLabel,
 } from '../calendar/cancelledBooking';
 import { isCancellationBookingStatus } from '../calendar/bookingStatusGuards';
+import {
+  orderBelongsToSalonProvider,
+  resolveSalonProviderIdForCurrentUser,
+} from '../provider/resolveSalonProviderId';
 
 /**
  * Order document structure from Firestore
@@ -464,7 +470,6 @@ export async function linkBookingToOrderDocument(
   const logPrefix = '[linkBookingToOrderDocument]';
   const id = orderId?.trim();
   const b = bookingFirestoreDocId?.trim();
-  console.log(`${logPrefix} start`, { orderId: id, bookingFirestoreDocId: b, explicitLineIndex: lineIndex ?? null });
 
   if (!id || !b) {
     console.warn(`${logPrefix} Missing orderId or bookingFirestoreDocId — abort`);
@@ -494,19 +499,11 @@ export async function linkBookingToOrderDocument(
     lineIndex !== undefined && lineIndex >= 0 ? 'explicit_lineIndex' : meta.reason;
 
   if (lineIndex !== undefined && lineIndex >= 0) {
-    console.log(`${logPrefix} Using explicit lineIndex`, { idx: lineIndex });
   } else {
-    console.log(`${logPrefix} Resolved line from order snapshot`, {
-      resolvedIndex: meta.index,
-      reason: meta.reason,
-      bookingIdsOnOrder: meta.bookingIdsOnOrder,
-      itemsBookingIds: (items as any[]).map((it, i) => ({ i, bookingId: it?.bookingId ?? null })),
-    });
   }
 
   if (idx < 0 && items.length === 1) {
     idx = 0;
-    console.log(`${logPrefix} Forcing idx=0 (single items[] row)`);
   }
   if (idx < 0 || idx >= items.length) {
     console.warn(`${logPrefix} Could not resolve items[] index — abort`, {
@@ -525,12 +522,6 @@ export async function linkBookingToOrderDocument(
       [`items.${idx}.bookingId`]: b,
       bookingIds: arrayUnion(b),
       updatedAt: serverTimestamp(),
-    });
-    console.log(`${logPrefix} ✅ updateDoc succeeded`, {
-      orderId: id,
-      itemsIndex: idx,
-      resolveReason,
-      bookingIdWritten: b,
     });
   } catch (e: any) {
     console.error(`${logPrefix} ❌ updateDoc failed`, {
@@ -581,12 +572,6 @@ export async function reconcileOrderFromLinkedBookings(
       const bookingIds = collectBookingIdsForOrder(o, touchBookingId);
       const items0 = Array.isArray(o.items) ? o.items.map((it: any) => ({ ...it })) : [];
 
-      console.log(`${logPrefix} transaction read`, {
-        orderId: id,
-        itemCount: items0.length,
-        bookingIds,
-        touchBookingId,
-      });
 
       const bookingsById = new Map<string, Record<string, unknown>>();
       for (const bId of bookingIds) {
@@ -680,14 +665,6 @@ export async function reconcileOrderFromLinkedBookings(
 
       tx.update(orderRef, patch);
 
-      console.log(`${logPrefix} ✅ transaction write`, {
-        orderId: id,
-        bookingIds,
-        subtotalServices: patch.subtotalServices,
-        grandTotal: patch.grandTotal,
-        amountOutstanding: patch.amountOutstanding,
-        orderPriceRollupStatus: patch.orderPriceRollupStatus,
-      });
     });
   } catch (e: any) {
     console.error(`${logPrefix} ❌ transaction failed`, {
@@ -724,13 +701,6 @@ export async function syncOrderAfterStylistFinalPrice(
   const updatedBy = options.updatedBy;
   const assignedStylistUid = options.assignedStylistUid?.trim() || null;
 
-  console.log(`${logPrefix} start`, {
-    orderId: id,
-    bookingId,
-    finalPrice,
-    updatedBy: updatedBy ?? null,
-    assignedStylistUid,
-  });
 
   if (!id || !bookingId || !Number.isFinite(finalPrice) || finalPrice <= 0) {
     console.warn(`${logPrefix} Invalid args — abort`, {
@@ -908,13 +878,17 @@ function passesSaleDatePreFilter(
 async function buildSalesFromOrderSnapshot(
   docs: Array<{ id: string; data: () => DocumentData }>,
   filterStart: Date | null,
-  filterEnd: Date | null
+  filterEnd: Date | null,
+  salonProviderId?: string | null
 ): Promise<Sale[]> {
   const rows: Array<{ id: string; order: OrderDocument; sale: Sale }> = [];
 
   for (const docSnap of docs) {
     try {
       const orderData = { id: docSnap.id, ...docSnap.data() } as OrderDocument;
+      if (salonProviderId && !orderBelongsToSalonProvider(orderData, salonProviderId)) {
+        continue;
+      }
       const sale = orderToSale(orderData, docSnap.id);
       if (filterStart && filterEnd) {
         if (!passesSaleDatePreFilter(orderData, sale, filterStart, filterEnd)) {
@@ -975,20 +949,34 @@ async function enrichSalesMetadata(
   await Promise.all([
     ...[...userIdsNeeded.entries()].map(async ([uid, indices]) => {
       try {
-        const snap = await getDoc(doc(db, 'users', uid));
-        if (!snap.exists()) return;
-        const data = snap.data();
-        const name =
-          (typeof data.name === 'string' && data.name.trim()) ||
-          (typeof data.displayName === 'string' && data.displayName.trim()) ||
-          (typeof data.fullName === 'string' && data.fullName.trim()) ||
+        const stylistId =
+          String(rows[indices[0]]?.order.stylistId || rows[indices[0]]?.order.providerId || '').trim() ||
           null;
+        let name = resolveClientNameFromOrder(rows[indices[0]].order);
+
+        if (!name && stylistId) {
+          const clientSnap = await getDocs(
+            query(
+              collection(db, 'clients'),
+              where('stylistId', '==', stylistId),
+              where('userId', '==', uid),
+              limit(1)
+            )
+          );
+          if (!clientSnap.empty) {
+            const data = clientSnap.docs[0].data();
+            name =
+              (typeof data.nameSnapshot === 'string' && data.nameSnapshot.trim()) ||
+              null;
+          }
+        }
+
         if (!name) return;
         indices.forEach((i) => {
           rows[i].sale.clientName = name;
         });
       } catch (e) {
-        console.warn('[enrichSalesMetadata] user lookup failed', uid, e);
+        console.warn('[enrichSalesMetadata] client lookup failed', uid, e);
       }
     }),
     ...[...avatarUserIdsNeeded.entries()].map(async ([uid, indices]) => {
@@ -1429,6 +1417,10 @@ export function subscribeOrderPaymentsForOrder(
   orderId: string,
   callback: (entries: OrderPaymentLedgerEntry[]) => void
 ): Unsubscribe {
+  if (!orderId || isShowcaseId(orderId)) {
+    callback([]);
+    return () => {};
+  }
   const q = query(collection(db, 'orderPayments'), where('orderId', '==', orderId));
   return onSnapshot(
     q,
@@ -1446,6 +1438,41 @@ export function subscribeOrderPaymentsForOrder(
   );
 }
 
+const ORDER_SALON_QUERY_FIELDS = [...STYLIST_ID_QUERY_FIELDS, 'providerId'] as const;
+
+function mergeOrderDocsById<T extends { id: string }>(groups: T[][]): T[] {
+  const seen = new Set<string>();
+  const docs: T[] = [];
+  for (const group of groups) {
+    for (const docSnap of group) {
+      if (seen.has(docSnap.id)) continue;
+      seen.add(docSnap.id);
+      docs.push(docSnap);
+    }
+  }
+  return docs;
+}
+
+function sortSalesNewestFirst(sales: Sale[]): Sale[] {
+  return [...sales].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
+async function fetchOrderDocsForSalon(salonProviderId: string) {
+  const ordersRef = collection(db, 'orders');
+  const groups = await Promise.all(
+    ORDER_SALON_QUERY_FIELDS.map(async (field) => {
+      try {
+        const snapshot = await getDocs(query(ordersRef, where(field, '==', salonProviderId)));
+        return snapshot.docs;
+      } catch (error) {
+        console.warn(`Orders query failed (${field}):`, error);
+        return [];
+      }
+    })
+  );
+  return mergeOrderDocsById(groups);
+}
+
 /**
  * Firebase API for sales/orders
  */
@@ -1455,7 +1482,10 @@ export const salesFirebaseApi = {
    */
   async listSales(period?: SalesPeriod, startDate?: Date, endDate?: Date): Promise<Sale[]> {
     try {
-      const ordersRef = collection(db, 'orders');
+      const salonProviderId = await resolveSalonProviderIdForCurrentUser();
+      if (!salonProviderId) {
+        return sortSalesNewestFirst(mergeShowcaseSales([], null, null));
+      }
 
       let filterStart: Date | null = null;
       let filterEnd: Date | null = null;
@@ -1477,22 +1507,17 @@ export const salesFirebaseApi = {
         );
       }
 
-      const runQuery = async (orderField: 'createdAt' | 'date') => {
-        const q = query(ordersRef, orderBy(orderField, 'desc'));
-        const snapshot = await getDocs(q);
-        return buildSalesFromOrderSnapshot(snapshot.docs, filterStart, filterEnd);
-      };
-
-      try {
-        return await runQuery('createdAt');
-      } catch (queryError) {
-        console.warn('Could not order by createdAt, trying date field:', queryError);
-        return await runQuery('date');
-      }
+      const docs = await fetchOrderDocsForSalon(salonProviderId);
+      const sales = await buildSalesFromOrderSnapshot(
+        docs,
+        filterStart,
+        filterEnd,
+        salonProviderId
+      );
+      return sortSalesNewestFirst(mergeShowcaseSales(sales, filterStart, filterEnd));
     } catch (error) {
       console.error('Error fetching orders from Firestore:', error);
-      // Return empty array instead of throwing to prevent UI crashes
-      return [];
+      return sortSalesNewestFirst(mergeShowcaseSales([], null, null));
     }
   },
   
@@ -1607,64 +1632,113 @@ export const salesFirebaseApi = {
     startDate?: Date,
     endDate?: Date
   ): Unsubscribe {
-    const ordersRef = collection(db, 'orders');
-    
-    // Get date range for filtering
-    let filterStart: Date | null = null;
-    let filterEnd: Date | null = null;
-    
-    if (period && period !== 'custom') {
-      const range = getDateRangeForPeriod(period);
-      filterStart = range.start;
-      filterEnd = range.end;
-    } else if (startDate && endDate) {
-      filterStart = startDate;
-      // We want to include the whole end day
-      filterEnd = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 23, 59, 59, 999);
-    }
-    
-    // Subscribe to all orders and filter client-side
-    let q = query(ordersRef, orderBy('createdAt', 'desc'));
-    
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        void (async () => {
-          const sales = await buildSalesFromOrderSnapshot(
-            snapshot.docs,
-            filterStart,
-            filterEnd
-          );
-          callback(sales);
-        })();
-      },
-      (error) => {
-        console.error('Error in orders subscription:', error);
-        // Try with date field if createdAt fails
-        try {
-          q = query(ordersRef, orderBy('date', 'desc'));
-          return onSnapshot(
-            q,
-            (snapshot) => {
-              void (async () => {
-                const sales = await buildSalesFromOrderSnapshot(
-                  snapshot.docs,
-                  filterStart,
-                  filterEnd
-                );
-                callback(sales);
-              })();
-            },
-            (error) => {
-              console.error('Error in orders subscription (date fallback):', error);
-              callback([]);
-            }
-          );
-        } catch (fallbackError) {
-          console.error('Both createdAt and date ordering failed:', fallbackError);
-          callback([]);
-        }
+    let disposed = false;
+    const snapshotUnsubscribers: Unsubscribe[] = [];
+
+    void (async () => {
+      const salonProviderId = await resolveSalonProviderIdForCurrentUser();
+      if (disposed) {
+        return;
       }
-    );
+      if (!salonProviderId) {
+        callback(sortSalesNewestFirst(mergeShowcaseSales([], null, null)));
+        return;
+      }
+
+      const ordersRef = collection(db, 'orders');
+
+      let filterStart: Date | null = null;
+      let filterEnd: Date | null = null;
+
+      if (period && period !== 'custom') {
+        const range = getDateRangeForPeriod(period);
+        filterStart = range.start;
+        filterEnd = range.end;
+      } else if (startDate && endDate) {
+        filterStart = startDate;
+        filterEnd = new Date(
+          endDate.getFullYear(),
+          endDate.getMonth(),
+          endDate.getDate(),
+          23,
+          59,
+          59,
+          999
+        );
+      }
+
+      const docsByField = new Map<string, Array<{ id: string; data: () => DocumentData }>>();
+      const failedFields = new Set<string>();
+      let emitting = false;
+      let pending = false;
+
+      const emitMerged = () => {
+        if (emitting) {
+          pending = true;
+          return;
+        }
+        emitting = true;
+        const docs = mergeOrderDocsById([...docsByField.values()]);
+        void buildSalesFromOrderSnapshot(
+          docs,
+          filterStart,
+          filterEnd,
+          salonProviderId
+        )
+          .then((sales) => {
+            if (!disposed) {
+              callback(sortSalesNewestFirst(mergeShowcaseSales(sales, filterStart, filterEnd)));
+            }
+          })
+          .finally(() => {
+            emitting = false;
+            if (pending) {
+              pending = false;
+              emitMerged();
+            }
+          });
+      };
+
+      for (const field of ORDER_SALON_QUERY_FIELDS) {
+        if (disposed) {
+          return;
+        }
+        const unsubscribe = onSnapshot(
+          query(ordersRef, where(field, '==', salonProviderId)),
+          (snapshot) => {
+            failedFields.delete(field);
+            docsByField.set(field, snapshot.docs);
+            emitMerged();
+          },
+          (error) => {
+            console.warn(`Orders subscription failed (${field}):`, error);
+            docsByField.set(field, []);
+            failedFields.add(field);
+            if (failedFields.size >= ORDER_SALON_QUERY_FIELDS.length) {
+              if (!disposed) {
+                callback(sortSalesNewestFirst(mergeShowcaseSales([], filterStart, filterEnd)));
+              }
+              return;
+            }
+            emitMerged();
+          }
+        );
+        if (disposed) {
+          unsubscribe();
+          return;
+        }
+        snapshotUnsubscribers.push(unsubscribe);
+      }
+    })().catch((error) => {
+      console.error('Error setting up orders subscription:', error);
+      if (!disposed) {
+        callback(sortSalesNewestFirst(mergeShowcaseSales([], null, null)));
+      }
+    });
+
+    return () => {
+      disposed = true;
+      snapshotUnsubscribers.forEach((unsubscribe) => unsubscribe());
+    };
   },
 };
